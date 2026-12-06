@@ -1252,9 +1252,9 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     const localLatest = listWorldSnapshots(store)[0]
     if (localLatest && localLatest.digest !== digest) {
       if (snapshot.sequence < localLatest.sequence) throw new Error('world_snapshot_rollback')
-      if (snapshot.sequence > localLatest.sequence && snapshot.parentDigest !== localLatest.digest) {
-        throw new Error('world_snapshot_fork')
-      }
+      // Same sequence with a different digest is equivocation/forking.
+      if (snapshot.sequence === localLatest.sequence) throw new Error('world_snapshot_fork')
+      if (snapshot.parentDigest !== localLatest.digest) throw new Error('world_snapshot_fork')
     }
     const objects = join(store, 'objects')
     mkdirSync(objects, { recursive: true, mode: 0o700 })

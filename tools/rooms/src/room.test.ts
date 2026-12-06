@@ -141,6 +141,61 @@ describe('room invites and membership authorization', () => {
     expect(() => authorizeJoin(withGuest, impostor, undefined)).toThrow('invite_required')
   })
 
+  it('binds an invite to one device when requested', () => {
+    const owner = identity('FreesOwner')
+    const guest = identity('FreesGuest')
+    const other = identity('FreesOther')
+    const manifest = room(owner)
+    const { code } = createInvite(manifest, owner, {
+      invitee: { deviceId: guest.deviceId, publicKey: guest.publicKey },
+    })
+    expect(authorizeJoin(manifest, publicIdentity(guest), code).provisional).toBe(true)
+    expect(() => authorizeJoin(manifest, publicIdentity(other), code)).toThrow('invite_recipient_mismatch')
+  })
+
+  it('keeps revocations append-only', () => {
+    const owner = identity('FreesOwner')
+    const guest = identity('FreesGuest')
+    const manifest = room(owner)
+    const { code, invite } = createInvite(manifest, owner)
+    const first = updateRoom(manifest, owner, {
+      revokedDeviceIds: [guest.deviceId],
+      revokedInviteIds: [invite.inviteId],
+    })
+    const second = updateRoom(first, owner, { revokedDeviceIds: [], revokedInviteIds: [] })
+    expect(second.revokedDeviceIds).toContain(guest.deviceId)
+    expect(second.revokedInviteIds).toContain(invite.inviteId)
+    expect(() => authorizeJoin(second, publicIdentity(guest), code)).toThrow('device_revoked')
+  })
+
+  it('revokes the admitting invite and reserves the name on device removal', () => {
+    const owner = identity('FreesOwner')
+    const guest = identity('FreesGuest')
+    const manifest = room(owner)
+    const { code, invite } = createInvite(manifest, owner)
+    const joined = authorizeJoin(manifest, publicIdentity(guest), code)
+    expect(joined.member.inviteId).toBe(invite.inviteId)
+    const withGuest = updateRoom(manifest, owner, { members: [...manifest.members, joined.member] })
+    const revoked = revokeDevice(withGuest, owner, guest.deviceId)
+    expect(revoked.revokedInviteIds).toContain(invite.inviteId)
+    expect(revoked.reservedGameNames).toContain('FreesGuest')
+
+    const fresh = identity('FreesGuest')
+    const freshInvite = createInvite(revoked, owner)
+    expect(() => authorizeJoin(revoked, publicIdentity(fresh), freshInvite.code)).toThrow('game_name_reserved')
+  })
+
+  it('does not let one invite admit a second device after it was folded in', () => {
+    const owner = identity('FreesOwner')
+    const guest = identity('FreesGuest')
+    const other = identity('FreesOther')
+    const manifest = room(owner)
+    const { code } = createInvite(manifest, owner)
+    const joined = authorizeJoin(manifest, publicIdentity(guest), code)
+    const withGuest = updateRoom(manifest, owner, { members: [...manifest.members, joined.member] })
+    expect(() => authorizeJoin(withGuest, publicIdentity(other), code)).toThrow('invite_already_used')
+  })
+
   it('revokes a device so old invites no longer work', () => {
     const owner = identity('FreesOwner')
     const guest = identity('FreesGuest')

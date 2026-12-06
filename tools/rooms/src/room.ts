@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import {
+  deviceIdFor,
   gameNamePattern,
   signWithIdentity,
   verifyWithPublicKey,
@@ -53,6 +54,8 @@ export interface RoomMember {
   role: MemberRole
   canHost: boolean
   canBackup: boolean
+  /** Invite that admitted this member, so revoking the device can revoke it. */
+  inviteId?: string
 }
 
 export interface RoomManifestPayload {
@@ -67,6 +70,7 @@ export interface RoomManifestPayload {
   members: RoomMember[]
   revokedDeviceIds: string[]
   revokedInviteIds: string[]
+  reservedGameNames: string[]
   createdAt: string
   updatedAt: string
 }
@@ -89,6 +93,7 @@ export interface UpdateRoomOptions {
   members?: RoomMember[]
   revokedDeviceIds?: string[]
   revokedInviteIds?: string[]
+  reservedGameNames?: string[]
   now?: Date
 }
 
@@ -124,6 +129,7 @@ export function createRoom(owner: IdentityFile, options: CreateRoomOptions = {})
     }],
     revokedDeviceIds: [],
     revokedInviteIds: [],
+    reservedGameNames: [],
     createdAt: now,
     updatedAt: now,
   }
@@ -146,8 +152,12 @@ export function updateRoom(
     packDigest: options.packDigest ?? previous.packDigest,
     rules: normalizeRules({ ...previous.rules, ...options.rules }),
     members: options.members ?? previous.members,
-    revokedDeviceIds: unique(options.revokedDeviceIds ?? previous.revokedDeviceIds),
-    revokedInviteIds: unique(options.revokedInviteIds ?? previous.revokedInviteIds),
+    // Revocations are append-only. A general update must never be able to
+    // un-revoke a device or an invite; new invites are cheap, un-revocation is
+    // an authorization bypass.
+    revokedDeviceIds: unique([...previous.revokedDeviceIds, ...(options.revokedDeviceIds ?? [])]),
+    revokedInviteIds: unique([...previous.revokedInviteIds, ...(options.revokedInviteIds ?? [])]),
+    reservedGameNames: unique([...previous.reservedGameNames, ...(options.reservedGameNames ?? [])]),
     updatedAt: now,
   }
   return signManifest(payload, owner)
@@ -191,6 +201,11 @@ export interface InviteOptions {
   canHost?: boolean
   canBackup?: boolean
   expiresAt?: Date | null
+  /**
+   * Bind the invite to one device. Strongly recommended: an unbound (bearer)
+   * invite can be replayed by a fresh key until it is revoked or expires.
+   */
+  invitee?: { deviceId: string; publicKey: string }
   now?: Date
 }
 
@@ -203,6 +218,8 @@ export interface InvitePayload {
   role: Exclude<MemberRole, 'owner'>
   canHost: boolean
   canBackup: boolean
+  inviteeDeviceId?: string
+  inviteePublicKey?: string
   createdAt: string
   expiresAt: string | null
 }
@@ -219,6 +236,13 @@ export function createInvite(
   verifyRoomManifest(manifest)
   if (manifest.ownerPublicKey !== owner.publicKey) throw new Error('room_owner_mismatch')
   const now = options.now ?? new Date()
+  if (options.invitee) {
+    const { deviceId, publicKey } = options.invitee
+    if (typeof publicKey !== 'string' || publicKey.length === 0 || publicKey.length > 512) {
+      throw new Error('invite_recipient_key_invalid')
+    }
+    if (deviceId !== deviceIdFor(publicKey)) throw new Error('invite_recipient_device_mismatch')
+  }
   const payload: InvitePayload = {
     version: roomInviteVersion,
     roomId: manifest.roomId,
@@ -228,6 +252,9 @@ export function createInvite(
     role: options.role ?? 'member',
     canHost: options.canHost ?? false,
     canBackup: options.canBackup ?? false,
+    ...(options.invitee
+      ? { inviteeDeviceId: options.invitee.deviceId, inviteePublicKey: options.invitee.publicKey }
+      : {}),
     createdAt: now.toISOString(),
     expiresAt: options.expiresAt === null ? null : (options.expiresAt ?? new Date(now.getTime() + 24 * 60 * 60 * 1000)).toISOString(),
   }
@@ -285,8 +312,19 @@ export function authorizeJoin(
   }
   if (!inviteCode) throw new Error('invite_required')
   const invite = verifyInvite(inviteCode, manifest, now)
+  if (manifest.reservedGameNames.some((name) => name.toLowerCase() === device.gameName.toLowerCase())) {
+    throw new Error('game_name_reserved')
+  }
   const nameTaken = manifest.members.some((member) => member.gameName.toLowerCase() === device.gameName.toLowerCase())
   if (nameTaken) throw new Error('game_name_taken')
+  if (invite.inviteeDeviceId && invite.inviteePublicKey) {
+    if (invite.inviteeDeviceId !== device.deviceId || invite.inviteePublicKey !== device.publicKey) {
+      throw new Error('invite_recipient_mismatch')
+    }
+  }
+  if (manifest.members.some((member) => member.inviteId === invite.inviteId)) {
+    throw new Error('invite_already_used')
+  }
   const member: RoomMember = {
     deviceId: device.deviceId,
     publicKey: device.publicKey,
@@ -296,6 +334,7 @@ export function authorizeJoin(
     role: invite.role,
     canHost: invite.canHost,
     canBackup: invite.canBackup,
+    inviteId: invite.inviteId,
   }
   return { member, provisional: true }
 }
@@ -306,11 +345,21 @@ export function revokeDevice(
   deviceId: string,
   now = new Date(),
 ): SignedRoomManifest {
+  if (manifest.members.some((member) => member.deviceId === deviceId && member.role === 'owner')) {
+    throw new Error('room_owner_cannot_be_revoked')
+  }
+  const removed = manifest.members.filter((member) => member.deviceId === deviceId)
   const members = manifest.members.filter((member) => member.deviceId !== deviceId)
-  if (members.length === 0) throw new Error('room_owner_cannot_be_revoked')
+  const revokedInviteIds = removed
+    .map((member) => member.inviteId)
+    .filter((inviteId): inviteId is string => typeof inviteId === 'string')
   return updateRoom(manifest, owner, {
     members,
-    revokedDeviceIds: unique([...manifest.revokedDeviceIds, deviceId]),
+    revokedDeviceIds: [deviceId],
+    revokedInviteIds,
+    // Keep the old name reserved: a fresh keypair must not inherit a revoked
+    // player's stable offline name/UUID.
+    reservedGameNames: removed.map((member) => member.gameName),
     now,
   })
 }
@@ -341,6 +390,14 @@ function validatePayloadStructure(manifest: RoomManifestPayload) {
   if (!Array.isArray(manifest.revokedInviteIds) || !manifest.revokedInviteIds.every((id) => typeof id === 'string')) {
     throw new Error('room_revoked_invites_invalid')
   }
+  if (!Array.isArray(manifest.reservedGameNames) || !manifest.reservedGameNames.every((name) => typeof name === 'string' && gameNamePattern.test(name))) {
+    throw new Error('room_reserved_names_invalid')
+  }
+  const reserved = new Set(manifest.reservedGameNames.map((name) => name.toLowerCase()))
+  if (reserved.size !== manifest.reservedGameNames.length) throw new Error('room_reserved_names_duplicate')
+  for (const member of manifest.members) {
+    if (reserved.has(member.gameName.toLowerCase())) throw new Error('room_member_name_reserved')
+  }
   if (typeof manifest.createdAt !== 'string' || typeof manifest.updatedAt !== 'string') throw new Error('room_time_invalid')
   if (typeof (manifest as SignedRoomManifest).signature !== 'string') throw new Error('room_signature_missing')
 }
@@ -353,6 +410,9 @@ function validateMember(member: RoomMember) {
   if (typeof member.offlineUuid !== 'string') throw new Error('room_member_uuid_invalid')
   if (member.role !== 'owner' && member.role !== 'admin' && member.role !== 'member') throw new Error('room_member_role_invalid')
   if (typeof member.canHost !== 'boolean' || typeof member.canBackup !== 'boolean') throw new Error('room_member_capability_invalid')
+  if (member.inviteId !== undefined && (typeof member.inviteId !== 'string' || !/^[a-f0-9]{32}$/.test(member.inviteId))) {
+    throw new Error('room_member_invite_invalid')
+  }
 }
 
 function validateRules(rules: RoomRules) {
@@ -380,6 +440,17 @@ function validateInviteStructure(invite: InvitePayload) {
   if (typeof invite.secret !== 'string' || invite.secret.length < 32) throw new Error('invite_secret_weak')
   if (invite.role !== 'admin' && invite.role !== 'member') throw new Error('invite_role_invalid')
   if (typeof invite.canHost !== 'boolean' || typeof invite.canBackup !== 'boolean') throw new Error('invite_capability_invalid')
+  if (invite.inviteeDeviceId !== undefined || invite.inviteePublicKey !== undefined) {
+    if (typeof invite.inviteeDeviceId !== 'string' || !/^[a-f0-9]{64}$/.test(invite.inviteeDeviceId)) {
+      throw new Error('invite_recipient_device_invalid')
+    }
+    if (typeof invite.inviteePublicKey !== 'string' || invite.inviteePublicKey.length === 0 || invite.inviteePublicKey.length > 512) {
+      throw new Error('invite_recipient_key_invalid')
+    }
+    if (invite.inviteeDeviceId !== deviceIdFor(invite.inviteePublicKey)) {
+      throw new Error('invite_recipient_device_mismatch')
+    }
+  }
   if (typeof invite.createdAt !== 'string') throw new Error('invite_time_invalid')
   if (invite.expiresAt !== null && typeof invite.expiresAt !== 'string') throw new Error('invite_expiry_invalid')
   if (typeof (invite as SignedInvite).signature !== 'string') throw new Error('invite_signature_missing')

@@ -26,6 +26,10 @@
 - 邀请码格式 `FR1.<base64url(JSON)>`，高熵且不包含私钥；可复制粘贴，不依赖信令服务。
 - 默认 24 小时过期；可显式设为永不过期（`expiresAt: null`）。
 - 房主在 manifest 的 `revokedInviteIds` 撤销单个邀请；`revokedDeviceIds` 撤销设备，旧邀请也无法复活该设备。
+- **撤销只增不减**：`updateRoom` 将新撤销项与历史合并，任何一般更新都不能清空撤销列表（清除即授权绕过）。
+- **设备撤销联动**：成员记录其准入邀请 `inviteId`；`revokeDevice` 同时撤销该邀请，并把旧 gameName 加入 `reservedGameNames`，阻止新密钥继承已撤销玩家的固定名字/UUID。
+- **邀请可绑定单一设备**：`createInvite({ invitee: { deviceId, publicKey } })` 把邀请签名绑定到接收者；其他设备使用会得到 `invite_recipient_mismatch`。未绑定的 bearer 邀请仍支持，但应短期有效。
+- **邀请不可重复固化**：已被成员表引用的 `inviteId` 再次加入会得到 `invite_already_used`。
 - `authorizeJoin`：
   - 设备在签名成员表中 → 授权；校验 publicKey/gameName 与成员记录一致。
   - 不在成员表 → 必须提供未过期、未撤销、同房间、房主签名的邀请；gameName 不得与其他成员冲突；返回 `provisional: true` 的成员记录，供房主在下一次修订中固化。
@@ -52,12 +56,14 @@
 
 ```sh
 pnpm exec vitest run tools/rooms/src
-# 3 files / 15 tests passed
+# 3 files / 20 tests passed
 pnpm test
-# 8 files / 30 tests passed（含 D0/D2 双端、D1 真实服务端）
+# 8 files / 34 tests passed（含 D0/D2 双端、D1 真实服务端）
 ```
 
-覆盖：创建/验签、规则与成员篡改拒绝、修订链 previousHash、错误 owner、重复 deviceId/gameName、邀请角色/能力绑定、过期/篡改/跨房间/撤销邀请、已列成员免邀请、名字冲突、设备撤销后旧邀请失效、owner 不可被撤销。
+覆盖：创建/验签、规则与成员篡改拒绝、修订链 previousHash、错误 owner、重复 deviceId/gameName、邀请角色/能力绑定、过期/篡改/跨房间/撤销邀请、已列成员免邀请、名字冲突、设备撤销后旧邀请失效、owner 不可被撤销；安全回归：撤销列表不可清空、邀请绑定接收设备、设备撤销联动邀请与名字保留、同一邀请不能固化第二个设备。
+
+残余风险：未绑定设备的 bearer 邀请在**尚未固化进成员表**前仍可能被新密钥重放；应优先使用绑定邀请或极短有效期。传输层还应维护已兑换邀请的本地状态（D2 剩余项）。
 
 D1 真实服务端检查已改为：
 

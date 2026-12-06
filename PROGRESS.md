@@ -73,9 +73,10 @@
   - D1 `d1Check` 从签名 manifest 读取期望 gameName，并用规则映射生成 `server.properties`
   - `docs/09-d2-room-authorization.md`
 - 执行命令及真实结果：
-  - `pnpm exec vitest run tools/rooms/src` → 3 files / 15 tests passed
+  - `pnpm exec vitest run tools/rooms/src` → 3 files / 20 tests passed（含安全回归）
   - `pnpm exec vitest run tools/p2p-probe/src/probe.test.ts` → 1 passed（认证 + 邀请授权 + TCP 36 字节往返）
-  - `pnpm test` → 8 files / 30 tests passed（约 29s）
+  - `pnpm test` → 8 files / 34 tests passed（约 29s）
+  - 安全审查修复：撤销列表 append-only；邀请绑定接收设备；设备撤销联动 `inviteId` 与 `reservedGameNames`；已固化邀请不可重复使用
   - `pnpm d1:check ...` → EXIT 0；manifest 驱动网关通过真实服务端 UUID 与冒名拒绝；`server.properties` 按规则生成，启动后下发 Game Rule，查询到 `keepInventory=true`、`difficulty=Normal`
   - `pnpm exec tsc --noEmit` → EXIT 0
   - GitHub Actions run `47682969475` → success

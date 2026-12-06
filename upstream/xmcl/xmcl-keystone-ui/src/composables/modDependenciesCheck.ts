@@ -1,0 +1,181 @@
+import { clientCurseforgeV1, clientModrinthV2 } from '@/util/clients'
+import { getCurseforgeModLoaderTypeFromRuntime, getInstanceFileFromCurseforgeFile } from '@/util/curseforge'
+import { ModFile } from '@/util/mod'
+import { getInstanceFileFromModrinthVersion, getModrinthModLoaders } from '@/util/modrinth'
+import { getSWRV } from '@/util/swrvGet'
+import { notNullish } from '@vueuse/core'
+import { InstanceFile, RuntimeVersions } from '@xmcl/instance'
+import { InjectionKey, Ref } from 'vue'
+import { useDialog } from './dialog'
+import { InstanceInstallDialog } from './instanceUpdate'
+import { getModrinthVersionModel } from './modrinthVersions'
+import { useRefreshable } from './refreshable'
+import { kSWRVConfig } from './swrvConfig'
+import {
+  collectMissingCurseforgeDependencies,
+  collectMissingModrinthDependencies,
+  deduplicateModDependencyInstallations,
+} from './modDependencyInstall'
+import { useInstanceInstallOperation } from './instanceInstallOperation'
+
+export const kModDependenciesCheck: InjectionKey<ReturnType<typeof useModDependenciesCheck>> = Symbol('mod-dependencies-check')
+
+export function useModDependenciesCheck(path: Ref<string>, runtime: Ref<RuntimeVersions>, instanceMods: Ref<ModFile[]>, updateMetadata: () => Promise<void>) {
+  const installation = shallowRef([] as [InstanceFile, ModFile][])
+  const checked = ref(false)
+  const config = inject(kSWRVConfig)
+  const { show } = useDialog(InstanceInstallDialog)
+  const operation = useInstanceInstallOperation(path, () => {
+    installation.value = []
+  })
+
+  async function checkModrinthDependencies(mods: ModFile[], runtimes: RuntimeVersions, result: [InstanceFile, ModFile][]) {
+    const modrinthTarget = mods.filter(m => m.modrinth)
+    const hashes = modrinthTarget.map(m => m.hash)
+
+    if (hashes.length === 0) {
+      console.log('Skip modrinth dependencies check due to no modrinth mods')
+      return
+    }
+
+    const versions = await clientModrinthV2.getProjectVersionsByHash(hashes, 'sha1')
+    const installedProjectIds = new Set(modrinthTarget.map(m => m.modrinth!.projectId))
+    const missing = collectMissingModrinthDependencies(installedProjectIds, versions)
+    const deps: Record<string, string> = {}
+    const reverseDeps: Record<string, string> = {}
+    for (const item of missing) {
+      deps[item.projectId] = item.versionId ?? ''
+      reverseDeps[item.projectId] = item.requiredByProjectId
+    }
+
+    const depVersions = Object.values(deps).filter(v => v)
+    if (depVersions.length > 0) {
+      const toInstall = await clientModrinthV2.getProjectVersionsById(depVersions)
+
+      for (const v of toInstall) {
+        delete deps[v.project_id]
+        const sourceDep = reverseDeps[v.project_id]
+        const file = modrinthTarget.find(m => m.modrinth!.projectId === sourceDep)!
+        result.push([getInstanceFileFromModrinthVersion(v), file])
+      }
+    }
+
+    const loaders = getModrinthModLoaders(runtimes, false)
+    const depProjects = Object.keys(deps)
+    await Promise.allSettled(depProjects.map(async (p) => {
+      const v = await getSWRV(getModrinthVersionModel(p, false, loaders[0], [runtimes.minecraft]), config)
+      if (v[0]) {
+        const sourceDep = reverseDeps[p]
+        const file = modrinthTarget.find(m => m.modrinth?.projectId === sourceDep)!
+        result.push([getInstanceFileFromModrinthVersion(v[0]), file])
+      }
+    }))
+  }
+
+  async function checkCurseforgeDependencies(mods: ModFile[], runtimes: RuntimeVersions, result: [InstanceFile, ModFile][]) {
+    const fileIds = mods.map(m => !m.modrinth ? m.curseforge?.fileId : undefined).filter(notNullish)
+    if (fileIds.length === 0) {
+      console.log('Skip curseforge dependencies check due to no curseforge mods')
+      return
+    }
+    const files = await clientCurseforgeV1.getFiles(fileIds)
+    const installedModIds = new Set(mods.map(m => m.curseforge?.projectId).filter(notNullish))
+    const missing = collectMissingCurseforgeDependencies(installedModIds, files)
+    const deps = missing.map(item => item.modId)
+    const reverseDeps = Object.fromEntries(missing.map(item => [item.modId, item.requiredByModId.toString()])) as Record<string, string>
+    if (deps.length > 0) {
+      const loader = getCurseforgeModLoaderTypeFromRuntime(runtimes)
+      await Promise.allSettled(deps.map(async (d) => {
+        const { data } = await clientCurseforgeV1.getModFiles({
+          modId: d,
+          modLoaderType: loader,
+          gameVersion: runtimes.minecraft,
+          pageSize: 1,
+        })
+        if (data[0]) {
+          const sourceDep = reverseDeps[d]
+          const file = mods.find(m => m.curseforge?.projectId === Number(sourceDep))!
+          result.push([getInstanceFileFromCurseforgeFile(data[0]), file])
+        }
+      }))
+    }
+  }
+
+  const { refresh, refreshing, error } = useRefreshable(async () => {
+    await updateMetadata()
+
+    const result: [InstanceFile, ModFile][] = []
+    const mods = instanceMods.value.filter(mod => mod.enabled)
+    const _path = path.value
+    const runtimes = runtime.value
+
+    await Promise.allSettled([
+      checkModrinthDependencies(mods, runtimes, result),
+      checkCurseforgeDependencies(mods, runtimes, result),
+    ])
+
+    // const similarAppend: InstanceFileUpdate[] = []
+    // for (const f of result) {
+    //   similarAppend.push(f)
+    //   if (f.path.startsWith('/mods')) {
+    //     const fileName = f.path.substring(6)
+    //     const filtered = fuzzy(fileName, mods, {
+    //       extract: (m) => m.path.substring(6),
+    //     })
+    //     const bestMatched = filtered[0]
+    //     if (bestMatched) {
+    //       similarAppend.push({
+    //         operation: 'remove',
+    //         file: {
+    //           path: bestMatched.original.path,
+    //           hashes: {
+    //             sha1: bestMatched.original.hash,
+    //           },
+    //         },
+    //       })
+    //     }
+    //   }
+    // }
+
+    // A dependency can be reported by more than one installed mod (and the
+    // Modrinth / CurseForge checks run in parallel). Keep one file per
+    // dependency project so an install plan can never contain two versions
+    // of the same mod.
+    installation.value = deduplicateModDependencyInstallations(result, mods)
+    checked.value = true
+    operation.begin(_path)
+  })
+
+  function apply() {
+    show({
+      type: 'updates',
+      oldFiles: [],
+      files: installation.value.map(([f]) => f),
+      id: operation.id.value,
+    })
+  }
+
+  function effect() {
+    onUnmounted(() => {
+      installation.value = []
+      checked.value = false
+      operation.reset()
+    })
+    watch(path, () => {
+      checked.value = false
+      installation.value = []
+      operation.reset()
+    })
+  }
+
+  return {
+    effect,
+    refresh,
+    refreshing,
+    error,
+    installation,
+    checked,
+    apply,
+    installing: computed(() => !!operation.task.value),
+  }
+}

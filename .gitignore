@@ -5,6 +5,7 @@
 *.key
 *.token
 .claude/settings.local.json
+.vscode/
 node_modules/
 .DS_Store
 *.log

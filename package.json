@@ -1,0 +1,25 @@
+{
+  "name": "frees-craft",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@11.10.0",
+  "scripts": {
+    "probe": "tsx tools/p2p-probe/src/probe.ts",
+    "probe:identity": "tsx tools/p2p-probe/src/probe.ts identity",
+    "probe:offer": "tsx tools/p2p-probe/src/probe.ts offer",
+    "probe:answer": "tsx tools/p2p-probe/src/probe.ts answer",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "node-datachannel": "0.32.3"
+  },
+  "devDependencies": {
+    "@types/node": "^24.13.3",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.11"
+  }
+}

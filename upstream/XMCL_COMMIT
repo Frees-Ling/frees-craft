@@ -1,0 +1,6 @@
+repository=https://github.com/Voxelum/x-minecraft-launcher.git
+commit=60df9b32e7197a94ac3c3ed3915da2e66bed8c05
+branch=master
+version=0.75.0
+license=MIT
+vendored_at=2026-12-07

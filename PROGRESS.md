@@ -2,20 +2,48 @@
 
 - 目标：ACTIVE
 - 日期：2026-12-07
-- 当前阶段：D0 NOT STARTED
-- 本包已提供：产品规范、开发代理规则、协议草案、测试矩阵、DeepSeek 配置脚本。
-- 尚未提供：XMCL 上游源码、实际启动器、已运行的网络隧道、有效房间、真实游戏测试、CI 结果。
-- 上游 commit / 分支：待实际核验。
-- 远端：未指定；不得推送至任意项目。
-- 测试：仅工程包文件级检查，不代表软件通过。
-- 当前阻塞：尚未在用户电脑执行上游构建；官方 XMCL 信令/中继复用授权未验证；真实双设备及跨网络环境未测试。
+- 当前阶段：D0 ACTIVE（本机上游构建、双端手动 SDP/TCP 探针已实测；跨公网、TURN、真实 Minecraft 未测）
+- 上游：`Voxelum/x-minecraft-launcher` @ `60df9b32e7197a94ac3c3ed3915da2e66bed8c05`，v0.75.0，MIT，vendored 于 `upstream/xmcl`
+- 远端：待创建私有 GitHub 仓库（用户已授权）；不得推送公开仓库
+- 本包已提供：产品规范、开发代理规则、协议草案、测试矩阵、DeepSeek 配置脚本
+- 已实现：D0 身份/手动 SDP/设备密钥准入/TCP 回环桥探针、单测与双进程集成测试、D0 核验文档
 
-## 下一步（D0）
+## D0 检查点（2026-12-07）
 
-1. `git status --short --branch`（若未初始化，先确认目录再 git init）；检查 `git --version`、`node -v`、磁盘与平台。
-2. `git ls-remote --symref https://github.com/Voxelum/x-minecraft-launcher.git HEAD`；核验上游许可证、packageManager、实际工作区结构与 P2P 实现。
-3. 固定上游 commit、记录构建步骤及许可约束，运行最小构建/开发启动；不覆盖现有文档。
-4. 设计并实现最小两端连通性探针：离线平台身份 + 受许可的信令或手动交换 SDP + TCP 回环桥，记录直连/中继结果及失败原因。
+- 时间 / 阶段 / commit：2026-12-07 / D0 / 上游 `60df9b3`
+- 完成的代码与文档：
+  - `upstream/xmcl` 固定上游源码（内层 `.git` 已移除，保留 LICENSE）
+  - `tools/p2p-probe`：Ed25519 本地身份、Java 离线 UUID、`m1.` 手动 SDP token、`frees-auth` 双向设备密钥认证、Node TCP 回环桥、双进程 CLI
+  - `docs/00-d0-verification.md`：上游、许可证、官方服务限制、探针设计、实测证据、依赖决策
+  - `THIRD_PARTY_NOTICES.md`、`LICENSE`、根 `package.json` / `tsconfig.json` / `vitest.config.ts`
+- 执行命令及真实结果：
+  - `git ls-remote --symref https://github.com/Voxelum/x-minecraft-launcher.git HEAD` → `master 60df9b32...`
+  - `cd upstream/xmcl && pnpm install` → EXIT 0（pnpm 11.10.0；ssh2 可选原生 crypto 绑定在 Node 26 构建失败，非致命）
+  - `pnpm probe ...` 双进程（本机）→ 双方 EXIT 0；认证 `FreesHost`/`FreesGuest` 成功；TCP 36 字节往返一致；selected candidate `198.18.0.1` host/udp
+  - `pnpm test` → 3 files / 9 tests passed（约 14s）
+  - `pnpm exec tsc --noEmit` → EXIT 0
+  - `cd upstream/xmcl && pnpm build:renderer` → EXIT 0；`verify-bundle: OK … 116 chunks`
+  - `pnpm --prefix=xmcl-electron-app compile` → EXIT 0；`xmcl-electron-app/dist` 84M。首次在缺少 `xmcl-keystone-ui/dist` 时以 ENOENT 失败，先构建渲染进程后通过
+  - `pnpm --prefix=xmcl-electron-app dev` → 启动时开始下载 Electron 43.8.1 二进制（结果见下方“运行”记录）
+- 未通过测试 / 实机缺口：
+  - 未在第二台真实电脑/跨运营商网络运行探针
+  - 未验证 STUN 跨 NAT、TURN 中继、对称 NAT/CGNAT
+  - 未启动真实 Minecraft 客户端/独立服务端（TCP 用回显服务代替）
+  - 未完成 Windows x64 构建与 Mac 打包
+- 阻塞与处理决定：
+  - 官方 XMCL 信令/TURN 需 XMCL Web Account + DPoP，未授权 fork 使用；`xmcl-web-api` 无许可证 → 不接入、不复制
+  - 首发连接路径 = 手动交换 SDP token（与上游 manual offer 同格式），可选合法 STUN；跨网可达性如实报告
+- 下一项具体任务：
+  1. 完成/复跑 `build:renderer` 与 `compile`，记录结果
+  2. 创建私有 GitHub 仓库并推送当前分支
+  3. 进入 D1：身份接入 XMCL runtime 数据目录，启动原版客户端与独立服务端，验证 offline/online 模式与 gameName/UUID 绑定
+
+## 下一步（D1）
+
+1. 阅读 `xmcl-runtime` 的 user/instance/launch/service 接口，确定身份与实例目录落点。
+2. 复用上游 `@xmcl/installer`、`@xmcl/user`、`@xmcl/core` 启动原版客户端与独立服务端。
+3. 实现房间级 `online-mode` 开关与离线 UUID；服务端登录名绑定（网关或适配器），拒绝冒用。
+4. 用真实原版客户端+服务端做最小纵切测试并记录。
 
 ## 检查点模板
 

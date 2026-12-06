@@ -23,6 +23,8 @@ specification versions (V1.x) are not application versions.
 - Steam-style download center, Modrinth-style resource center with project
   icons, private-world pack/sync entry pages, and removal of the replaced
   legacy home/storage components.
+- Shared Modrinth market surface for mods, resource packs and shaders with a
+  dedicated mod-market navigation entry.
 
 ## 0.1.0-alpha.5 — 2026-12-07
 

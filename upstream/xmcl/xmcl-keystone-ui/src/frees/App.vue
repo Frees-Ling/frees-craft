@@ -167,6 +167,7 @@ const navGroups = [
   {
     label: '发现',
     items: [
+      { path: '/mods', label: '模组市场', icon: 'box' },
       { path: '/packs', label: '整合包', icon: 'box' },
       { path: '/resources', label: '资源中心', icon: 'archive' },
     ],

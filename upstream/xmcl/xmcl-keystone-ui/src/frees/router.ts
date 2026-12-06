@@ -13,6 +13,7 @@ export const router = createRouter({
     { path: '/sync', component: () => import('./pages/SyncPage.vue'), meta: { title: '同步与备份' } },
     { path: '/downloads', component: () => import('./pages/DownloadsPage.vue'), meta: { title: '下载中心' } },
     { path: '/resources', component: () => import('./pages/ResourcesPage.vue'), meta: { title: '资源中心' } },
+    { path: '/mods', component: () => import('./pages/ResourcesPage.vue'), meta: { title: '模组市场' } },
     { path: '/diagnostics', component: () => import('./pages/DiagnosticsPage.vue'), meta: { title: '网络诊断' } },
     { path: '/settings', component: () => import('./pages/SettingsPage.vue'), meta: { title: '设置' } },
     { path: '/:pathMatch(.*)*', component: () => import('./pages/NotFoundPage.vue'), meta: { title: '页面不存在' } },

@@ -2,8 +2,8 @@
   <div>
     <div class="ui-page-head">
       <div>
-        <h1>资源中心</h1>
-        <p>浏览 Modrinth 资源包与光影，或管理当前实例的本地文件。</p>
+        <h1>{{ kind === 'mod' ? '模组市场' : kind === 'shader' ? '光影' : '资源包' }}</h1>
+        <p>浏览并安装到当前游戏实例；搜索与版本兼容由 Modrinth 提供。</p>
       </div>
       <div class="ui-page-actions">
         <select v-model="instancePath" class="ui-select" style="max-width: 300px">
@@ -14,6 +14,9 @@
 
     <div class="resource-layout">
       <aside class="resource-side">
+        <button class="resource-tab" :class="{ active: kind === 'mod' }" @click="switchKind('mod')">
+          <FcIcon name="box" :size="16" />模组
+        </button>
         <button class="resource-tab" :class="{ active: kind === 'resourcepack' }" @click="switchKind('resourcepack')">
           <FcIcon name="archive" :size="16" />资源包
         </button>
@@ -22,7 +25,7 @@
         </button>
         <div class="ui-note" style="margin-top: 14px; font-size: 11.5px">
           当前实例：{{ currentInstanceName }}<br>
-          已安装 {{ local.length }} 个{{ kind === 'shader' ? '光影' : '资源包' }}
+          已安装 {{ local.length }} 个{{ kind === 'mod' ? '模组' : kind === 'shader' ? '光影' : '资源包' }}
         </div>
       </aside>
 
@@ -31,7 +34,7 @@
           <div style="display: flex; gap: 8px">
             <div class="ui-search" style="flex: 1">
               <FcIcon name="search" :size="15" />
-              <input v-model="query" class="ui-input" :placeholder="kind === 'shader' ? '搜索 Modrinth 光影' : '搜索 Modrinth 资源包'" @keyup.enter="search">
+              <input v-model="query" class="ui-input" :placeholder="kind === 'shader' ? '搜索 Modrinth 光影' : kind === 'mod' ? '搜索 Modrinth 模组' : '搜索 Modrinth 资源包'" @keyup.enter="search">
             </div>
             <button class="ui-btn primary" :disabled="busy || !query.trim() || !instancePath" @click="search">
               {{ busy ? '搜索中…' : '搜索' }}
@@ -75,8 +78,10 @@
 
 <script lang="ts" setup>
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import {
   FreesCraftServiceKey,
+  InstanceModsServiceKey,
   InstanceResourcePacksServiceKey,
   InstanceServiceKey,
   InstanceShaderPacksServiceKey,
@@ -87,14 +92,16 @@ import { useService } from '@/composables/service'
 import { useState } from '@/composables/syncableState'
 import FcIcon from '@/components/frees-craft/FcIcon.vue'
 
+const route = useRoute()
 const frees = useService(FreesCraftServiceKey)
 const instanceService = useService(InstanceServiceKey)
 const packService = useService(InstanceResourcePacksServiceKey)
 const shaderService = useService(InstanceShaderPacksServiceKey)
+const modService = useService(InstanceModsServiceKey)
 const { state: instanceState } = useState(() => instanceService.getSharedInstancesState(), InstanceState)
 const instances = computed(() => instanceState.value?.instances ?? [])
 const instancePath = ref('')
-const kind = ref<'resourcepack' | 'shader'>('resourcepack')
+const kind = ref<'mod' | 'resourcepack' | 'shader'>('resourcepack')
 const query = ref('')
 const results = ref<FreesCraftModHit[]>([])
 const local = ref<Array<any>>([])
@@ -104,7 +111,7 @@ const message = ref('')
 const currentInstanceName = computed(() => instances.value.find((item: any) => item.path === instancePath.value)?.name || '未选择')
 
 function resourceService() {
-  return kind.value === 'shader' ? shaderService : packService
+  return kind.value === 'shader' ? shaderService : kind.value === 'mod' ? modService : packService
 }
 
 async function refreshLocal() {
@@ -113,7 +120,7 @@ async function refreshLocal() {
   local.value = [...(state.files ?? [])]
 }
 
-async function switchKind(value: 'resourcepack' | 'shader') {
+async function switchKind(value: 'mod' | 'resourcepack' | 'shader') {
   if (kind.value === value) return
   kind.value = value
   results.value = []
@@ -166,6 +173,11 @@ watch(instances, (list) => {
   if (!instancePath.value && list[0]) instancePath.value = list[0].path
 }, { immediate: true })
 watch(instancePath, () => void refreshLocal())
+watch(() => route.path, (path) => {
+  if (path.startsWith('/mods')) kind.value = 'mod'
+  else if (path.startsWith('/resources') && kind.value === 'mod') kind.value = 'resourcepack'
+  void refreshLocal()
+}, { immediate: true })
 onMounted(() => { void refreshLocal() })
 </script>
 

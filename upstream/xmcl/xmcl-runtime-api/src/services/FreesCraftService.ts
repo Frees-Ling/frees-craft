@@ -144,6 +144,15 @@ export interface FreesCraftPackPublishResult {
   skipped: string[]
 }
 
+export type FreesCraftSessionStatus =
+  | 'idle'
+  | 'offering'
+  | 'answering'
+  | 'authenticating'
+  | 'authorized'
+  | 'failed'
+  | 'closed'
+
 export interface FreesCraftHostStatus {
   term: number
   holderDeviceId: string
@@ -174,6 +183,15 @@ export class FreesCraftState {
   invalidRooms: Array<{ roomId: string; error: string }> = []
   initialized = false
   needsSetup = true
+  sessionStatus: FreesCraftSessionStatus = 'idle'
+  sessionRoomId = ''
+  sessionRole: 'host' | 'guest' | '' = ''
+  sessionRemoteDeviceId = ''
+  sessionRemoteGameName = ''
+  sessionRemoteOfflineUuid = ''
+  sessionProvisional = false
+  sessionError = ''
+  sessionUpdatedAt = ''
 
   identitySet(identity: FreesCraftIdentity | null) {
     this.identity = identity
@@ -190,6 +208,47 @@ export class FreesCraftState {
 
   needsSetupSet(needsSetup: boolean) {
     this.needsSetup = needsSetup
+  }
+
+  sessionRoomSet(roomId: string, role: 'host' | 'guest') {
+    this.sessionRoomId = roomId
+    this.sessionRole = role
+    this.sessionUpdatedAt = new Date().toISOString()
+  }
+
+  sessionStatusSet(status: FreesCraftSessionStatus, error = '') {
+    this.sessionStatus = status
+    this.sessionError = error
+    this.sessionUpdatedAt = new Date().toISOString()
+  }
+
+  sessionPeerSet(info: {
+    roomId: string
+    role: 'host' | 'guest'
+    remoteDeviceId: string
+    remoteGameName: string
+    remoteOfflineUuid: string
+    provisional: boolean
+  }) {
+    this.sessionRoomId = info.roomId
+    this.sessionRole = info.role
+    this.sessionRemoteDeviceId = info.remoteDeviceId
+    this.sessionRemoteGameName = info.remoteGameName
+    this.sessionRemoteOfflineUuid = info.remoteOfflineUuid
+    this.sessionProvisional = info.provisional
+    this.sessionUpdatedAt = new Date().toISOString()
+  }
+
+  sessionReset() {
+    this.sessionStatus = 'idle'
+    this.sessionRoomId = ''
+    this.sessionRole = ''
+    this.sessionRemoteDeviceId = ''
+    this.sessionRemoteGameName = ''
+    this.sessionRemoteOfflineUuid = ''
+    this.sessionProvisional = false
+    this.sessionError = ''
+    this.sessionUpdatedAt = new Date().toISOString()
   }
 }
 
@@ -215,6 +274,10 @@ export interface FreesCraftService {
     loader: FreesCraftPackSummary['loader'],
   ): Promise<FreesCraftPackPublishResult>
   diffPack(roomId: string, instancePath: string): Promise<FreesCraftPackDiff>
+  createOffer(roomId: string): Promise<string>
+  acceptOffer(roomId: string, offerToken: string, inviteCode?: string): Promise<string>
+  applyAnswer(answerToken: string): Promise<void>
+  closeSession(): Promise<void>
   getHostStatus(roomId: string): Promise<FreesCraftHostStatus | null>
   claimInitialHost(roomId: string, confirm: boolean): Promise<FreesCraftHostStatus>
   listWorlds(instancePath: string): Promise<Array<{ name: string }>>

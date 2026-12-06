@@ -13,10 +13,17 @@
     "./server-properties": "./src/rooms/serverProperties.ts",
     "./game/protocol": "./src/game/protocol.ts",
     "./game/gateway": "./src/game/gateway.ts",
-    "./game/headless-client": "./src/game/headlessClient.ts"
+    "./game/headless-client": "./src/game/headlessClient.ts",
+    "./game/session": "./src/game/session.ts",
+    "./game/local-network": "./src/game/localNetwork.ts",
+    "./game/provider": "./src/game/provider.ts"
   },
   "license": "MIT",
   "scripts": {
     "check": "tsc --project tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@xmcl/multiplayer-core": "workspace:*",
+    "node-datachannel": "0.32.3"
   }
 }

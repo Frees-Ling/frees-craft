@@ -1,6 +1,6 @@
 import { createServer } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
-import { createProbeLocalNetwork, type ProbeLocalNetwork } from './localNetwork.ts'
+import { createProbeLocalNetwork, type ProbeLocalNetwork } from '../../../upstream/xmcl/packages/frees-craft/src/game/localNetwork.ts'
 
 let network: ProbeLocalNetwork | undefined
 let server: ReturnType<typeof createServer> | undefined

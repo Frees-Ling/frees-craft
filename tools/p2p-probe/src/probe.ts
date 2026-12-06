@@ -23,8 +23,8 @@ import {
   type IdentityFile,
   type PublicIdentity,
 } from '../../../upstream/xmcl/packages/frees-craft/src/identity.ts'
-import { createProbeLocalNetwork, type ProbeLocalNetwork } from './localNetwork.ts'
-import { createProbePeerConnectionProvider } from './provider.ts'
+import { createProbeLocalNetwork, type ProbeLocalNetwork } from '../../../upstream/xmcl/packages/frees-craft/src/game/localNetwork.ts'
+import { createProbePeerConnectionProvider } from '../../../upstream/xmcl/packages/frees-craft/src/game/provider.ts'
 import {
   assertLocalHost,
   authorizeHost,

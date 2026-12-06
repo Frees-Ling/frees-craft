@@ -77,15 +77,84 @@
     </div>
 
     <div class="fc-section"><h2>手动连接</h2><span>无信令服务时的兜底</span></div>
-    <div class="fc-card">
-      <p class="fc-muted" style="margin-top: 0; line-height: 1.65">
-        手动 SDP token 交换已在探针中通过双端认证与 TCP 回环验证。桌面会话服务接入后，此页将提供生成 offer、粘贴 answer、
-        显示 ICE 类型与中继状态的真实操作；当前不展示模拟 token。
-      </p>
-      <button class="fc-btn" disabled title="会话运行时将在下一批次接入">
-        <FcIcon name="network" :size="16" />
-        生成连接 token
-      </button>
+    <div class="fc-cols">
+      <div class="fc-card">
+        <h3 class="fc-panel-title">发起连接（主机）</h3>
+        <div class="fc-field">
+          <label for="fc-offer-room">房间</label>
+          <select id="fc-offer-room" v-model="offerRoom" class="fc-select">
+            <option v-for="room in hostRooms" :key="room.roomId" :value="room.roomId">{{ room.name }}</option>
+          </select>
+        </div>
+        <button class="fc-btn" :disabled="sessionBusy || !offerRoom" @click="createOffer">
+          <FcIcon name="link" :size="16" />
+          {{ sessionBusy ? '正在生成…' : '生成 offer token' }}
+        </button>
+        <div v-if="offerToken" class="fc-field" style="margin-top: 12px">
+          <label for="fc-offer-token">本地 offer</label>
+          <textarea id="fc-offer-token" class="fc-textarea" readonly :value="offerToken" />
+          <div style="display: flex; gap: 8px">
+            <button class="fc-btn secondary" @click="copyText(offerToken)">复制</button>
+            <button class="fc-btn secondary" :disabled="!remoteAnswer" @click="applyAnswer">应用对方 answer</button>
+          </div>
+        </div>
+        <div v-if="offerToken" class="fc-field">
+          <label for="fc-answer-input">对方 answer</label>
+          <textarea id="fc-answer-input" v-model="remoteAnswer" class="fc-textarea" placeholder="粘贴对方的 answer token" />
+        </div>
+      </div>
+
+      <div class="fc-card">
+        <h3 class="fc-panel-title">接受连接（成员）</h3>
+        <div class="fc-field">
+          <label for="fc-join-room">房间</label>
+          <select id="fc-join-room" v-model="joinRoom" class="fc-select">
+            <option v-for="room in rooms" :key="room.roomId" :value="room.roomId">{{ room.name }}</option>
+          </select>
+        </div>
+        <div class="fc-field">
+          <label for="fc-join-invite">邀请凭据（FR1）</label>
+          <textarea id="fc-join-invite" v-model="joinInvite" class="fc-textarea" placeholder="FR1.…" />
+        </div>
+        <div class="fc-field">
+          <label for="fc-remote-offer">对方 offer</label>
+          <textarea id="fc-remote-offer" v-model="remoteOffer" class="fc-textarea" placeholder="粘贴对方的 offer token" />
+        </div>
+        <button class="fc-btn" :disabled="sessionBusy || !joinRoom || !remoteOffer" @click="acceptOffer">
+          <FcIcon name="join" :size="16" />
+          {{ sessionBusy ? '正在校验…' : '生成 answer token' }}
+        </button>
+        <div v-if="answerToken" class="fc-field" style="margin-top: 12px">
+          <label for="fc-answer-token">本地 answer</label>
+          <textarea id="fc-answer-token" class="fc-textarea" readonly :value="answerToken" />
+          <button class="fc-btn secondary" @click="copyText(answerToken)">复制 answer</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="fc-card" style="margin-top: 16px">
+      <div class="fc-toolbar">
+        <h3 class="fc-panel-title" style="margin: 0">会话状态</h3>
+        <span class="fc-chip" :class="sessionClass">{{ sessionLabel }}</span>
+        <div style="flex: 1" />
+        <button v-if="session && session.status !== 'idle'" class="fc-btn ghost" style="color: var(--fc-danger)" @click="closeSession">关闭会话</button>
+      </div>
+      <dl v-if="session && session.status !== 'idle'" class="fc-kv">
+        <dt>房间</dt>
+        <dd class="fc-mono">{{ session.roomId }}</dd>
+        <dt>本机角色</dt>
+        <dd>{{ session.role === 'host' ? '主机' : '成员' }}</dd>
+        <dt>远端设备</dt>
+        <dd>{{ session.remoteGameName || '等待认证' }}</dd>
+        <dt>远端 UUID</dt>
+        <dd class="fc-mono">{{ session.remoteDeviceId || '—' }}</dd>
+        <dt>授权状态</dt>
+        <dd>{{ session.provisional ? '临时授权（待房主固化）' : session.status === 'authorized' ? '已签名成员' : '—' }}</dd>
+        <dt>游戏通道</dt>
+        <dd>已建立设备认证与房间授权；服务端启动/网关桥接待下一批次接入</dd>
+      </dl>
+      <p v-else class="fc-muted" style="margin: 0">未开始会话。手动 token 交换不经过任何官方信令服务。</p>
+      <p v-if="sessionError" class="fc-error">{{ sessionError }}</p>
     </div>
 
     <div v-if="invalidRooms.length" class="fc-section"><h2>异常房间</h2></div>
@@ -111,8 +180,94 @@ import { useFreesCraft } from '@/composables/freesCraft'
 import FcIcon from '@/components/frees-craft/FcIcon.vue'
 
 const service = useService(FreesCraftServiceKey)
-const { identity, rooms, invalidRooms, error, revalidate } = useFreesCraft()
+const { identity, rooms, invalidRooms, error, revalidate, session } = useFreesCraft()
 const refreshing = ref(false)
+const offerRoom = ref('')
+const joinRoom = ref('')
+const remoteOffer = ref('')
+const remoteAnswer = ref('')
+const joinInvite = ref('')
+const offerToken = ref('')
+const answerToken = ref('')
+const sessionBusy = ref(false)
+const sessionError = ref('')
+const hostRooms = computed(() => rooms.value.filter((room) => room.canHost || room.localRole === 'owner'))
+const sessionLabel = computed(() => {
+  switch (session.value?.status) {
+    case 'offering': return '等待 answer'
+    case 'answering': return '等待主机应用'
+    case 'authenticating': return '认证中'
+    case 'authorized': return '已授权'
+    case 'failed': return '失败'
+    case 'closed': return '已关闭'
+    default: return '空闲'
+  }
+})
+const sessionClass = computed(() => {
+  if (session.value?.status === 'authorized') return 'success'
+  if (session.value?.status === 'failed') return 'danger'
+  if (session.value?.status === 'offering' || session.value?.status === 'answering' || session.value?.status === 'authenticating') return 'warning'
+  return 'plain'
+})
+
+watch(hostRooms, (list) => { if (!offerRoom.value && list[0]) offerRoom.value = list[0].roomId }, { immediate: true })
+watch(rooms, (list) => { if (!joinRoom.value && list[0]) joinRoom.value = list[0].roomId }, { immediate: true })
+
+async function createOffer() {
+  sessionBusy.value = true
+  sessionError.value = ''
+  try {
+    offerToken.value = await service.createOffer(offerRoom.value)
+  } catch (e: any) {
+    sessionError.value = e?.message ?? String(e)
+  } finally {
+    sessionBusy.value = false
+  }
+}
+
+async function acceptOffer() {
+  sessionBusy.value = true
+  sessionError.value = ''
+  try {
+    answerToken.value = await service.acceptOffer(joinRoom.value, remoteOffer.value, joinInvite.value.trim() || undefined)
+  } catch (e: any) {
+    sessionError.value = e?.message ?? String(e)
+  } finally {
+    sessionBusy.value = false
+  }
+}
+
+async function applyAnswer() {
+  sessionBusy.value = true
+  sessionError.value = ''
+  try {
+    await service.applyAnswer(remoteAnswer.value)
+    await service.refresh()
+    revalidate()
+  } catch (e: any) {
+    sessionError.value = e?.message ?? String(e)
+  } finally {
+    sessionBusy.value = false
+  }
+}
+
+async function closeSession() {
+  await service.closeSession().catch(() => {})
+  offerToken.value = ''
+  answerToken.value = ''
+  remoteOffer.value = ''
+  remoteAnswer.value = ''
+  await service.refresh()
+  revalidate()
+}
+
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+  } catch {
+    windowController.writeClipboard(text)
+  }
+}
 
 async function refresh() {
   refreshing.value = true

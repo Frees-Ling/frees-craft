@@ -1,6 +1,6 @@
 import { PeerConnection } from 'node-datachannel'
 import { RTCPeerConnection } from 'node-datachannel/polyfill'
-import type { PeerConnectionProvider } from '../../../upstream/xmcl/packages/multiplayer-core/lib/peerConnection.ts'
+import type { PeerConnectionProvider } from '@xmcl/multiplayer-core/peerConnection'
 
 /**
  * node-datachannel backed RTCPeerConnection provider, matching the adapter

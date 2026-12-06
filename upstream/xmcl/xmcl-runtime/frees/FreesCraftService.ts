@@ -30,9 +30,17 @@ import {
   createHostLease,
   loadHostLease,
   saveHostLease,
+  createManualPeer,
+  createProbeLocalNetwork,
+  authorizeHost,
+  authorizeLocalGuest,
+  authorizePeer,
+  type ManualPeer,
+  type ProbeLocalNetwork,
   FreesCraftStore,
   type PackLoader,
   type SignedPackManifest,
+  type SignedRoomManifest,
   type SignedWorldSnapshot,
   type RoomMember,
   type RoomSummary,
@@ -48,6 +56,7 @@ import { ExposeServiceKey, ServiceStateManager, StatefulService } from '~/servic
 @ExposeServiceKey(FreesCraftServiceKey)
 export class FreesCraftService extends StatefulService<FreesCraftState> implements IFreesCraftService {
   private readonly store: FreesCraftStore
+  private session: { manual: ManualPeer; network: ProbeLocalNetwork; roomId: string } | undefined
 
   constructor(
     @Inject(LauncherAppKey) app: LauncherApp,
@@ -209,6 +218,100 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     }
   }
 
+  async createOffer(roomId: string): Promise<string> {
+    await this.initialize()
+    const room = this.store.getRoom(roomId)
+    const summary = this.store.summarize(room)
+    if (!summary.canHost) throw new Error('host_not_authorized')
+    await this.closeSessionInternal()
+    const network = createProbeLocalNetwork({ bindAddress: '127.0.0.1', connectAddress: '127.0.0.1' })
+    const manual = createManualPeer({
+      identity: this.store.getIdentity(),
+      roomId,
+      initiator: true,
+      localNetwork: network,
+      icePort: 35_565,
+      logger: this.sessionLogger(),
+    })
+    this.session = { manual, network, roomId }
+    this.state.sessionReset()
+    this.state.sessionRoomSet(roomId, 'host')
+    this.state.sessionStatusSet('offering')
+    try {
+      await manual.start()
+      return await withTimeout(manual.localToken, 20_000, 'session_offer_timeout')
+    } catch (error) {
+      await this.closeSessionInternal()
+      this.state.sessionStatusSet('failed', errorMessage(error))
+      throw error
+    }
+  }
+
+  async acceptOffer(roomId: string, offerToken: string, inviteCode?: string): Promise<string> {
+    await this.initialize()
+    const room = this.store.getRoom(roomId)
+    authorizeLocalGuest(room.manifest, this.store.getIdentity(), inviteCode)
+    await this.closeSessionInternal()
+    const network = createProbeLocalNetwork({ bindAddress: '127.0.0.1', connectAddress: '127.0.0.1' })
+    const manual = createManualPeer({
+      identity: this.store.getIdentity(),
+      roomId,
+      initiator: false,
+      localNetwork: network,
+      icePort: 35_566,
+      inviteCode,
+      logger: this.sessionLogger(),
+    })
+    this.session = { manual, network, roomId }
+    this.state.sessionReset()
+    this.state.sessionRoomSet(roomId, 'guest')
+    this.state.sessionStatusSet('answering')
+    try {
+      await manual.applyRemote('offer', offerToken)
+      const token = await withTimeout(manual.localToken, 20_000, 'session_answer_timeout')
+      void this.completeGuestAuth(room.manifest, manual)
+      return token
+    } catch (error) {
+      await this.closeSessionInternal()
+      this.state.sessionStatusSet('failed', errorMessage(error))
+      throw error
+    }
+  }
+
+  async applyAnswer(answerToken: string): Promise<void> {
+    await this.initialize()
+    const session = this.session
+    if (!session) throw new Error('session_not_started')
+    this.state.sessionStatusSet('authenticating')
+    try {
+      await session.manual.applyRemote('answer', answerToken)
+      await withTimeout(Promise.all([session.manual.metadata, session.manual.auth]), 30_000, 'session_auth_timeout')
+      const auth = await session.manual.auth
+      const roomRecord = this.store.getRoom(session.roomId)
+      const authorization = authorizePeer(roomRecord.manifest, auth, {
+        inviteCode: auth.remoteInvite ?? undefined,
+      })
+      this.state.sessionPeerSet({
+        roomId: session.roomId,
+        role: 'host',
+        remoteDeviceId: auth.remote.deviceId,
+        remoteGameName: auth.remote.gameName,
+        remoteOfflineUuid: auth.remote.offlineUuid,
+        provisional: authorization.provisional,
+      })
+      this.state.sessionStatusSet('authorized')
+    } catch (error) {
+      this.state.sessionStatusSet('failed', errorMessage(error))
+      throw error
+    }
+  }
+
+  async closeSession(): Promise<void> {
+    await this.initialize()
+    await this.closeSessionInternal()
+    this.state.sessionReset()
+  }
+
   async getHostStatus(roomId: string): Promise<FreesCraftHostStatus | null> {
     await this.initialize()
     const room = this.store.getRoom(roomId)
@@ -336,6 +439,46 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     await this.reload()
   }
 
+  private async completeGuestAuth(manifest: SignedRoomManifest, manual: ManualPeer) {
+    try {
+      this.state.sessionStatusSet('authenticating')
+      await withTimeout(Promise.all([manual.metadata, manual.auth]), 30_000, 'session_auth_timeout')
+      const auth = await manual.auth
+      const host = authorizeHost(manifest, auth)
+      this.state.sessionPeerSet({
+        roomId: manifest.roomId,
+        role: 'guest',
+        remoteDeviceId: auth.remote.deviceId,
+        remoteGameName: auth.remote.gameName,
+        remoteOfflineUuid: auth.remote.offlineUuid,
+        provisional: false,
+      })
+      void host
+      this.state.sessionStatusSet('authorized')
+    } catch (error) {
+      this.state.sessionStatusSet('failed', errorMessage(error))
+    }
+  }
+
+  private async closeSessionInternal() {
+    const session = this.session
+    this.session = undefined
+    if (session) {
+      session.manual.close()
+      await session.network.dispose()
+    }
+  }
+
+  private sessionLogger() {
+    const logger = this.app.getLogger('FreesCraftSession')
+    return {
+      emit(event: { level: string; event: string }) {
+        if (event.event.includes('description') || event.event.includes('candidate')) return
+        logger.log(`${event.level} ${event.event}`)
+      },
+    }
+  }
+
   private worldStore(roomId: string) {
     return this.getAppDataPath('worlds', roomId)
   }
@@ -390,6 +533,24 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     this.state.initializedSet(true)
     this.state.needsSetupSet(this.store.needsSetup())
   }
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, code: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(code)), ms)
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : String(error)
 }
 
 function mapPack(pack: SignedPackManifest): FreesCraftPackSummary {

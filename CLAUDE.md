@@ -10,3 +10,12 @@
 - 新 UI 必须连接真实 runtime 服务；未实现功能用 Frees Craft 风格明确状态，不伪造成功，也不回退到 XMCL。
 - 品牌统一：窗口标题、应用名、图标、托盘、安装包、配置目录、应用标识与 Deep Link 使用 Frees Craft。
 - 批次开发、增量检查；关键身份/存档/托管安全不变量保留测试。参照 `design/v1.1/`。
+
+## V1.2 代码库清理与工程优化（长期准则）
+
+- 每个批次遵循 KISS/YAGNI/DRY/SSOT、Low Coupling/High Cohesion、Minimal Dependencies、Fail Explicitly。
+- 以真实入口建立依赖地图；文件分类 KEEP/REUSE/REFACTOR/DELETE/DEFER；删除必须递归清理孤立组件、状态、IPC、类型、样式、资源和依赖。
+- 不保留 old/legacy/backup 副本、双 UI/双业务实现、隐藏入口或 CSS 覆盖式旧功能；Git 历史保存旧代码。
+- 只保留有价值的上游底层能力；删除旧产品 UI、品牌、服务集成与无效构建目标。保留许可证与来源。
+- 清理不得删除身份私钥、房间授权、P2P 认证、路径安全、完整性校验、单写主/快照安全；数据清理与代码清理严格区分。
+- 批次记录删除模块/文件数/依赖/行数与检查结果；轻量检查随开发，完整分析在里程碑。ACTIVE 保持，继续功能开发。

@@ -29,6 +29,8 @@ export interface ManualPeerOptions {
   getSharedManifest?: () => InstanceManifest | undefined
   /** Access to the files listed in the shared manifest. */
   sharedFiles?: SharedFiles
+  /** Called when the remote advertises a LAN server and the proxy is ready. */
+  onLan?: (info: { port: number; motd: string }) => void
 }
 
 export interface ManualPeer {
@@ -41,6 +43,10 @@ export interface ManualPeer {
   share(manifest: InstanceManifest): void
   fetchShare(maxBytes?: number): Promise<InstanceManifest | undefined>
   downloadShared(path: string, destination: TransferWritable): Promise<void>
+  /** Advertise a local TCP port to the remote, which opens a local proxy. */
+  sendLan(port: number, motd?: string): void
+  /** Resolves with the local proxy port once the remote advertises its server. */
+  readonly proxyPort: Promise<number>
   close(): void
 }
 
@@ -69,6 +75,8 @@ export function createManualPeer(options: ManualPeerOptions): ManualPeer {
     rejectAuth = reject
   })
   let authSettled = false
+  const proxy = Promise.withResolvers<number>()
+  proxy.promise.catch(() => {})
 
   const peerOptions: TogetherPeerOptions = {
     id: randomUUID(),
@@ -92,7 +100,12 @@ export function createManualPeer(options: ManualPeerOptions): ManualPeer {
     },
     onIdentity: () => {},
     onShare: () => {},
-    onLan: () => {},
+    onLan: (_peer, info) => {
+      if (Number.isSafeInteger(info?.port) && info.port > 0 && info.port < 65536) {
+        proxy.resolve(info.port)
+      }
+      options.onLan?.(info)
+    },
     onState: (current) => {
       if (current.isMetadataOpen) resolveMetadata()
     },
@@ -206,6 +219,12 @@ export function createManualPeer(options: ManualPeerOptions): ManualPeer {
     },
     async downloadShared(path, destination) {
       await peer.download(`/sharing/${path.replace(/^\/+/, '')}`, destination)
+    },
+    sendLan(port, motd) {
+      peer.sendLan(port, motd)
+    },
+    get proxyPort() {
+      return proxy.promise
     },
     close() {
       peer.close()

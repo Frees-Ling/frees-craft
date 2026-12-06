@@ -23,7 +23,9 @@
 - 模组中心：`InstanceModsService` 本地列表/启用/禁用/删除；`ModrinthV2Client` 搜索与 `installFromMarket` 安装，实测安装 `sodium-fabric-0.5.13+mc1.20.1.jar`。
 - 整合包导入：`ModpackService.openModpack` + `importModpack` 支持 `.mrpack` / `.zip`，实测导入生成 `Frees Test Pack-1.0.0`（Fabric 0.16.14）。
 - 安全：无本地租约时 `startRoomServer` 不再自动建租约，必须显式 claim 或完成移交；P2P 包写入实际字节上限与父目录 canonicalize 修复（安全审计项）。
-- 未完成：多玩家并发会话、世界快照 P2P 交换、整合包导出/事务 staging 完整化、统一任务中心、NAT 跨网络真机验证；发布 Secret 仍待用户授权。
+- P2P 联机：主机在成员认证后建立独立登录网关并通过 LAN 元数据通告；成员 `TogetherPeer` 自动创建回环 TCP 代理，`launchClient` 仅使用同房间代理端口。单测用回环 TCP 验证 `echo:ping` 隧道通过；联机 UI 暴露主机/成员令牌四步。
+- 安全审计修复：整合包只能写入 `mods/config/defaultconfigs/kubejs/scripts/datapacks/structures` 白名单，复制前校验 SHA-256/大小，随后重写 `eula/server.properties`，签名包不能覆盖服务端管理文件。
+- 未完成：多成员并发会话（当前单 session 槽位）、世界快照 P2P 交换、整合包导出/事务 staging 完整化、统一任务中心、NAT 跨网络真机验证；发布 Secret 仍待用户授权。
 
 ## V1.4 极速批次检查点（2026-12-07）
 

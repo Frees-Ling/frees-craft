@@ -203,6 +203,8 @@ export class FreesCraftState {
   sessionProvisional = false
   sessionError = ''
   sessionUpdatedAt = ''
+  sessionJoinPort = 0
+  sessionJoinMotd = ''
   serverStatus: 'stopped' | 'starting' | 'running' | 'stopping' | 'failed' = 'stopped'
   serverRoomId = ''
   serverPid = 0
@@ -338,6 +340,14 @@ export class FreesCraftState {
     this.sessionProvisional = false
     this.sessionError = ''
     this.sessionUpdatedAt = new Date().toISOString()
+    this.sessionJoinPort = 0
+    this.sessionJoinMotd = ''
+  }
+
+  sessionJoinSet(port: number, motd = '') {
+    this.sessionJoinPort = port
+    this.sessionJoinMotd = motd
+    this.sessionUpdatedAt = new Date().toISOString()
   }
 }
 
@@ -380,6 +390,7 @@ export interface FreesCraftService {
   searchMods(query: string, instancePath: string, limit?: number): Promise<FreesCraftModHit[]>
   installMod(instancePath: string, projectId: string): Promise<string[]>
   importModpack(filePath: string): Promise<{ instancePath: string }>
+  importLauncherDirectory(directoryPath: string): Promise<{ instances: number }>
   stopRoomServer(): Promise<void>
   createOffer(roomId: string): Promise<string>
   acceptOffer(roomId: string, offerToken: string, inviteCode?: string): Promise<string>

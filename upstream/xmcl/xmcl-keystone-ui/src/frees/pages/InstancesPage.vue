@@ -47,6 +47,10 @@
           导入整合包
           <input type="file" accept=".zip,.mrpack" hidden @change="importModpackFile">
         </label>
+        <button class="fc-btn secondary" :disabled="creating" @click="importLauncherDirectory">
+          <FcIcon name="folder" :size="16" />
+          导入启动器目录
+        </button>
       </div>
     </div>
     <p v-if="message" class="fc-note info">{{ message }}</p>
@@ -427,6 +431,23 @@ async function importModpackFile(event: Event) {
   try {
     const result = await frees.importModpack(filePath)
     message.value = `整合包已导入：${result.instancePath}`
+    await revalidate()
+  } catch (e: any) {
+    createError.value = e?.message ?? String(e)
+  } finally {
+    creating.value = false
+  }
+}
+
+async function importLauncherDirectory() {
+  const path = window.prompt('输入 PCL / HMCL / MultiMC / Prism 的游戏根目录或实例目录')
+  if (!path?.trim()) return
+  creating.value = true
+  createError.value = ''
+  message.value = ''
+  try {
+    const result = await frees.importLauncherDirectory(path.trim())
+    message.value = `已从目录导入 ${result.instances} 个实例。`
     await revalidate()
   } catch (e: any) {
     createError.value = e?.message ?? String(e)

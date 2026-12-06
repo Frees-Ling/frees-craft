@@ -556,8 +556,48 @@
             </button>
           </div>
           <pre v-if="server?.logs.length" class="fc-log">{{ server.logs.slice(-16).join('\n') }}</pre>
+          <div class="fc-divider" />
+          <h3 class="fc-panel-title">P2P 私人联机</h3>
+          <p class="fc-muted" style="font-size: 12px">
+            手动 SDP 令牌作为诊断和备用连接路径。主机为每个已认证成员建立独立登录网关，成员经加密 TCP 代理进入同一世界。
+          </p>
+          <div v-if="fcState?.sessionStatus && fcState.sessionStatus !== 'idle'" class="fc-summary-row">
+            <span class="fc-chip" :class="fcState.sessionStatus === 'authorized' ? 'success' : 'plain'">
+              {{ fcState.sessionStatus }}
+            </span>
+            <span v-if="fcState.sessionRemoteGameName" class="fc-muted" style="font-size: 12px">
+              {{ fcState.sessionRole === 'host' ? '成员' : '主机' }}：{{ fcState.sessionRemoteGameName }}
+            </span>
+            <span v-if="fcState.sessionJoinPort" class="fc-muted" style="font-size: 12px">
+              本地代理端口 {{ fcState.sessionJoinPort }}
+            </span>
+          </div>
+          <div class="fc-field">
+            <label for="fc-offer-token">连接令牌</label>
+            <textarea id="fc-offer-token" v-model="sessionToken" class="fc-textarea" rows="3" placeholder="主机生成后发给成员；成员在此粘贴主机令牌" />
+          </div>
+          <div class="fc-field">
+            <label for="fc-invite-input">邀请凭据（成员加入时）</label>
+            <input id="fc-invite-input" v-model="sessionInvite" class="fc-input" placeholder="成员首次连接需要邀请">
+          </div>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap">
+            <button class="fc-btn secondary" :disabled="sessionBusy" @click="createSessionOffer">主机生成令牌</button>
+            <button class="fc-btn secondary" :disabled="sessionBusy || !sessionToken.trim()" @click="acceptSessionOffer">成员接受令牌</button>
+            <button class="fc-btn secondary" :disabled="sessionBusy || !sessionToken.trim()" @click="applySessionAnswer">主机应用应答</button>
+            <button class="fc-btn ghost" :disabled="sessionBusy" @click="closeSession">断开会话</button>
+            <button
+              v-if="fcState?.sessionRole === 'guest' && fcState?.sessionJoinPort"
+              class="fc-btn"
+              :disabled="launching || !selectedInstance"
+              @click="launchGame"
+            >
+              <FcIcon name="play" :size="16" />
+              进入房间世界
+            </button>
+          </div>
+          <p v-if="sessionError" class="fc-error">{{ sessionError }}</p>
           <div class="fc-note" style="margin-top: 12px; font-size: 12px">
-            服务端只绑定本机回环，登录网关校验实际游戏名。成员 P2P 隧道接入与客户端自动启动仍待后续批次。
+            主机使用本机实时房间网关；成员只使用该房间认证后的代理端口，不复用其他房间地址。
           </div>
         </div>
       </div>
@@ -717,6 +757,59 @@ const serverError = ref('')
 const launching = ref(false)
 const p2pBusy = ref(false)
 const p2pError = ref('')
+const sessionToken = ref('')
+const sessionInvite = ref('')
+const sessionBusy = ref(false)
+const sessionError = ref('')
+
+async function createSessionOffer() {
+  sessionBusy.value = true
+  sessionError.value = ''
+  try {
+    sessionToken.value = await service.createOffer(props.roomId)
+  } catch (e: any) {
+    sessionError.value = e?.message ?? String(e)
+  } finally {
+    sessionBusy.value = false
+  }
+}
+
+async function acceptSessionOffer() {
+  sessionBusy.value = true
+  sessionError.value = ''
+  try {
+    sessionToken.value = await service.acceptOffer(props.roomId, sessionToken.value.trim(), sessionInvite.value.trim() || undefined)
+  } catch (e: any) {
+    sessionError.value = e?.message ?? String(e)
+  } finally {
+    sessionBusy.value = false
+  }
+}
+
+async function applySessionAnswer() {
+  sessionBusy.value = true
+  sessionError.value = ''
+  try {
+    await service.applyAnswer(sessionToken.value.trim())
+  } catch (e: any) {
+    sessionError.value = e?.message ?? String(e)
+  } finally {
+    sessionBusy.value = false
+  }
+}
+
+async function closeSession() {
+  sessionBusy.value = true
+  sessionError.value = ''
+  try {
+    await service.closeSession()
+    sessionToken.value = ''
+  } catch (e: any) {
+    sessionError.value = e?.message ?? String(e)
+  } finally {
+    sessionBusy.value = false
+  }
+}
 const packTransfer = computed(() => fcState.value ? {
   status: fcState.value.packTransferStatus,
   file: fcState.value.packTransferFile,

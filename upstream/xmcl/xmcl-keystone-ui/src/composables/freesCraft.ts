@@ -22,6 +22,8 @@ export function useFreesCraft() {
     provisional: state.value.sessionProvisional,
     error: state.value.sessionError,
     updatedAt: state.value.sessionUpdatedAt,
+    joinPort: state.value.sessionJoinPort,
+    joinMotd: state.value.sessionJoinMotd,
   } : null)
   return { service, state, identity, rooms, invalidRooms, initialized, session, error, revalidate, isValidating }
 }

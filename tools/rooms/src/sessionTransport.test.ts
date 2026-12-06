@@ -1,4 +1,5 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { createServer, connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -27,6 +28,8 @@ describe('manual SDP session library', () => {
     const { code } = createInvite(manifest, owner)
     const hostNetwork = createProbeLocalNetwork()
     const guestNetwork = createProbeLocalNetwork()
+    hostNetwork.setAuthorized()
+    guestNetwork.setAuthorized()
     const host = createManualPeer({
       identity: owner,
       roomId: manifest.roomId,
@@ -92,6 +95,8 @@ describe('manual SDP session library', () => {
     }
     const hostNetwork = createProbeLocalNetwork()
     const guestNetwork = createProbeLocalNetwork()
+    hostNetwork.setAuthorized()
+    guestNetwork.setAuthorized()
     const host = createManualPeer({
       identity: owner,
       roomId: manifest.roomId,
@@ -130,6 +135,69 @@ describe('manual SDP session library', () => {
       member.close()
       await hostNetwork.dispose()
       await guestNetwork.dispose()
+    }
+  }, 60_000)
+
+  it('advertises a local port and tunnels TCP through the peer proxy', async () => {
+    const owner = createIdentity(tempDir(), { gameName: 'FreesHost' })
+    const guest = createIdentity(tempDir(), { gameName: 'FreesGuest' })
+    const manifest = createRoom(owner)
+    const { code } = createInvite(manifest, owner)
+    const echo = createServer((socket) => {
+      socket.on('data', (data) => socket.write(Buffer.concat([Buffer.from('echo:'), data])))
+    })
+    await new Promise<void>((resolve) => echo.listen(0, '127.0.0.1', resolve))
+    const echoPort = (echo.address() as { port: number }).port
+    const hostNetwork = createProbeLocalNetwork()
+    const guestNetwork = createProbeLocalNetwork()
+    hostNetwork.setAuthorized()
+    guestNetwork.setAuthorized()
+    const host = createManualPeer({
+      identity: owner,
+      roomId: manifest.roomId,
+      initiator: true,
+      localNetwork: hostNetwork,
+      icePort: 35_721,
+    })
+    // Both peers run on one machine here, so the guest proxy must bind an
+    // ephemeral port instead of the already-bound echo port.
+    const guestListenNetwork = {
+      ...guestNetwork,
+      listen: () => guestNetwork.listen(0),
+    }
+    const member = createManualPeer({
+      identity: guest,
+      roomId: manifest.roomId,
+      initiator: false,
+      localNetwork: guestListenNetwork,
+      icePort: 35_722,
+      inviteCode: code,
+    })
+    try {
+      await host.start()
+      await member.applyRemote('offer', await host.localToken)
+      await host.applyRemote('answer', await member.localToken)
+      await Promise.all([host.auth, member.auth, host.metadata, member.metadata])
+      host.sendLan(echoPort, 'Frees Test')
+      const proxyPort = await Promise.race([
+        member.proxyPort,
+        new Promise<number>((_, reject) => setTimeout(() => reject(new Error('proxy_not_advertised')), 15_000)),
+      ])
+      expect(proxyPort).toBeGreaterThan(0)
+      const reply = await new Promise<string>((resolve, reject) => {
+        const socket = connect(proxyPort, '127.0.0.1')
+        socket.on('connect', () => socket.write('ping'))
+        socket.on('data', (data) => { socket.end(); resolve(data.toString()) })
+        socket.on('error', reject)
+        setTimeout(() => { socket.destroy(); reject(new Error('proxy_timeout')) }, 10_000)
+      })
+      expect(reply).toBe('echo:ping')
+    } finally {
+      host.close()
+      member.close()
+      await hostNetwork.dispose()
+      await guestNetwork.dispose()
+      await new Promise<void>((resolve) => echo.close(() => resolve()))
     }
   }, 60_000)
 

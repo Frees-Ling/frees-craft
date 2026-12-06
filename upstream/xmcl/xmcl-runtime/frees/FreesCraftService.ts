@@ -96,6 +96,7 @@ import { generateArgumentsServer, MinecraftFolder } from '@xmcl/core'
 import { Inject, kGameDataPath, LauncherApp, LauncherAppKey, type PathResolver } from '~/app'
 import { InstanceModsService, InstanceService } from '~/instance'
 import { ModpackService } from '~/modpack'
+import { InstanceIOService } from '~/instanceIO'
 import { ModrinthV2Client } from '@xmcl/modrinth'
 import { JavaService } from '~/java'
 import { LaunchService, VersionService } from '~/launch'
@@ -111,9 +112,11 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     roomId: string
     process: ServerProcess
     gateway: LoginGateway
+    guestGateways: LoginGateway[]
     players: Set<string>
     logs: string[]
   } | undefined
+  private pendingGuest: { roomId: string; gameName: string; manual: ManualPeer } | undefined
 
   constructor(
     @Inject(LauncherAppKey) app: LauncherApp,
@@ -452,6 +455,15 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
         })
       } else {
         this.applyPackToServer(pack, dir)
+        // Rewrite hardened server settings after pack content so a signed pack
+        // can never override eula/server.properties/management files.
+        prepareServerDirectory({
+          dir,
+          port,
+          authMode: room.manifest.authMode,
+          rules: room.manifest.rules,
+          motd: room.manifest.name,
+        })
         const runtime: any = { minecraft }
         if (pack.loader.name === 'fabric') runtime.fabricLoader = pack.loader.version
         if (pack.loader.name === 'forge') runtime.forge = pack.loader.version
@@ -504,9 +516,16 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
         listenHost: '127.0.0.1',
         listenPort: 0,
       })
-      this.serverRuntime = { roomId, process: server, gateway, players, logs }
+      this.serverRuntime = { roomId, process: server, gateway, guestGateways: [], players, logs }
       this.state.serverInfoSet({ roomId, pid: server.pid ?? 0, port, gatewayPort: gateway.port })
       this.state.serverStatusSet('running')
+      if (this.pendingGuest?.roomId === roomId) {
+        const guest = this.pendingGuest
+        this.pendingGuest = undefined
+        await this.startGuestGateway(roomId, guest.gameName, guest.manual).catch((error) => {
+          this.app.getLogger('FreesCraftService').warn(`guest gateway failed: ${errorMessage(error)}`)
+        })
+      }
     } catch (error) {
       this.state.serverStatusSet('failed', errorMessage(error))
       await this.closeServerRuntime()
@@ -622,6 +641,18 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     return { instancePath: result.instancePath }
   }
 
+  async importLauncherDirectory(directoryPath: string): Promise<{ instances: number }> {
+    await this.initialize()
+    const resolved = resolve(directoryPath)
+    if (!existsSync(resolved) || !statSync(resolved).isDirectory()) throw new Error('launcher_directory_missing')
+    const instanceIO = await this.app.registry.getOrCreate(InstanceIOService)
+    const data = await instanceIO.parseLauncherData(resolved)
+    if (!data.instances.length) throw new Error('launcher_instances_not_found')
+    await instanceIO.importLauncherData(data)
+    await this.reload()
+    return { instances: data.instances.length }
+  }
+
   private async findInstance(instancePath: string) {
     await this.assertInstance(instancePath)
     const instanceService = await this.app.registry.getOrCreate(InstanceService)
@@ -643,9 +674,17 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
   async launchClient(roomId: string, instancePath: string): Promise<number> {
     await this.initialize()
     const runtime = this.serverRuntime
-    const server = runtime?.roomId === roomId
+    let server = runtime?.roomId === roomId
       ? { host: '127.0.0.1' as const, port: runtime.gateway.port }
       : undefined
+    if (!server &&
+      this.session?.roomId === roomId &&
+      this.state.sessionRole === 'guest' &&
+      this.state.sessionStatus === 'authorized' &&
+      this.state.sessionJoinPort > 0) {
+      server = { host: '127.0.0.1', port: this.state.sessionJoinPort }
+    }
+    if (!server) throw new Error('room_not_reachable')
     return this.launchResolved(instancePath, server)
   }
 
@@ -842,6 +881,9 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
         provisional: authorization.provisional,
       })
       this.state.sessionStatusSet('authorized')
+      await this.startGuestGateway(session.roomId, auth.remote.gameName, session.manual).catch((error) => {
+        this.app.getLogger('FreesCraftService').warn(`guest gateway failed: ${errorMessage(error)}`)
+      })
     } catch (error) {
       this.state.sessionStatusSet('failed', errorMessage(error))
       throw error
@@ -1138,6 +1180,11 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       })
       void host
       this.state.sessionStatusSet('authorized')
+      // The host advertises its per-guest gateway port once the server is up;
+      // the peer creates a loopback proxy that the client can join.
+      void manual.proxyPort.then((port) => {
+        this.state.sessionJoinSet(port, manifest.name)
+      }).catch(() => {})
     } catch (error) {
       this.state.sessionStatusSet('failed', errorMessage(error))
     }
@@ -1146,9 +1193,28 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
   private async closeServerRuntime() {
     const runtime = this.serverRuntime
     this.serverRuntime = undefined
+    this.pendingGuest = undefined
     if (!runtime) return
     await runtime.gateway.close().catch(() => {})
+    for (const gateway of runtime.guestGateways) await gateway.close().catch(() => {})
     await runtime.process.stop(30_000).catch(() => 0)
+  }
+
+  private async startGuestGateway(roomId: string, gameName: string, manual: ManualPeer) {
+    const runtime = this.serverRuntime
+    if (!runtime || runtime.roomId !== roomId) {
+      this.pendingGuest = { roomId, gameName, manual }
+      return
+    }
+    const gateway = await startLoginGateway({
+      expectedGameName: gameName,
+      upstreamHost: '127.0.0.1',
+      upstreamPort: this.state.serverPort,
+      listenHost: '127.0.0.1',
+      listenPort: 0,
+    })
+    runtime.guestGateways.push(gateway)
+    manual.sendLan(gateway.port, this.store.getRoom(roomId).manifest.name)
   }
 
   private async closeSessionInternal() {
@@ -1197,12 +1263,16 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     }
     const sourceRoot = realpathSync(share.instancePath)
     const targetRoot = realpathSync(serverDir)
+    // Only content directories may reach the server. Launcher-managed files
+    // (server.properties, eula, ops/whitelist/bans, jars) are never pack input.
+    const allowed = ['mods/', 'config/', 'defaultconfigs/', 'kubejs/', 'scripts/', 'datapacks/', 'structures/']
     for (const file of pack.files) {
       if (file.side === 'client') continue
-      if (/^(resourcepacks|shaderpacks|screenshots)\//.test(file.path)) continue
+      if (!allowed.some((prefix) => file.path.startsWith(prefix))) continue
       const source = resolve(sourceRoot, file.path)
       if (!source.startsWith(sourceRoot + sep) || !existsSync(source)) continue
       if (lstatSync(source).isSymbolicLink()) continue
+      if (statSync(source).size !== file.bytes || hashFile(source, 'sha256') !== file.sha256) continue
       const target = this.packTargetPath(targetRoot, file.path)
       if (existsSync(target) && statSync(target).size === file.bytes && hashFile(target, 'sha256') === file.sha256) {
         continue

@@ -47,7 +47,7 @@ import {
   type StoredInvite,
   type StoredRoom,
 } from '@xmcl/frees-craft'
-import { readdirSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { Inject, LauncherApp, LauncherAppKey } from '~/app'
 import { InstanceService } from '~/instance'
@@ -512,9 +512,18 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       throw new Error('world_name_invalid')
     }
     const saves = resolve(instancePath, 'saves')
-    const world = resolve(saves, worldName)
-    if (!world.startsWith(saves + sep)) throw new Error('world_path_escape')
-    return world
+    if (!existsSync(saves)) throw new Error('world_saves_missing')
+    const savesReal = realpathSync(saves)
+    const candidate = resolve(savesReal, worldName)
+    if (!candidate.startsWith(savesReal + sep)) throw new Error('world_path_escape')
+    if (existsSync(candidate)) {
+      const stat = lstatSync(candidate)
+      if (stat.isSymbolicLink()) throw new Error('world_name_invalid')
+      const worldReal = realpathSync(candidate)
+      if (!worldReal.startsWith(savesReal + sep)) throw new Error('world_path_escape')
+      return worldReal
+    }
+    return candidate
   }
 
   private async assertInstance(instancePath: string) {

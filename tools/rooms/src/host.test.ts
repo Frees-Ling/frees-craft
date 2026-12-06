@@ -10,6 +10,8 @@ import {
   createHandoffProposal,
   createHandoffRelease,
   createHostLease,
+  deleteHostLease,
+  hasReleasedHostLease,
   decodeHandoffToken,
   encodeHandoffToken,
   loadHostLease,
@@ -90,6 +92,10 @@ describe('single-writer host lease and handoff', () => {
     expect(loaded?.holderDeviceId).toBe(a.deviceId)
     expect(loaded?.committedSequence).toBe(1)
     expect(join(dir, `host-${lease.roomId}.json`)).toContain(lease.roomId)
+
+    deleteHostLease(dir, lease.roomId)
+    expect(loadHostLease(dir, lease.roomId)).toBeUndefined()
+    expect(hasReleasedHostLease(dir, lease.roomId)).toBe(true)
   })
 
   it('exchanges a handoff through out-of-band proposal, certificate and release tokens', () => {

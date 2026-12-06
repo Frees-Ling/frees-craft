@@ -303,10 +303,19 @@ export function handoffReleaseBytes(payload: ReturnType<typeof releasePayload>) 
 export function deleteHostLease(dir: string, roomId: string) {
   const file = hostLeaseFile(dir, roomId)
   if (existsSync(file)) {
-    const tombstone = `${file}.${randomBytes(6).toString('hex')}.released`
-    writeFileSync(tombstone, `${JSON.stringify({ releasedAt: new Date().toISOString() })}\n`, { mode: 0o600 })
+    const tombstone = `${file}.released.json`
+    writeFileSync(tombstone, `${JSON.stringify({ roomId, releasedAt: new Date().toISOString() })}\n`, { mode: 0o600 })
     unlinkSync(file)
   }
+}
+
+/**
+ * A released lease must never be re-created by an "initial claim". The room
+ * has already had an authoritative host; returning requires a fresh handoff
+ * certificate (or explicit manual recovery).
+ */
+export function hasReleasedHostLease(dir: string, roomId: string) {
+  return existsSync(`${hostLeaseFile(dir, roomId)}.released.json`)
 }
 
 export function encodeHandoffToken(value: HandoffProposal | HandoffCertificate | HandoffRelease) {

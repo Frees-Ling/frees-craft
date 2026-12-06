@@ -47,6 +47,7 @@ import {
   encodeHandoffToken,
   decodeHandoffToken,
   deleteHostLease,
+  hasReleasedHostLease,
   type HandoffProposal,
   type HandoffCertificate,
   type HandoffRelease,
@@ -1023,6 +1024,12 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     const room = this.store.getRoom(roomId)
     const summary = this.store.summarize(room)
     if (!summary.canHost) throw new Error('host_not_authorized')
+    // Initial authority belongs to the room owner only. Invited hosts must go
+    // through a signed handoff from the current holder.
+    if (summary.localRole !== 'owner') throw new Error('host_initial_claim_owner_only')
+    if (hasReleasedHostLease(this.getAppDataPath(), roomId)) {
+      throw new Error('host_initial_claim_consumed')
+    }
     const existing = loadHostLease(this.getAppDataPath(), roomId)
     if (existing) throw new Error('host_lease_already_exists')
     const identity = this.store.getIdentity()

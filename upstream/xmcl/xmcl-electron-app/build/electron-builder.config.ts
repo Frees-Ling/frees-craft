@@ -1,16 +1,8 @@
 /* eslint-disable no-template-curly-in-string */
 import { config as dotenv } from 'dotenv'
 import type { Configuration } from 'electron-builder'
-import { resolve } from 'path'
 
 dotenv()
-
-const linuxPackageScripts = {
-  afterInstall: 'build/linux/after-install.tpl',
-  afterRemove: 'build/linux/after-remove.tpl',
-  appArmorProfile: 'build/linux/apparmor-profile.tpl',
-  fpm: [`--after-upgrade=${resolve(__dirname, 'linux', 'after-install.tpl')}`],
-}
 
 export const config = {
   productName: 'Frees Craft',
@@ -28,8 +20,9 @@ export const config = {
   // set this to your own repo!
   publish: [{
     provider: 'github',
-    owner: 'voxelum',
-    repo: 'x-minecraft-launcher',
+    owner: 'Frees-Ling',
+    repo: 'frees-craft',
+    private: true,
   }],
   files: [{
     from: 'dist',
@@ -45,7 +38,7 @@ export const config = {
     to: 'agent-documents',
     filter: ['**/*.md'],
   }],
-  artifactName: 'xmcl-${version}-${platform}-${arch}.${ext}',
+  artifactName: 'frees-craft-${version}-${platform}-${arch}.${ext}',
   appx: {
     displayName: 'XMCL',
     applicationId: 'xmcl',
@@ -56,7 +49,7 @@ export const config = {
     setBuildNumber: true,
   },
   dmg: {
-    artifactName: 'xmcl-${version}-${arch}.${ext}',
+    artifactName: 'frees-craft-${version}-${arch}.${ext}',
     contents: [
       {
         x: 410,
@@ -74,14 +67,16 @@ export const config = {
   mac: {
     icon: 'icons/dark.icns',
     darkModeSupport: true,
+    category: 'public.app-category.games',
+    identity: null,
+    hardenedRuntime: false,
+    gatekeeperAssess: false,
     target: [
-      {
-        target: 'dmg',
-        arch: ['arm64', 'x64'],
-      },
+      { target: 'dmg', arch: ['arm64', 'x64'] },
+      { target: 'zip', arch: ['arm64', 'x64'] },
     ],
     extendInfo: {
-      NSLocalNetworkUsageDescription: 'XMCL and Minecraft need access to your local network to discover and connect to LAN games and servers.',
+      NSLocalNetworkUsageDescription: 'Frees Craft and Minecraft need access to your local network to discover and connect to LAN games and servers.',
       NSMicrophoneUsageDescription: 'A Minecraft mod wants to access your microphone.',
       NSCameraUsageDescription: 'Please give us access to your camera',
       'com.apple.security.device.audio-input': true,
@@ -91,47 +86,37 @@ export const config = {
   win: {
     signtoolOptions: {
       certificateFile: undefined as string | undefined,
-      publisherName: 'CI010',
     },
     icon: 'icons/dark.ico',
     electronLanguages: ['en-US'],
     target: [
-      {
-        target: 'zip',
-        arch: [
-          'x64',
-          'ia32',
-        ],
-      },
-      'appx',
+      { target: 'nsis', arch: ['x64'] },
+      { target: 'portable', arch: ['x64'] },
     ],
   },
+  nsis: {
+    oneClick: false,
+    perMachine: false,
+    allowToChangeInstallationDirectory: true,
+    artifactName: 'frees-craft-${version}-win-${arch}-setup.${ext}',
+  },
+  portable: {
+    artifactName: 'frees-craft-${version}-win-${arch}-portable.${ext}',
+  },
   linux: {
-    executableName: 'xmcl',
+    executableName: 'frees-craft',
     electronLanguages: ['en-US'],
     desktop: {
       entry: {
-        MimeType: 'x-scheme-handler/xmcl',
-        StartupWMClass: 'xmcl',
+        MimeType: 'x-scheme-handler/freescraft',
+        StartupWMClass: 'Frees Craft',
       },
     },
     category: 'Game',
     icon: 'icons/dark.icns',
-    artifactName: 'xmcl-${version}-${arch}.${ext}',
+    artifactName: 'frees-craft-${version}-linux-${arch}.${ext}',
     target: [
-      { target: 'deb', arch: ['x64', 'arm64'] },
-      { target: 'rpm', arch: ['x64', 'arm64'] },
       { target: 'AppImage', arch: ['x64', 'arm64'] },
-      { target: 'tar.xz', arch: ['x64', 'arm64'] },
-      { target: 'pacman', arch: ['x64', 'arm64'] },
-    ],
-  },
-  deb: linuxPackageScripts,
-  rpm: linuxPackageScripts,
-  pacman: linuxPackageScripts,
-  snap: {
-    publish: [
-      'github',
     ],
   },
 } satisfies Configuration

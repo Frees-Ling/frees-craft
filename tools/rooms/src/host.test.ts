@@ -7,12 +7,22 @@ import {
   assertWriteAuthority,
   completeHandoff,
   createHandoffCertificate,
+  createHandoffProposal,
+  createHandoffRelease,
   createHostLease,
+  decodeHandoffToken,
+  encodeHandoffToken,
   loadHostLease,
   saveHostLease,
+  signHandoffProposal,
   updateCommittedSnapshot,
   verifyHandoff,
+  verifyHandoffProposal,
+  verifyHandoffRelease,
   verifyLease,
+  type HandoffCertificate,
+  type HandoffProposal,
+  type HandoffRelease,
 } from '../../../upstream/xmcl/packages/frees-craft/src/host.ts'
 
 function tempDir() {
@@ -80,5 +90,34 @@ describe('single-writer host lease and handoff', () => {
     expect(loaded?.holderDeviceId).toBe(a.deviceId)
     expect(loaded?.committedSequence).toBe(1)
     expect(join(dir, `host-${lease.roomId}.json`)).toContain(lease.roomId)
+  })
+
+  it('exchanges a handoff through out-of-band proposal, certificate and release tokens', () => {
+    const { a, b } = ids()
+    const roomId = 'b'.repeat(32)
+    const lease = updateCommittedSnapshot(createHostLease(roomId, a, 1), a, 'c'.repeat(64), 1)
+    const proposal = createHandoffProposal(lease, a, b, 'd'.repeat(64), 2)
+    verifyHandoffProposal(proposal)
+    const proposalToken = encodeHandoffToken(proposal)
+    expect(proposalToken.startsWith('fh1.')).toBe(true)
+
+    const decoded = decodeHandoffToken<HandoffProposal>(proposalToken)
+    const certificate = signHandoffProposal(decoded, b)
+    verifyHandoff(certificate)
+    const certificateToken = encodeHandoffToken(certificate)
+
+    const release = createHandoffRelease(decodeHandoffToken<HandoffCertificate>(certificateToken), lease, a)
+    verifyHandoffRelease(release)
+    const releaseToken = encodeHandoffToken(release)
+    const decodedRelease = decodeHandoffToken<HandoffRelease>(releaseToken)
+    const next = completeHandoff(decodedRelease.previousLease, decodedRelease.certificate, b)
+    expect(next.term).toBe(2)
+    expect(next.holderDeviceId).toBe(b.deviceId)
+    expect(next.committedSnapshotDigest).toBe('d'.repeat(64))
+
+    const wrong = JSON.parse(JSON.stringify(decodedRelease)) as HandoffRelease
+    wrong.releasedAt = new Date(0).toISOString()
+    expect(() => verifyHandoffRelease(wrong)).toThrow('host_release_signature_invalid')
+    expect(() => decodeHandoffToken(`fh1.${'A'.repeat(65 * 1024)}`)).toThrow('host_token_too_large')
   })
 })

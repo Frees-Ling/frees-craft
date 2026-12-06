@@ -42,7 +42,7 @@ import { ServerStatusService } from '@xmcl/runtime/serverStatus'
 import { ThemeService } from '@xmcl/runtime/theme'
 import { BackupService } from '@xmcl/runtime/backup'
 import { LocalSkinService, OfficialUserService, UserService, MinecraftFriendsService } from '@xmcl/runtime/user'
-import { FreesCraftService } from '@xmcl/runtime/frees'
+import { FreesCraftService, FreesUpdateService } from '@xmcl/runtime/frees'
 import { ServerService } from './ServerService'
 
 export const definedServices = [
@@ -56,6 +56,7 @@ export const definedServices = [
   AuthlibInjectorService,
   CollectionService,
   FreesCraftService,
+  FreesUpdateService,
   XmclAccountService,
   BedrockService,
   VersionInstallService,

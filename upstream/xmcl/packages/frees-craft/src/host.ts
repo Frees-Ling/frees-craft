@@ -1,5 +1,5 @@
-import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { createHash, randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { signWithIdentity, verifyWithPublicKey, type IdentityFile } from './identity'
 import { canonicalJson } from './rooms/room'
@@ -153,6 +153,189 @@ export function createHandoffCertificate(
     fromSignature: signWithIdentity(from, handoffSigningBytes(payload)),
     toSignature: signWithIdentity(to, handoffSigningBytes(payload)),
   }
+}
+
+export const handoffProposalDomain = 'frees-host-handoff-proposal-v1'
+export const handoffReleaseDomain = 'frees-host-handoff-release-v1'
+
+/** One-side-signed handoff offer, exchanged out of band with the target device. */
+export interface HandoffProposal extends HandoffPayload {
+  lease: SignedHostLease
+  fromSignature: string
+}
+
+export interface HandoffRelease {
+  schemaVersion: 1
+  certificate: HandoffCertificate
+  previousLease: SignedHostLease
+  releasedAt: string
+  signature: string
+}
+
+export function createHandoffProposal(
+  lease: SignedHostLease,
+  from: IdentityFile,
+  to: { deviceId: string; publicKey: string },
+  finalSnapshotDigest: string,
+  finalSequence: number,
+  now = new Date(),
+): HandoffProposal {
+  verifyLease(lease)
+  if (lease.holderDeviceId !== from.deviceId) throw new Error('host_not_holder')
+  if (!/^[a-f0-9]{64}$/.test(to.deviceId) || !to.publicKey) throw new Error('host_handoff_target_invalid')
+  if (!/^[a-f0-9]{64}$/.test(finalSnapshotDigest)) throw new Error('host_snapshot_invalid')
+  if (!Number.isSafeInteger(finalSequence) || finalSequence <= lease.committedSequence) throw new Error('host_sequence_stale')
+  const payload: HandoffPayload = {
+    schemaVersion: 1,
+    roomId: lease.roomId,
+    fromDeviceId: from.deviceId,
+    fromPublicKey: from.publicKey,
+    toDeviceId: to.deviceId,
+    toPublicKey: to.publicKey,
+    previousTerm: lease.term,
+    nextTerm: lease.term + 1,
+    finalSnapshotDigest,
+    finalSequence,
+    createdAt: now.toISOString(),
+  }
+  return {
+    ...payload,
+    lease,
+    fromSignature: signWithIdentity(from, handoffSigningBytes(payload)),
+  }
+}
+
+export function payloadOfProposal(proposal: HandoffProposal): HandoffPayload {
+  const { lease: _lease, fromSignature: _signature, ...payload } = proposal
+  return payload
+}
+
+export function verifyHandoffProposal(proposal: HandoffProposal) {
+  if (!proposal || typeof proposal !== 'object') throw new Error('host_handoff_invalid')
+  const payload = payloadOfProposal(proposal)
+  verifyHandoffPayload(payload)
+  verifyLease(proposal.lease)
+  if (proposal.lease.roomId !== payload.roomId) throw new Error('host_handoff_room_mismatch')
+  if (proposal.lease.holderDeviceId !== payload.fromDeviceId) throw new Error('host_handoff_from_mismatch')
+  if (proposal.lease.term !== payload.previousTerm) throw new Error('host_handoff_term_stale')
+  if (!verifyWithPublicKey(payload.fromPublicKey, handoffSigningBytes(payload), proposal.fromSignature)) {
+    throw new Error('host_handoff_from_signature_invalid')
+  }
+}
+
+export function signHandoffProposal(proposal: HandoffProposal, target: IdentityFile): HandoffCertificate {
+  verifyHandoffProposal(proposal)
+  if (proposal.toDeviceId !== target.deviceId || proposal.toPublicKey !== target.publicKey) {
+    throw new Error('host_handoff_target_mismatch')
+  }
+  const payload = payloadOfProposal(proposal)
+  return {
+    ...payload,
+    fromSignature: proposal.fromSignature,
+    toSignature: signWithIdentity(target, handoffSigningBytes(payload)),
+  }
+}
+
+export function createHandoffRelease(
+  certificate: HandoffCertificate,
+  previousLease: SignedHostLease,
+  from: IdentityFile,
+  now = new Date(),
+): HandoffRelease {
+  verifyHandoff(certificate)
+  verifyLease(previousLease)
+  if (certificate.fromDeviceId !== from.deviceId || certificate.fromPublicKey !== from.publicKey) {
+    throw new Error('host_handoff_from_mismatch')
+  }
+  if (previousLease.roomId !== certificate.roomId || previousLease.holderDeviceId !== certificate.fromDeviceId) {
+    throw new Error('host_handoff_lease_mismatch')
+  }
+  if (previousLease.term !== certificate.previousTerm) throw new Error('host_handoff_term_stale')
+  const releasedAt = now.toISOString()
+  return {
+    schemaVersion: 1,
+    certificate,
+    previousLease,
+    releasedAt,
+    signature: signWithIdentity(from, handoffReleaseBytes(releasePayload(certificate, previousLease, releasedAt))),
+  }
+}
+
+export function verifyHandoffRelease(release: HandoffRelease) {
+  if (!release || typeof release !== 'object' || release.schemaVersion !== 1) throw new Error('host_release_invalid')
+  verifyHandoff(release.certificate)
+  verifyLease(release.previousLease)
+  if (typeof release.releasedAt !== 'string' || Number.isNaN(Date.parse(release.releasedAt))) throw new Error('host_release_invalid')
+  const certificate = release.certificate
+  if (release.previousLease.roomId !== certificate.roomId) throw new Error('host_release_invalid')
+  if (release.previousLease.holderDeviceId !== certificate.fromDeviceId) throw new Error('host_release_invalid')
+  if (release.previousLease.term !== certificate.previousTerm) throw new Error('host_release_invalid')
+  if (!verifyWithPublicKey(
+    certificate.fromPublicKey,
+    handoffReleaseBytes(releasePayload(certificate, release.previousLease, release.releasedAt)),
+    release.signature,
+  )) {
+    throw new Error('host_release_signature_invalid')
+  }
+}
+
+function releasePayload(certificate: HandoffCertificate, previousLease: SignedHostLease, releasedAt: string) {
+  return {
+    roomId: certificate.roomId,
+    certificateHash: createHash('sha256')
+      .update(canonicalJson(certificate))
+      .digest('hex'),
+    leaseHash: createHash('sha256')
+      .update(canonicalJson(previousLease))
+      .digest('hex'),
+    previousTerm: certificate.previousTerm,
+    nextTerm: certificate.nextTerm,
+    finalSnapshotDigest: certificate.finalSnapshotDigest,
+    finalSequence: certificate.finalSequence,
+    releasedAt,
+  }
+}
+
+export function handoffReleaseBytes(payload: ReturnType<typeof releasePayload>) {
+  return Buffer.from(`${handoffReleaseDomain}\n${canonicalJson(payload)}`, 'utf8')
+}
+
+export function deleteHostLease(dir: string, roomId: string) {
+  const file = hostLeaseFile(dir, roomId)
+  if (existsSync(file)) {
+    const tombstone = `${file}.${randomBytes(6).toString('hex')}.released`
+    writeFileSync(tombstone, `${JSON.stringify({ releasedAt: new Date().toISOString() })}\n`, { mode: 0o600 })
+    unlinkSync(file)
+  }
+}
+
+export function encodeHandoffToken(value: HandoffProposal | HandoffCertificate | HandoffRelease) {
+  const body = Buffer.from(JSON.stringify(value), 'utf8').toString('base64url')
+  return `fh1.${body}`
+}
+
+export function decodeHandoffToken<T = HandoffProposal | HandoffCertificate | HandoffRelease>(token: string): T {
+  const trimmed = token.trim()
+  if (!trimmed.startsWith('fh1.')) throw new Error('host_token_invalid')
+  const body = trimmed.slice(4)
+  if (body.length > 64 * 1024) throw new Error('host_token_too_large')
+  try {
+    return JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as T
+  } catch {
+    throw new Error('host_token_invalid')
+  }
+}
+
+export function verifyHandoffPayload(payload: HandoffPayload) {
+  if (!payload || typeof payload !== 'object') throw new Error('host_handoff_invalid')
+  if (payload.schemaVersion !== 1) throw new Error('host_handoff_schema_unsupported')
+  if (!/^[a-f0-9]{32}$/.test(payload.roomId)) throw new Error('host_room_invalid')
+  if (typeof payload.fromDeviceId !== 'string' || !/^[a-f0-9]{64}$/.test(payload.fromDeviceId)) throw new Error('host_handoff_from_invalid')
+  if (typeof payload.toDeviceId !== 'string' || !/^[a-f0-9]{64}$/.test(payload.toDeviceId)) throw new Error('host_handoff_to_invalid')
+  if (!/^[a-f0-9]{64}$/.test(payload.finalSnapshotDigest)) throw new Error('host_snapshot_invalid')
+  if (!Number.isSafeInteger(payload.previousTerm) || !Number.isSafeInteger(payload.nextTerm)) throw new Error('host_term_invalid')
+  if (payload.nextTerm !== payload.previousTerm + 1) throw new Error('host_handoff_term_invalid')
+  if (!Number.isSafeInteger(payload.finalSequence) || payload.finalSequence < 1) throw new Error('host_sequence_invalid')
 }
 
 export function verifyHandoff(certificate: HandoffCertificate) {

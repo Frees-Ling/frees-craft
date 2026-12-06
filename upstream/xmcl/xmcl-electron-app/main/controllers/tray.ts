@@ -42,13 +42,6 @@ export const trayPlugin: ControllerPlugin = function (this: ElectronController) 
   let checkUpdate: (() => void) | undefined
   const createMenu = () => {
     const app = this.app
-    const onBrowseAppClicked = () => {
-      if (this.browserRef && !this.browserRef.isDestroyed()) {
-        this.browserRef.show()
-      } else {
-        this.createBrowseWindow()
-      }
-    }
     const diagnose = () => {
       this.openDevTools()
     }

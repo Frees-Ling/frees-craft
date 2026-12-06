@@ -1,19 +1,15 @@
-import VueI18n from '@intlify/unplugin-vue-i18n/vite'
 import vue from '@vitejs/plugin-vue'
 import { readdirSync } from 'fs'
 import type { LengthValue } from 'lightningcss'
 import { join, resolve } from 'path'
-import UnoCSS from 'unocss/vite'
 import AutoImport from 'unplugin-auto-import/vite'
 import { defineConfig } from 'vite'
-import vuetify from 'vite-plugin-vuetify'
 
 const devPort = Number(process.env.XMCL_DEV_PORT ?? 3000)
 const rootDir = import.meta.dirname
 
-// Multi-page renderer — one html entry per launcher window (main /
-// app / browser / logger / migration / multiplayer). All html files in
-// `src/` are picked up automatically.
+// Frees Craft renderer — the launcher shell plus the small branded game-log
+// and data-migration windows. All html files in `src/` are picked up.
 const entries = readdirSync(join(rootDir, './src'))
   .filter((f) => f.endsWith('.html'))
   .map((f) => join(rootDir, './src', f))
@@ -30,10 +26,7 @@ export default defineConfig({
   build: {
     // Vite 8 treats `rollupOptions` as an alias of `rolldownOptions` and,
     // when both are set, the latter wins and silently drops the former's
-    // `input` / `external`. That regression dropped every html entry
-    // except `index.html` from `dist/`, white-screening the multiplayer /
-    // browser / logger / migration windows because the html they load
-    // 404'd. Keep all rolldown inputs in `rolldownOptions`.
+    // `input` / `external`. Keep all rolldown inputs in `rolldownOptions`.
     rolldownOptions: {
       input: entries,
       external: ['electron'],
@@ -51,9 +44,6 @@ export default defineConfig({
     alias: {
       undici: 'undici-shim',
       '@': join(rootDir, './src'),
-      '~main': join(rootDir, './src/windows/main'),
-      '~logger': join(rootDir, './src/windows/logger'),
-      '~setup': join(rootDir, './src/windows/setup'),
     },
   },
   css: {
@@ -97,23 +87,11 @@ export default defineConfig({
   },
   plugins: [
     vue(),
-    vuetify({ autoImport: true }),
-    UnoCSS(),
-
-    VueI18n({
-      include: [
-        resolve(rootDir, 'locales/**'),
-      ],
-      strictMessage: false,
-    }),
 
     AutoImport({
       imports: [
         'vue',
         {
-          'vue-i18n': [
-            'useI18n',
-          ],
           'vue-router': [
             'useRouter',
             'useRoute',

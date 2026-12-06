@@ -3,6 +3,29 @@
 All notable changes to the Frees Craft launcher are recorded here. Development
 specification versions (V1.x) are not application versions.
 
+## 0.1.0-alpha.3 — 2026-12-07
+
+- Real GUI Minecraft 1.20.1 client launched through `LaunchService` with the
+  local Ed25519 identity, connected through the login gateway and entered a
+  real server world; netty logs show join, entity spawn and a clean world save
+  after safe stop.
+- Server-world snapshots: safe stop writes an automatic snapshot, snapshots
+  commit to the signed host lease, and restore replaces the real server world
+  only while the server is stopped.
+- Out-of-band host handoff: proposal → target certificate → host release →
+  target activation, each step Ed25519-signed and checked against the lease
+  and final snapshot.
+- P2P pack sync over the authenticated peer file channel: signed pack manifest
+  exchange, SHA-256 diff, per-file size/hash verification and atomic replace.
+- Signed software update metadata: pinned Ed25519 public key, private-repo
+  GitHub release check with a token in system secret storage, and a release
+  workflow that signs `update-manifest.json` and publishes hashes.
+- Unsigned packaging targets: Windows x64 NSIS + portable, macOS ARM64/x64
+  DMG + ZIP (no identity, no notarization), Linux x64/arm64 AppImage.
+- Branded standalone game-log and data-migration windows; removed the legacy
+  browser window, old Vuetify/i18n/UnoCSS renderer plugins and FREES_DIAG
+  dependency tracing.
+
 ## 0.1.0-alpha.2 — 2026-12-07
 
 - Fixed the first-launch hang: the main process now selects the standard

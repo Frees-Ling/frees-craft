@@ -1,0 +1,153 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release (defaults to the VERSION file)
+        required: false
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+          - name: macos-arm64-x64
+            os: macos-14
+          - name: linux-x64-arm64
+            os: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
+      ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/electron-builder
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      NODE_OPTIONS: --max-old-space-size=16384
+      RELEASE: 'true'
+      NODE_ENV: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            upstream/xmcl/pnpm-lock.yaml
+      - name: Cache Electron builds
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cache/electron
+            .cache/electron-builder
+          key: ${{ runner.os }}-${{ matrix.name }}-electron-${{ hashFiles('upstream/xmcl/pnpm-lock.yaml') }}
+      - name: Install Linux packaging tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libarchive-tools
+      - name: Install upstream workspace
+        working-directory: upstream/xmcl
+        run: pnpm install --frozen-lockfile
+      - name: Build renderer
+        working-directory: upstream/xmcl
+        run: pnpm run --prefix xmcl-keystone-ui build
+      - name: Build installers
+        working-directory: upstream/xmcl
+        run: pnpm run --prefix xmcl-electron-app build
+      - name: Collect artifacts
+        shell: bash
+        run: |
+          mkdir -p dist
+          find upstream/xmcl/xmcl-electron-app/build/output -maxdepth 1 -type f \
+            \( -name '*.dmg' -o -name '*.zip' -o -name '*.exe' -o -name '*.AppImage' \
+               -o -name '*.yml' -o -name '*.blockmap' -o -name '*.sha256' \) \
+            -exec cp {} dist/ \;
+          ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frees-craft-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Sign and publish release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Resolve version
+        id: version
+        shell: bash
+        env:
+          VERSION_INPUT: ${{ github.event.inputs.version }}
+        run: |
+          VERSION="$VERSION_INPUT"
+          if [ -z "$VERSION" ]; then
+            if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+              VERSION="${GITHUB_REF_NAME#v}"
+            else
+              VERSION="$(tr -d '[:space:]' < VERSION)"
+            fi
+          fi
+          VERSION="${VERSION#v}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - name: Sign update manifest
+        env:
+          FREES_UPDATE_SIGNING_KEY: ${{ secrets.FREES_UPDATE_SIGNING_KEY }}
+        run: |
+          test -n "$FREES_UPDATE_SIGNING_KEY" || { echo 'FREES_UPDATE_SIGNING_KEY secret is not configured'; exit 1; }
+          node tools/release/sign-update.mjs dist "${{ steps.version.outputs.version }}" dist/update-manifest.json
+          node tools/release/verify-update.mjs dist/update-manifest.json
+      - name: Write checksums
+        shell: bash
+        run: |
+          cd dist
+          rm -f SHA256SUMS
+          for file in *; do
+            [ -f "$file" ] || continue
+            case "$file" in
+              SHA256SUMS|update-manifest.json|update-manifest.json.sig) continue ;;
+            esac
+            sha256sum "$file" >> SHA256SUMS
+          done
+          cat SHA256SUMS
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          TAG="v$VERSION"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Frees Craft $VERSION" \
+              --generate-notes
+          fi

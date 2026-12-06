@@ -3,6 +3,9 @@ import { BlockList, isIP } from 'node:net'
 import type { AuthResult } from '../auth'
 import { authChannelLabel, authProtocol, startInitiatorAuth, startResponderAuth } from '../auth'
 import type { IdentityFile } from '../identity'
+import type { SharedFiles } from '../../../multiplayer-core/lib/localNetwork'
+import type { TransferWritable } from '../../../multiplayer-core/lib/fileTransfer'
+import type { InstanceManifest } from '@xmcl/runtime-api'
 import type { LocalNetwork } from '../../../multiplayer-core/lib/localNetwork'
 import type { PeerConnectionProvider } from '../../../multiplayer-core/lib/peerConnection'
 import { decodeDescription, encodeDescription } from '../../../multiplayer-core/lib/codec'
@@ -22,6 +25,10 @@ export interface ManualPeerOptions {
   authorizeHost?: (remote: { deviceId: string; publicKey: string; gameName: string }) => boolean
   peerConnectionProvider?: PeerConnectionProvider
   logger?: MultiplayerLogger
+  /** Signed pack/instance manifest advertised to the remote device. */
+  getSharedManifest?: () => InstanceManifest | undefined
+  /** Access to the files listed in the shared manifest. */
+  sharedFiles?: SharedFiles
 }
 
 export interface ManualPeer {
@@ -31,6 +38,9 @@ export interface ManualPeer {
   readonly metadata: Promise<void>
   start(): Promise<void>
   applyRemote(type: 'offer' | 'answer', token: string): Promise<void>
+  share(manifest: InstanceManifest): void
+  fetchShare(maxBytes?: number): Promise<InstanceManifest | undefined>
+  downloadShared(path: string, destination: TransferWritable): Promise<void>
   close(): void
 }
 
@@ -67,13 +77,14 @@ export function createManualPeer(options: ManualPeerOptions): ManualPeer {
     iceServers: options.stun ? [{ urls: options.stun }] : [],
     localNetwork: options.localNetwork,
     peerConnectionProvider: options.peerConnectionProvider ?? createProbePeerConnectionProvider({ icePort: options.icePort }),
+    sharedFiles: options.sharedFiles,
     getUserInfo: () => ({
       id: options.identity.offlineUuid,
       name: options.identity.gameName,
       avatar: '',
       textures: { SKIN: { url: '' } },
     }),
-    getSharedManifest: () => undefined,
+    getSharedManifest: () => options.getSharedManifest?.(),
     onDescription: (description, type, complete) => {
       if (!complete || tokenSettled) return
       tokenSettled = true
@@ -154,6 +165,47 @@ export function createManualPeer(options: ManualPeerOptions): ManualPeer {
     async applyRemote(type, token) {
       const description = await decodeDescriptionBounded(token.trim())
       await peer.applyRemoteDescription({ type, sdp: description.sdp }, description.candidates)
+    },
+    share(manifest) {
+      peer.sendShare(manifest, 1)
+    },
+    async fetchShare(maxBytes = 8 * 1024 * 1024) {
+      const chunks: Uint8Array[] = []
+      let total = 0
+      let tooLarge = false
+      const sink: TransferWritable = {
+        write(data) {
+          const bytes = new Uint8Array(data)
+          total += bytes.byteLength
+          if (total > maxBytes) {
+            tooLarge = true
+            throw new Error('shared_manifest_too_large')
+          }
+          chunks.push(bytes.slice())
+          return true
+        },
+        end() {},
+        destroy() {},
+        onDrain() {},
+      }
+      try {
+        await peer.download('/sharing', sink)
+      } catch (error) {
+        if (tooLarge) throw new Error('shared_manifest_too_large')
+        if (String((error as Error)?.message).includes('multiplayer_file_not_found')) return undefined
+        throw error
+      }
+      if (!chunks.length) return undefined
+      const merged = new Uint8Array(total)
+      let offset = 0
+      for (const chunk of chunks) {
+        merged.set(chunk, offset)
+        offset += chunk.byteLength
+      }
+      return JSON.parse(new TextDecoder().decode(merged)) as InstanceManifest
+    },
+    async downloadShared(path, destination) {
+      await peer.download(`/sharing/${path.replace(/^\/+/, '')}`, destination)
     },
     close() {
       peer.close()

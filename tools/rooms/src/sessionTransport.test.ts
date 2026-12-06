@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -6,6 +6,7 @@ import {
   authorizeHost,
   authorizePeer,
   createInvite,
+  createNodeSharedFiles,
   createProbeLocalNetwork,
   createManualPeer,
   createRoom,
@@ -57,6 +58,73 @@ describe('manual SDP session library', () => {
       expect(joined.provisional).toBe(true)
       expect(joined.expectedGameName).toBe('FreesGuest')
       expect(authorizeHost(manifest, guestAuth)).toMatchObject({ deviceId: owner.deviceId, canHost: true })
+    } finally {
+      host.close()
+      member.close()
+      await hostNetwork.dispose()
+      await guestNetwork.dispose()
+    }
+  }, 60_000)
+
+  it('shares a signed manifest and transfers a file over the authenticated peer', async () => {
+    const owner = createIdentity(tempDir(), { gameName: 'FreesHost' })
+    const guest = createIdentity(tempDir(), { gameName: 'FreesGuest' })
+    const manifest = createRoom(owner)
+    const { code } = createInvite(manifest, owner)
+    const hostDir = tempDir()
+    mkdirSync(join(hostDir, 'mods'), { recursive: true })
+    writeFileSync(join(hostDir, 'mods', 'sample.jar'), 'frees-pack-content')
+    const freesPack = {
+      schemaVersion: 1,
+      roomId: manifest.roomId,
+      revision: 1,
+      ownerPublicKey: owner.publicKey,
+      minecraft: '1.20.1',
+      loader: { name: 'vanilla', version: '' },
+      files: [{ path: 'mods/sample.jar', sha256: 'a'.repeat(64), bytes: 17, side: 'client', required: true, redistribution: 'allowed' }],
+      createdAt: new Date().toISOString(),
+      signature: 'placeholder',
+    }
+    const shared = {
+      runtime: { minecraft: '1.20.1' },
+      files: [{ path: 'mods/sample.jar', size: 17, hashes: { sha256: 'a'.repeat(64) } }],
+      freesPack,
+    }
+    const hostNetwork = createProbeLocalNetwork()
+    const guestNetwork = createProbeLocalNetwork()
+    const host = createManualPeer({
+      identity: owner,
+      roomId: manifest.roomId,
+      initiator: true,
+      localNetwork: hostNetwork,
+      icePort: 35_711,
+      sharedFiles: createNodeSharedFiles(hostDir),
+      getSharedManifest: () => shared as any,
+    })
+    const member = createManualPeer({
+      identity: guest,
+      roomId: manifest.roomId,
+      initiator: false,
+      localNetwork: guestNetwork,
+      icePort: 35_712,
+      inviteCode: code,
+    })
+    try {
+      await host.start()
+      await member.applyRemote('offer', await host.localToken)
+      await host.applyRemote('answer', await member.localToken)
+      await Promise.all([host.auth, member.auth])
+      const remote = await member.fetchShare()
+      expect((remote as any).freesPack.roomId).toBe(manifest.roomId)
+      const chunks: Uint8Array[] = []
+      const sink = {
+        write: (data: ArrayBuffer) => { chunks.push(new Uint8Array(data)); return true },
+        end: () => {},
+        destroy: () => {},
+        onDrain: () => {},
+      }
+      await member.downloadShared('mods/sample.jar', sink as any)
+      expect(Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString()).toBe('frees-pack-content')
     } finally {
       host.close()
       member.close()

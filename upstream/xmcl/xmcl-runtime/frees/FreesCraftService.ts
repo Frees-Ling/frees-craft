@@ -18,6 +18,7 @@ import {
   type FreesCraftRoomSummary,
   type FreesCraftRules,
   type SharedState,
+  findMatchedVersion,
 } from '@xmcl/runtime-api'
 import {
   diffPack as diffPackCore,
@@ -28,6 +29,20 @@ import {
   listSnapshots as listWorldSnapshots,
   restoreWorldSnapshot,
   createHostLease,
+  updateCommittedSnapshot,
+  createHandoffProposal,
+  verifyHandoff,
+  verifyHandoffProposal,
+  signHandoffProposal,
+  createHandoffRelease,
+  verifyHandoffRelease,
+  completeHandoff,
+  encodeHandoffToken,
+  decodeHandoffToken,
+  deleteHostLease,
+  type HandoffProposal,
+  type HandoffCertificate,
+  type HandoffRelease,
   loadHostLease,
   ensureVanillaServer,
   prepareServerDirectory,
@@ -45,6 +60,8 @@ import {
   type ManualPeer,
   type ProbeLocalNetwork,
   FreesCraftStore,
+  createNodeSharedFiles,
+  hashFile,
   type PackLoader,
   type SignedPackManifest,
   type SignedRoomManifest,
@@ -54,13 +71,25 @@ import {
   type StoredInvite,
   type StoredRoom,
 } from '@xmcl/frees-craft'
-import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import {
+  createWriteStream,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+} from 'node:fs'
 import { createServer } from 'node:net'
-import { resolve, sep } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { Inject, LauncherApp, LauncherAppKey } from '~/app'
 import { InstanceService } from '~/instance'
 import { JavaService } from '~/java'
-import { LaunchService } from '~/launch'
+import { LaunchService, VersionService } from '~/launch'
 import { VersionInstallService } from '~/install'
 import { ExposeServiceKey, ServiceStateManager, StatefulService } from '~/service'
 
@@ -68,6 +97,7 @@ import { ExposeServiceKey, ServiceStateManager, StatefulService } from '~/servic
 export class FreesCraftService extends StatefulService<FreesCraftState> implements IFreesCraftService {
   private readonly store: FreesCraftStore
   private session: { manual: ManualPeer; network: ProbeLocalNetwork; roomId: string } | undefined
+  private packShare: { roomId: string; instancePath: string; pack: SignedPackManifest } | undefined
   private serverRuntime: {
     roomId: string
     process: ServerProcess
@@ -215,7 +245,10 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     const pack = this.store.latestPack(roomId)
     if (!pack) throw new Error('pack_not_published')
     verifyPack(pack)
-    const diff = diffPackCore(pack, scanPackDirectory(instancePath))
+    return this.mapDiff(diffPackCore(pack, scanPackDirectory(instancePath)))
+  }
+
+  private mapDiff(diff: ReturnType<typeof diffPackCore>): FreesCraftPackDiff {
     return {
       ok: diff.ok,
       missing: diff.entries.filter((entry) => entry.action === 'missing').length,
@@ -232,6 +265,109 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
         reuseFrom: entry.reuseFrom,
         bytes: entry.bytes,
       })),
+    }
+  }
+
+  async preparePackTransfer(roomId: string, instancePath: string): Promise<FreesCraftPackSummary> {
+    await this.initialize()
+    await this.assertInstance(instancePath)
+    const pack = this.store.latestPack(roomId)
+    if (!pack) throw new Error('pack_not_published')
+    verifyPack(pack)
+    if (pack.roomId !== roomId) throw new Error('pack_room_mismatch')
+    this.packShare = { roomId, instancePath: realpathSync(resolve(instancePath)), pack }
+    if (this.session?.roomId === roomId) {
+      const manifest = this.sharedManifest(roomId)
+      if (manifest) this.session.manual.share(manifest)
+    }
+    return mapPack(pack)
+  }
+
+  async syncPackFromPeer(roomId: string, instancePath: string): Promise<FreesCraftPackDiff> {
+    await this.initialize()
+    await this.assertInstance(instancePath)
+    const session = this.session
+    if (!session || session.roomId !== roomId) throw new Error('session_not_started')
+    const room = this.store.getRoom(roomId)
+    this.state.packTransferSet({
+      packTransferStatus: 'preparing',
+      packTransferRoomId: roomId,
+      packTransferFile: '',
+      packTransferFiles: 0,
+      packTransferBytes: 0,
+      packTransferTotalBytes: 0,
+      packTransferError: '',
+    })
+    let tempFile = ''
+    try {
+      await withTimeout(session.manual.auth, 30_000, 'session_not_authenticated')
+      const shared = await withTimeout(session.manual.fetchShare(), 30_000, 'pack_share_timeout')
+      const signed = (shared as unknown as { freesPack?: SignedPackManifest } | undefined)?.freesPack
+      if (!signed) throw new Error('pack_share_missing')
+      verifyPack(signed)
+      if (signed.ownerPublicKey !== room.manifest.ownerPublicKey) throw new Error('pack_owner_mismatch')
+      if (packDigest(signed) !== room.manifest.packDigest) throw new Error('pack_digest_mismatch')
+      if (signed.roomId !== roomId) throw new Error('pack_room_mismatch')
+
+      const rootReal = realpathSync(resolve(instancePath))
+      const diff = diffPackCore(signed, scanPackDirectory(instancePath))
+      const transfer = diff.entries.filter((entry) => entry.action === 'missing' || entry.action === 'update')
+      const totalBytes = transfer.reduce((sum, entry) => sum + entry.bytes, 0)
+      if (totalBytes > 16 * 1024 * 1024 * 1024) throw new Error('pack_transfer_too_large')
+      this.state.packTransferSet({
+        packTransferStatus: 'transferring',
+        packTransferFiles: transfer.length,
+        packTransferTotalBytes: totalBytes,
+      })
+      const temporaryDir = join(rootReal, '.frees-transfer')
+      mkdirSync(temporaryDir, { recursive: true, mode: 0o700 })
+      let doneBytes = 0
+      let doneFiles = 0
+      for (const entry of transfer) {
+        if (!entry.sha256 || entry.bytes < 0 || entry.bytes > 2 * 1024 * 1024 * 1024) {
+          throw new Error('pack_file_invalid')
+        }
+        const target = this.packTargetPath(rootReal, entry.path)
+        tempFile = join(temporaryDir, `${entry.sha256}.part`)
+        rmSync(tempFile, { force: true })
+        const stream = createWriteStream(tempFile, { mode: 0o600 })
+        const sink = {
+          write: (data: ArrayBuffer) => stream.write(Buffer.from(data)),
+          end: () => stream.end(),
+          destroy: (error: Error) => stream.destroy(error),
+          onDrain: (listener: () => void) => { stream.once('drain', listener) },
+        }
+        this.state.packTransferSet({ packTransferFile: entry.path })
+        await session.manual.downloadShared(entry.path, sink as any)
+        await new Promise<void>((resolveDone, rejectDone) => {
+          stream.once('finish', resolveDone)
+          stream.once('error', rejectDone)
+        })
+        if (statSync(tempFile).size !== entry.bytes || hashFile(tempFile, 'sha256') !== entry.sha256) {
+          throw new Error(`pack_file_verify_failed:${entry.path}`)
+        }
+        renameSync(tempFile, target)
+        tempFile = ''
+        doneBytes += entry.bytes
+        doneFiles += 1
+        this.state.packTransferSet({ packTransferBytes: doneBytes, packTransferFiles: doneFiles })
+      }
+      rmSync(temporaryDir, { recursive: true, force: true })
+      const finalDiff = diffPackCore(signed, scanPackDirectory(instancePath))
+      this.state.packTransferSet({
+        packTransferStatus: 'done',
+        packTransferFile: '',
+        packTransferBytes: doneBytes,
+        packTransferError: '',
+      })
+      return this.mapDiff(finalDiff)
+    } catch (error) {
+      if (tempFile) rmSync(tempFile, { force: true })
+      this.state.packTransferSet({
+        packTransferStatus: 'failed',
+        packTransferError: errorMessage(error),
+      })
+      throw error
     }
   }
 
@@ -303,22 +439,41 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
   }
 
   async createVanillaInstance(name: string, minecraft: string): Promise<string> {
+    return this.createInstance(name, minecraft, { name: 'vanilla' })
+  }
+
+  async createInstance(
+    name: string,
+    minecraft: string,
+    loader: { name: 'vanilla' | 'fabric' | 'forge' | 'neoforge'; version?: string },
+  ): Promise<string> {
     await this.initialize()
     if (!/^[0-9A-Za-z._+-]{1,32}$/.test(minecraft)) throw new Error('minecraft_version_invalid')
     const instanceName = name.trim()
     if (instanceName.length < 1 || instanceName.length > 60) throw new Error('instance_name_invalid')
+    if (!loader || !['vanilla', 'fabric', 'forge', 'neoforge'].includes(loader.name)) {
+      throw new Error('loader_invalid')
+    }
+    const loaderVersion = (loader.version ?? '').trim()
+    if (loader.name !== 'vanilla' && !/^[0-9A-Za-z._+-]{1,64}$/.test(loaderVersion)) {
+      throw new Error('loader_version_invalid')
+    }
+    const runtime: any = { minecraft }
+    if (loader.name === 'fabric') runtime.fabricLoader = loaderVersion
+    if (loader.name === 'forge') runtime.forge = loaderVersion
+    if (loader.name === 'neoforge') runtime.neoForged = loaderVersion
     const instanceService = await this.app.registry.getOrCreate(InstanceService)
     const path = await instanceService.createInstance({
       name: instanceName,
       version: minecraft,
-      runtime: { minecraft },
+      runtime,
     })
     const installService = await this.app.registry.getOrCreate(VersionInstallService)
     await installService.install({
       type: 'instance',
       instancePath: path,
-      runtime: { minecraft },
-      selectedVersion: minecraft,
+      runtime,
+      selectedVersion: loader.name === 'vanilla' ? minecraft : '',
     })
     return path
   }
@@ -355,11 +510,14 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       selectedProfile: identity.offlineUuid,
       avatar: '',
     }
+    const versionService = await this.app.registry.getOrCreate(VersionService)
+    const resolved = findMatchedVersion(versionService.state.local, '', instance.runtime)
+    const versionId = resolved?.id ?? instance.version
     const launchService = await this.app.registry.getOrCreate(LaunchService)
     this.state.clientSet(0, '')
     try {
       const pid = await launchService.launch({
-        version: instance.version,
+        version: versionId,
         gameDirectory: instance.path,
         side: 'client',
         user,
@@ -387,9 +545,16 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       this.state.serverReset()
       return
     }
+    const roomId = this.serverRuntime.roomId
     this.state.serverStatusSet('stopping')
     await this.closeServerRuntime()
     this.state.serverReset()
+    try {
+      const { snapshot, digest } = this.snapshotRoomServerWorld(roomId, '安全停止自动备份')
+      this.commitSnapshotToLease(roomId, digest, snapshot.sequence)
+    } catch (error) {
+      this.app.getLogger('FreesCraftService').warn(`auto snapshot after stop failed: ${errorMessage(error)}`)
+    }
   }
 
   async createOffer(roomId: string): Promise<string> {
@@ -399,6 +564,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     if (!summary.canHost) throw new Error('host_not_authorized')
     await this.closeSessionInternal()
     const network = createProbeLocalNetwork({ bindAddress: '127.0.0.1', connectAddress: '127.0.0.1' })
+    const share = this.packShare?.roomId === roomId ? this.packShare : undefined
     const manual = createManualPeer({
       identity: this.store.getIdentity(),
       roomId,
@@ -406,6 +572,8 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       localNetwork: network,
       icePort: 35_565,
       logger: this.sessionLogger(),
+      sharedFiles: share ? createNodeSharedFiles(share.instancePath) : undefined,
+      getSharedManifest: () => this.sharedManifest(roomId),
     })
     this.session = { manual, network, roomId }
     this.state.sessionReset()
@@ -533,6 +701,109 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     }
   }
 
+  async prepareHandoff(roomId: string, targetDeviceId: string) {
+    await this.initialize()
+    if (this.serverRuntime) throw new Error('server_still_running')
+    const identity = this.store.getIdentity()
+    const room = this.store.getRoom(roomId)
+    const lease = loadHostLease(this.getAppDataPath(), roomId)
+    if (!lease || lease.holderDeviceId !== identity.deviceId) throw new Error('host_not_holder')
+    const summary = this.store.summarize(room)
+    if (!summary.canHost && summary.localRole !== 'owner') throw new Error('host_not_authorized')
+    const target = room.manifest.members.find((member) =>
+      member.deviceId === targetDeviceId &&
+      member.canHost &&
+      !room.manifest.revokedDeviceIds.includes(member.deviceId))
+    if (!target) throw new Error('handoff_target_not_authorized')
+    const created = this.snapshotRoomServerWorld(roomId, '移交前最终快照')
+    const proposal = createHandoffProposal(
+      lease,
+      identity,
+      { deviceId: target.deviceId, publicKey: target.publicKey },
+      created.digest,
+      created.snapshot.sequence,
+    )
+    return {
+      token: encodeHandoffToken(proposal),
+      snapshot: this.mapSnapshot(created.snapshot, created.digest),
+    }
+  }
+
+  async acceptHandoff(token: string) {
+    await this.initialize()
+    const proposal = decodeHandoffToken<HandoffProposal>(token)
+    verifyHandoffProposal(proposal)
+    const identity = this.store.getIdentity()
+    if (proposal.toDeviceId !== identity.deviceId || proposal.toPublicKey !== identity.publicKey) {
+      throw new Error('handoff_not_for_this_device')
+    }
+    const room = this.store.getRoom(proposal.roomId)
+    const member = room.manifest.members.find((candidate) => candidate.deviceId === identity.deviceId)
+    if (!member) throw new Error('handoff_member_missing')
+    if (!listWorldSnapshots(this.worldStore(proposal.roomId)).some((snapshot) => snapshot.digest === proposal.finalSnapshotDigest)) {
+      throw new Error('handoff_snapshot_missing')
+    }
+    const certificate = signHandoffProposal(proposal, identity)
+    return {
+      token: encodeHandoffToken(certificate),
+      roomId: certificate.roomId,
+      nextTerm: certificate.nextTerm,
+      snapshotDigest: certificate.finalSnapshotDigest,
+      snapshotSequence: certificate.finalSequence,
+    }
+  }
+
+  async finalizeHandoff(roomId: string, token: string) {
+    await this.initialize()
+    if (this.serverRuntime) throw new Error('server_still_running')
+    const identity = this.store.getIdentity()
+    const certificate = decodeHandoffToken<HandoffCertificate>(token)
+    verifyHandoff(certificate)
+    if (certificate.roomId !== roomId) throw new Error('handoff_room_mismatch')
+    if (certificate.fromDeviceId !== identity.deviceId || certificate.fromPublicKey !== identity.publicKey) {
+      throw new Error('handoff_not_from_this_device')
+    }
+    const lease = loadHostLease(this.getAppDataPath(), roomId)
+    if (!lease || lease.holderDeviceId !== identity.deviceId || lease.term !== certificate.previousTerm) {
+      throw new Error('host_lease_stale')
+    }
+    if (!listWorldSnapshots(this.worldStore(roomId)).some((snapshot) => snapshot.digest === certificate.finalSnapshotDigest)) {
+      throw new Error('handoff_snapshot_missing')
+    }
+    const release = createHandoffRelease(certificate, lease, identity)
+    deleteHostLease(this.getAppDataPath(), roomId)
+    return { token: encodeHandoffToken(release), roomId, nextTerm: certificate.nextTerm }
+  }
+
+  async activateHandoff(token: string) {
+    await this.initialize()
+    const release = decodeHandoffToken<HandoffRelease>(token)
+    verifyHandoffRelease(release)
+    const identity = this.store.getIdentity()
+    const certificate = release.certificate
+    if (certificate.toDeviceId !== identity.deviceId || certificate.toPublicKey !== identity.publicKey) {
+      throw new Error('handoff_not_for_this_device')
+    }
+    const room = this.store.getRoom(certificate.roomId)
+    const member = room.manifest.members.find((candidate) => candidate.deviceId === identity.deviceId)
+    if (!member) throw new Error('handoff_member_missing')
+    if (!listWorldSnapshots(this.worldStore(certificate.roomId)).some((snapshot) => snapshot.digest === certificate.finalSnapshotDigest)) {
+      throw new Error('handoff_snapshot_missing')
+    }
+    const existing = loadHostLease(this.getAppDataPath(), certificate.roomId)
+    if (existing) throw new Error('host_lease_already_exists')
+    const next = completeHandoff(release.previousLease, certificate, identity)
+    saveHostLease(this.getAppDataPath(), next)
+    return {
+      term: next.term,
+      holderDeviceId: next.holderDeviceId,
+      holderGameName: identity.gameName,
+      committedSnapshotDigest: next.committedSnapshotDigest,
+      committedSequence: next.committedSequence,
+      updatedAt: next.updatedAt,
+    }
+  }
+
   async listWorlds(instancePath: string): Promise<Array<{ name: string }>> {
     await this.initialize()
     await this.assertInstance(instancePath)
@@ -579,7 +850,45 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       host: this.store.getIdentity(),
       note: note.trim().slice(0, 200) || undefined,
     })
+    this.commitSnapshotToLease(roomId, created.digest, created.snapshot.sequence)
     return { snapshot: this.mapSnapshot(created.snapshot, created.digest) }
+  }
+
+  async createServerSnapshot(
+    roomId: string,
+    note: string,
+    confirmedStopped: boolean,
+  ): Promise<FreesCraftSnapshotCreateResult> {
+    await this.initialize()
+    if (!confirmedStopped) throw new Error('server_must_be_stopped')
+    if (this.serverRuntime) throw new Error('server_still_running')
+    const room = this.store.getRoom(roomId)
+    const summary = this.store.summarize(room)
+    if (!summary.canBackup && summary.localRole !== 'owner') throw new Error('backup_not_authorized')
+    const created = this.snapshotRoomServerWorld(roomId, note)
+    this.commitSnapshotToLease(roomId, created.digest, created.snapshot.sequence)
+    return { snapshot: this.mapSnapshot(created.snapshot, created.digest) }
+  }
+
+  async restoreServerSnapshot(
+    roomId: string,
+    snapshotDigest: string,
+    confirmRestore: boolean,
+  ): Promise<{ backup?: string }> {
+    await this.initialize()
+    if (!confirmRestore) throw new Error('restore_not_confirmed')
+    if (this.serverRuntime) throw new Error('server_still_running')
+    const room = this.store.getRoom(roomId)
+    const summary = this.store.summarize(room)
+    if (!summary.canHost && summary.localRole !== 'owner') throw new Error('host_not_authorized')
+    const match = listWorldSnapshots(this.worldStore(roomId)).find((snapshot) => snapshot.digest === snapshotDigest)
+    if (!match) throw new Error('snapshot_not_found')
+    return restoreWorldSnapshot({
+      snapshotFile: match.file,
+      storeDir: this.worldStore(roomId),
+      targetDir: this.serverWorldDir(roomId),
+      keepBackup: true,
+    })
   }
 
   async restoreSnapshot(
@@ -673,6 +982,91 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
 
   private worldStore(roomId: string) {
     return this.getAppDataPath('worlds', roomId)
+  }
+
+  private sharedManifest(roomId: string) {
+    const share = this.packShare
+    if (!share || share.roomId !== roomId) return undefined
+    return {
+      runtime: { minecraft: share.pack.minecraft },
+      files: share.pack.files.map((file) => ({
+        path: file.path,
+        size: file.bytes,
+        hashes: { sha256: file.sha256 },
+      })),
+      fingerprint: packDigest(share.pack),
+      freesPack: share.pack,
+    } as any
+  }
+
+  private packTargetPath(rootReal: string, relative: string) {
+    if (!relative || relative.length > 512 || relative.includes('\u0000') || relative.includes('\\') || relative.startsWith('/')) {
+      throw new Error('pack_path_invalid')
+    }
+    const parts = relative.split('/')
+    if (parts.some((part) => !part || part === '.' || part === '..')) throw new Error('pack_path_invalid')
+    let current = rootReal
+    for (let index = 0; index < parts.length - 1; index++) {
+      current = join(current, parts[index])
+      if (existsSync(current)) {
+        const stat = lstatSync(current)
+        if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('pack_path_escape')
+      } else {
+        mkdirSync(current, { mode: 0o700 })
+      }
+    }
+    const target = join(current, parts[parts.length - 1])
+    if (existsSync(target) && lstatSync(target).isSymbolicLink()) throw new Error('pack_path_escape')
+    if (!target.startsWith(rootReal + sep)) throw new Error('pack_path_escape')
+    return target
+  }
+
+  private snapshotRoomServerWorld(roomId: string, note: string) {
+    const room = this.store.getRoom(roomId)
+    const worldDir = this.serverWorldDir(roomId)
+    if (!existsSync(join(worldDir, 'level.dat'))) throw new Error('server_world_missing')
+    const existing = listWorldSnapshots(this.worldStore(roomId))
+    const latest = existing[0]
+    return createWorldSnapshot({
+      sourceDir: worldDir,
+      storeDir: this.worldStore(roomId),
+      roomId,
+      sequence: (latest?.sequence ?? 0) + 1,
+      parentDigest: latest?.digest ?? null,
+      packDigest: room.manifest.packDigest,
+      host: this.store.getIdentity(),
+      note: note.trim().slice(0, 200) || undefined,
+    })
+  }
+
+  private serverWorldDir(roomId: string) {
+    const serverDir = this.getAppDataPath('rooms', roomId, 'server')
+    const propertiesFile = join(serverDir, 'server.properties')
+    if (!existsSync(serverDir) || !existsSync(propertiesFile)) throw new Error('server_not_prepared')
+    let levelName = 'world'
+    for (const line of readFileSync(propertiesFile, 'utf8').split(/\r?\n/)) {
+      if (line.startsWith('level-name=')) levelName = line.slice('level-name='.length).trim()
+    }
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(levelName) || levelName === '.' || levelName === '..') {
+      throw new Error('world_name_invalid')
+    }
+    const serverReal = realpathSync(serverDir)
+    const candidate = resolve(serverReal, levelName)
+    if (!candidate.startsWith(serverReal + sep)) throw new Error('world_path_escape')
+    if (existsSync(candidate)) {
+      if (lstatSync(candidate).isSymbolicLink()) throw new Error('world_name_invalid')
+      const worldReal = realpathSync(candidate)
+      if (!worldReal.startsWith(serverReal + sep)) throw new Error('world_path_escape')
+      return worldReal
+    }
+    return candidate
+  }
+
+  private commitSnapshotToLease(roomId: string, digest: string, sequence: number) {
+    const identity = this.store.getIdentity()
+    const lease = loadHostLease(this.getAppDataPath(), roomId)
+    if (!lease || lease.holderDeviceId !== identity.deviceId || sequence <= lease.committedSequence) return
+    saveHostLease(this.getAppDataPath(), updateCommittedSnapshot(lease, identity, digest, sequence))
   }
 
   private mapSnapshots(roomId: string): FreesCraftSnapshotSummary[] {

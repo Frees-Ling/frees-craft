@@ -385,6 +385,9 @@ importers:
       '@xmcl/multiplayer-core':
         specifier: workspace:*
         version: link:../multiplayer-core
+      '@xmcl/runtime-api':
+        specifier: workspace:*
+        version: link:../../xmcl-runtime-api
       node-datachannel:
         specifier: 0.32.3
         version: 0.32.3
@@ -10749,7 +10752,7 @@ snapshots:
     dependencies:
       '@babel/parser': 7.29.3
       '@babel/types': 7.29.0
-      source-map-js: 1.2.1
+      source-map-js: 1.2.2
 
   main-event@1.0.1: {}
 

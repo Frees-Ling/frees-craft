@@ -24,6 +24,7 @@
   },
   "dependencies": {
     "@xmcl/multiplayer-core": "workspace:*",
+    "@xmcl/runtime-api": "workspace:*",
     "node-datachannel": "0.32.3"
   }
 }

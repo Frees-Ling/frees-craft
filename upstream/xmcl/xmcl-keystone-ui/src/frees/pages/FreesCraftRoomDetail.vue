@@ -345,8 +345,32 @@
               多余文件示例：{{ diff.extra.slice(0, 6).join('、') }}
             </div>
           </template>
+          <div class="fc-divider" />
+          <h3 class="fc-panel-title">P2P 文件同步</h3>
+          <p class="fc-muted" style="font-size: 12px">
+            主机在本机准备签名清单后，成员可经已认证的 P2P 通道按 SHA-256 差异下载，只写入缺失或需更新的文件。
+          </p>
+          <div style="display: flex; gap: 10px; flex-wrap: wrap">
+            <button class="fc-btn secondary" :disabled="p2pBusy || !pack || !selectedInstance" @click="prepareShare">
+              准备共享
+            </button>
+            <button class="fc-btn" :disabled="p2pBusy || !pack || !selectedInstance || !isSessionReady" @click="syncPack">
+              <FcIcon name="download" :size="16" />
+              {{ p2pBusy ? '正在传输…' : '从主机同步整合包' }}
+            </button>
+          </div>
+          <div v-if="packTransfer && packTransfer.status !== 'idle'" class="fc-note" style="margin-top: 10px">
+            <template v-if="packTransfer.status === 'transferring'">
+              正在传输 {{ packTransfer.file }} · 已完成 {{ packTransfer.files }} 个文件 · {{ formatBytes(packTransfer.bytes) }} /
+              {{ formatBytes(packTransfer.totalBytes) }}
+            </template>
+            <template v-else-if="packTransfer.status === 'done'">同步完成：{{ packTransfer.files }} 个文件，{{ formatBytes(packTransfer.bytes) }}。</template>
+            <template v-else-if="packTransfer.status === 'failed'">同步失败：{{ packTransfer.error }}</template>
+            <template v-else>正在校验签名清单…</template>
+          </div>
+          <p v-if="p2pError" class="fc-error">{{ p2pError }}</p>
           <div class="fc-note info" style="margin-top: 14px">
-            发布只创建签名清单与摘要，不会上传文件或删除本地资源。合法下载源与 P2P 传输在后续批次接入。
+            发布只创建签名清单与摘要；文件只在成员主动同步时经已验证设备通道传输。下载后逐个校验 SHA-256 并原子替换。
           </div>
         </div>
       </div>
@@ -367,12 +391,20 @@
                 <td>{{ formatBytes(snapshot.bytes) }}</td>
                 <td class="fc-mono" style="font-size: 11px">{{ snapshot.digest.slice(0, 12) }}…</td>
                 <td>
-                  <button
-                    v-if="isOwner || detail.summary.canHost"
-                    class="fc-btn ghost"
-                    :disabled="snapshotBusy"
-                    @click="restore(snapshot)"
-                  >恢复</button>
+                  <div style="display: flex; gap: 6px">
+                    <button
+                      v-if="isOwner || detail.summary.canHost"
+                      class="fc-btn ghost"
+                      :disabled="snapshotBusy"
+                      @click="restore(snapshot)"
+                    >恢复到实例</button>
+                    <button
+                      v-if="(isOwner || detail.summary.canHost) && server?.status !== 'running' && server?.status !== 'starting'"
+                      class="fc-btn ghost"
+                      :disabled="snapshotBusy"
+                      @click="restoreServer(snapshot)"
+                    >恢复到服务端</button>
+                  </div>
                 </td>
               </tr>
             </tbody>
@@ -407,7 +439,25 @@
           <p v-if="snapshotError" class="fc-error">{{ snapshotError }}</p>
           <button class="fc-btn" style="margin-top: 10px" :disabled="snapshotBusy || !selectedWorld || !confirmedStopped" @click="createSnapshot">
             <FcIcon name="archive" :size="16" />
-            {{ snapshotBusy ? '正在校验并提交…' : '生成快照' }}
+            {{ snapshotBusy ? '正在校验并提交…' : '生成实例快照' }}
+          </button>
+          <div class="fc-divider" />
+          <h3 class="fc-panel-title">备份房间服务端世界</h3>
+          <p class="fc-muted" style="font-size: 12px">
+            直接读取本房间真实服务端目录下的世界存档。安全停止时会自动生成一份“安全停止自动备份”。
+          </p>
+          <label class="fc-checkline" style="border: 0">
+            <input v-model="serverSnapshotConfirmed" type="checkbox">
+            <span class="fc-grow">我确认房间服务端已停止</span>
+          </label>
+          <button
+            class="fc-btn secondary"
+            style="margin-top: 10px"
+            :disabled="snapshotBusy || !serverSnapshotConfirmed || server?.status === 'running' || server?.status === 'starting'"
+            @click="createServerSnapshot"
+          >
+            <FcIcon name="archive" :size="16" />
+            {{ snapshotBusy ? '正在校验并提交…' : '备份服务端世界' }}
           </button>
           <div class="fc-divider" />
           <h3 class="fc-panel-title">托管租约</h3>
@@ -430,6 +480,36 @@
           <div class="fc-note" style="margin-top: 14px; font-size: 12px">
             快照按内容哈希存储；恢复会先校验全部对象，暂存后再原子替换世界目录，并保留回滚备份。
             未获得租约的一方不能写入或自动接管。
+          </div>
+          <div class="fc-divider" />
+          <h3 class="fc-panel-title">主机移交</h3>
+          <div class="fc-field">
+            <label for="fc-handoff-target">移交给</label>
+            <select id="fc-handoff-target" v-model="handoffTarget" class="fc-select">
+              <option value="">选择可托管成员</option>
+              <option v-for="member in handoffCandidates" :key="member.deviceId" :value="member.deviceId">
+                {{ member.gameName }} · {{ member.deviceId.slice(0, 12) }}…
+              </option>
+            </select>
+          </div>
+          <div style="display: flex; gap: 10px; flex-wrap: wrap">
+            <button class="fc-btn secondary" :disabled="snapshotBusy || !handoffTarget || !hostStatus" @click="prepareHandoffToken">
+              生成移交提案
+            </button>
+          </div>
+          <div class="fc-field" style="margin-top: 12px">
+            <label for="fc-handoff-token">移交令牌（在目标设备粘贴）</label>
+            <textarea id="fc-handoff-token" v-model="handoffToken" class="fc-textarea" rows="3" placeholder="fh1.…" />
+          </div>
+          <div style="display: flex; gap: 10px; flex-wrap: wrap">
+            <button class="fc-btn ghost" :disabled="snapshotBusy || !handoffToken" @click="acceptHandoffToken">接受提案</button>
+            <button class="fc-btn ghost" :disabled="snapshotBusy || !handoffToken" @click="finalizeHandoffToken">本机释放并完成</button>
+            <button class="fc-btn ghost" :disabled="snapshotBusy || !handoffToken" @click="activateHandoffToken">激活新租约</button>
+          </div>
+          <p v-if="handoffError" class="fc-error">{{ handoffError }}</p>
+          <div class="fc-note" style="margin-top: 12px; font-size: 12px">
+            顺序：旧主机生成提案 → 新主机接受并回传证书 → 旧主机释放并回传凭证 → 新主机激活。
+            新主机必须已持有最终快照，否则拒绝接受。
           </div>
           <div class="fc-divider" />
           <h3 class="fc-panel-title">房间服务端</h3>
@@ -623,12 +703,30 @@ const worlds = ref<Array<{ name: string }>>([])
 const selectedWorld = ref('')
 const snapshotNote = ref('')
 const confirmedStopped = ref(false)
+const serverSnapshotConfirmed = ref(false)
 const snapshotBusy = ref(false)
 const snapshotError = ref('')
 const hostStatus = ref<FreesCraftHostStatus | null>(null)
+const handoffTarget = ref('')
+const handoffToken = ref('')
+const handoffError = ref('')
+const handoffCandidates = computed(() =>
+  (detail.value?.members ?? []).filter((member) => member.canHost && member.deviceId !== fcState.value?.identity?.deviceId))
 const serverBusy = ref(false)
 const serverError = ref('')
 const launching = ref(false)
+const p2pBusy = ref(false)
+const p2pError = ref('')
+const packTransfer = computed(() => fcState.value ? {
+  status: fcState.value.packTransferStatus,
+  file: fcState.value.packTransferFile,
+  files: fcState.value.packTransferFiles,
+  bytes: fcState.value.packTransferBytes,
+  totalBytes: fcState.value.packTransferTotalBytes,
+  error: fcState.value.packTransferError,
+} : null)
+const isSessionReady = computed(() =>
+  fcState.value?.sessionStatus === 'authorized' && fcState.value?.sessionRoomId === props.roomId)
 
 watch(instances, (list) => {
   if (!selectedInstance.value && list[0]) selectedInstance.value = list[0].path
@@ -819,6 +917,89 @@ async function createSnapshot() {
   }
 }
 
+async function createServerSnapshot() {
+  snapshotBusy.value = true
+  snapshotError.value = ''
+  try {
+    await service.createServerSnapshot(props.roomId, snapshotNote.value, serverSnapshotConfirmed.value)
+    serverSnapshotConfirmed.value = false
+    snapshotNote.value = ''
+    snapshots.value = await service.listSnapshots(props.roomId)
+    emit('changed')
+  } catch (e: any) {
+    snapshotError.value = e?.message ?? String(e)
+  } finally {
+    snapshotBusy.value = false
+  }
+}
+
+async function prepareHandoffToken() {
+  snapshotBusy.value = true
+  handoffError.value = ''
+  try {
+    const result = await service.prepareHandoff(props.roomId, handoffTarget.value)
+    handoffToken.value = result.token
+    snapshots.value = await service.listSnapshots(props.roomId)
+  } catch (e: any) {
+    handoffError.value = e?.message ?? String(e)
+  } finally {
+    snapshotBusy.value = false
+  }
+}
+
+async function acceptHandoffToken() {
+  snapshotBusy.value = true
+  handoffError.value = ''
+  try {
+    const result = await service.acceptHandoff(handoffToken.value)
+    handoffToken.value = result.token
+  } catch (e: any) {
+    handoffError.value = e?.message ?? String(e)
+  } finally {
+    snapshotBusy.value = false
+  }
+}
+
+async function finalizeHandoffToken() {
+  snapshotBusy.value = true
+  handoffError.value = ''
+  try {
+    const result = await service.finalizeHandoff(props.roomId, handoffToken.value)
+    handoffToken.value = result.token
+    hostStatus.value = await service.getHostStatus(props.roomId)
+  } catch (e: any) {
+    handoffError.value = e?.message ?? String(e)
+  } finally {
+    snapshotBusy.value = false
+  }
+}
+
+async function activateHandoffToken() {
+  snapshotBusy.value = true
+  handoffError.value = ''
+  try {
+    hostStatus.value = await service.activateHandoff(handoffToken.value)
+  } catch (e: any) {
+    handoffError.value = e?.message ?? String(e)
+  } finally {
+    snapshotBusy.value = false
+  }
+}
+
+async function restoreServer(snapshot: FreesCraftSnapshotSummary) {
+  if (!window.confirm(`用快照 #${snapshot.sequence} 原子替换房间服务端世界？当前目录会保留为回滚备份。`)) return
+  snapshotBusy.value = true
+  snapshotError.value = ''
+  try {
+    await service.restoreServerSnapshot(props.roomId, snapshot.digest, true)
+    snapshots.value = await service.listSnapshots(props.roomId)
+  } catch (e: any) {
+    snapshotError.value = e?.message ?? String(e)
+  } finally {
+    snapshotBusy.value = false
+  }
+}
+
 async function restore(snapshot: FreesCraftSnapshotSummary) {
   if (!selectedInstance.value || !selectedWorld.value) {
     snapshotError.value = '请先选择要恢复到的实例与世界目录。'
@@ -869,6 +1050,30 @@ async function runDiff() {
     packError.value = e?.message ?? String(e)
   } finally {
     diffing.value = false
+  }
+}
+
+async function prepareShare() {
+  p2pBusy.value = true
+  p2pError.value = ''
+  try {
+    pack.value = await service.preparePackTransfer(props.roomId, selectedInstance.value)
+  } catch (e: any) {
+    p2pError.value = e?.message ?? String(e)
+  } finally {
+    p2pBusy.value = false
+  }
+}
+
+async function syncPack() {
+  p2pBusy.value = true
+  p2pError.value = ''
+  try {
+    diff.value = await service.syncPackFromPeer(props.roomId, selectedInstance.value)
+  } catch (e: any) {
+    p2pError.value = e?.message ?? String(e)
+  } finally {
+    p2pBusy.value = false
   }
 }
 

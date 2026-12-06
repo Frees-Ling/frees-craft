@@ -1,10 +1,8 @@
 import { HAS_DEV_SERVER, HOST, IS_DEV, WindowsBuild } from '@/constant'
-import browsePreload from '@preload/browse'
 import indexPreload from '@preload/index'
 import indexTogetherPreload from '@preload/indexTogether'
 import migrationPreload from '@preload/migration'
 import monitorPreload from '@preload/monitor'
-import browserWinUrl from '@renderer/browser.html'
 import loggerWinUrl from '@renderer/logger.html'
 import migrateWinUrl from '@renderer/migration.html'
 import { parseOAuthRedirect } from '@xmcl/runtime/user/accountSystems/oauthRedirect'
@@ -32,8 +30,6 @@ export class ElectronController implements LauncherAppController {
   protected mainWin: BrowserWindow | undefined = undefined
 
   protected loggerWin: BrowserWindow | undefined = undefined
-
-  protected browserRef: BrowserWindow | undefined = undefined
 
   protected migrationRef: BrowserWindow | undefined = undefined
 
@@ -231,7 +227,7 @@ export class ElectronController implements LauncherAppController {
     await app.whenReady()
     const restoredSession = this.app.session.getSession(defaultApp.url)
     const browser = new BrowserWindow({
-      title: 'XMCL Launcher Migrate',
+      title: 'Frees Craft · 数据迁移',
       frame: false,
       resizable: false,
       width: 600,
@@ -269,31 +265,6 @@ export class ElectronController implements LauncherAppController {
     } finally {
       this.parking = false
     }
-  }
-
-  async createBrowseWindow() {
-    // Determine if translucency should be enabled
-    const enableTranslucency = this.settings?.windowTranslucent ?? false
-
-    const browser = new BrowserWindow({
-      title: 'XMCL Launcher Browser',
-      frame: false,
-      transparent: true,
-      resizable: false,
-      width: 860,
-      height: 450,
-      useContentSize: true,
-      vibrancy: enableTranslucency && this.app.platform.os === 'osx' ? 'sidebar' : undefined, // macOS vibrancy
-      backgroundMaterial: this.getBackgroundMaterial(enableTranslucency), // Windows mica/acrylic
-      icon: darkIcon,
-      webPreferences: {
-        preload: browsePreload,
-      },
-    })
-
-    browser.loadURL(browserWinUrl)
-
-    this.browserRef = browser
   }
 
   openMultiplayer() {
@@ -432,7 +403,7 @@ export class ElectronController implements LauncherAppController {
 
     const config = await tracker.getConfig()
     const browser = new BrowserWindow({
-      title: 'KeyStone Monitor',
+      title: 'Frees Craft · 游戏日志',
       width: config.getWidth(600, 600),
       height: config.getHeight(400, 400),
       x: config.x,

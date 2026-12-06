@@ -1,35 +1,55 @@
 import { describe, expect, it } from 'vitest'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { config } from './electron-builder.config'
 
-describe('macOS packaging', () => {
-  it('declares local network access for XMCL and its Minecraft subprocesses', () => {
+describe('Frees Craft packaging', () => {
+  it('uses the Frees Craft identity and deep link', () => {
+    expect(config.productName).toBe('Frees Craft')
+    expect(config.appId).toBe('com.freescraft.launcher')
+    expect(config.protocols?.schemes).toContain('freescraft')
+    expect(config.artifactName).toBe('frees-craft-${version}-${platform}-${arch}.${ext}')
+  })
+
+  it('publishes only to the private Frees Craft repository', () => {
+    expect(config.publish).toEqual([{
+      provider: 'github',
+      owner: 'Frees-Ling',
+      repo: 'frees-craft',
+      private: true,
+    }])
+  })
+
+  it('declares local network access for Frees Craft and Minecraft', () => {
     expect(config.mac.extendInfo.NSLocalNetworkUsageDescription).toBe(
-      'XMCL and Minecraft need access to your local network to discover and connect to LAN games and servers.',
+      'Frees Craft and Minecraft need access to your local network to discover and connect to LAN games and servers.',
     )
   })
-})
 
-describe('Linux system packaging', () => {
-  it.each(['deb', 'rpm', 'pacman'] as const)('uses XMCL-owned scripts for %s', (target) => {
-    expect(config[target]).toEqual({
-      afterInstall: 'build/linux/after-install.tpl',
-      afterRemove: 'build/linux/after-remove.tpl',
-      appArmorProfile: 'build/linux/apparmor-profile.tpl',
-      fpm: [`--after-upgrade=${resolve(__dirname, 'linux', 'after-install.tpl')}`],
-    })
-    const scripts = config[target]
-    for (const template of [scripts.afterInstall, scripts.afterRemove, scripts.appArmorProfile]) {
-      expect(readFileSync(resolve(__dirname, '..', template), 'utf8')).not.toContain('${sanitizedProductName}')
-    }
-    expect(readFileSync(resolve(__dirname, '..', scripts.afterInstall), 'utf8')).not.toContain('${executable}')
+  it('ships unsigned macOS DMG and ZIP for both architectures', () => {
+    expect(config.mac.identity).toBeNull()
+    expect(config.mac.hardenedRuntime).toBe(false)
+    const targets = config.mac.target as Array<{ target: string; arch: string[] }>
+    expect(targets.map((target) => target.target).sort()).toEqual(['dmg', 'zip'])
+    for (const target of targets) expect(target.arch.sort()).toEqual(['arm64', 'x64'])
   })
 
-  it('allows namespaces for the actual installed executable', () => {
-    const profile = readFileSync(resolve(__dirname, '..', config.deb.appArmorProfile), 'utf8')
-      .replaceAll('${executable}', config.linux.executableName)
-    expect(profile).toContain('profile "xmcl" "/opt/xmcl/xmcl" flags=(unconfined)')
-    expect(profile).toContain('userns,')
+  it('ships Windows x64 NSIS and portable builds', () => {
+    expect(config.win.target).toEqual([
+      { target: 'nsis', arch: ['x64'] },
+      { target: 'portable', arch: ['x64'] },
+    ])
+    expect(config.nsis).toMatchObject({
+      oneClick: false,
+      perMachine: false,
+      allowToChangeInstallationDirectory: true,
+    })
+    expect(config.portable?.artifactName).toContain('portable')
+  })
+
+  it('ships Linux AppImage without legacy deb/rpm scripts', () => {
+    expect(config.linux.target).toEqual([{ target: 'AppImage', arch: ['x64', 'arm64'] }])
+    expect(config.linux.executableName).toBe('frees-craft')
+    expect((config as Record<string, unknown>).deb).toBeUndefined()
+    expect((config as Record<string, unknown>).rpm).toBeUndefined()
+    expect((config as Record<string, unknown>).pacman).toBeUndefined()
   })
 })

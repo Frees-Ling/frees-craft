@@ -2,15 +2,54 @@
 
 - 目标：ACTIVE
 - 日期：2026-12-07
-- 当前阶段：V1.1 独立 UI 与旧界面清理完成；D2 桌面房间管理已接入；D3 整合包核心+发布 UI 完成；D4/D5 核心模块已实现，runtime/会话/双网络未完成
-- 软件版本：`0.1.0-alpha.2`
-- 当前提交：本条批次（P0 修复、实例安装恢复；实机服务端已通过）
-- 测试：根 `pnpm test` 14 files / 57 tests；`xmcl-runtime check`、`xmcl-keystone-ui check` 通过
+- 当前阶段：V1.4 极速批次 — P0 解除，真实 GUI 客户端进入真实服务端世界；服务端快照、主机移交、P2P 整合包同步、签名更新元数据、无证书打包与发布流水线已完成
+- 软件版本：`0.1.0-alpha.3`
+- 当前提交：本条批次（真实客户端进服、快照联动、移交、P2P 文件、更新与打包）
+- 测试：根 `pnpm test` 16 files / 64 tests（本批次新增 P2P 文件传输、移交令牌与签名更新清单用例）；`xmcl-runtime check`、`xmcl-keystone-ui check`、`xmcl-electron-app check` 通过
 - 上游：`Voxelum/x-minecraft-launcher` @ `60df9b32e7197a94ac3c3ed3915da2e66bed8c05`，v0.75.0，MIT，vendored 于 `upstream/xmcl`
 - 远端：https://github.com/Frees-Ling/frees-craft（private）；仅推送该私有仓库
 - 当前提交：`d611d95`（D0 实现 `11dc1ea` + CI 修复 `d611d95`）
 - 本包已提供：产品规范、开发代理规则、协议草案、测试矩阵、DeepSeek 配置脚本
 - 已实现：D0 身份/手动 SDP/设备密钥准入/TCP 回环桥探针、单测与双进程集成测试、D0 核验文档
+
+## V1.4 极速批次检查点（2026-12-07）
+
+- 时间 / 阶段 / commit：2026-12-07 / V1.4 ACTIVE / 本条批次
+- 真实客户端证据（macOS ARM64，非无头/非 TCP 回显）：
+  - `FreesCraftService.startRoomServer` → 真实官方 1.20.1 服务端 PID 12260，游戏端口 61477，登录网关 61491；`Done (7.351s)`，`keepInventory=true`
+  - `FreesCraftService.launchClient` → 真实 GUI 客户端 PID 12613，客户端日志 `Connecting to 127.0.0.1, 61491`，资源管理器/声音引擎加载完成
+  - 服务端日志 `Frees_6602[/127.0.0.1:61529] logged in with entity id 144 at (-6.5, 83.0, -5.5)`、`Frees_6602 joined the game`
+  - 截图 `/tmp/fc-game.png` 显示 Frees Craft 窗口与 Minecraft 1.20.1 世界、快捷栏、生命值和聊天
+  - `stopRoomServer` → `Frees_6602 left the game`、`Saving worlds`、全部维度保存完成，状态 `stopped`
+- 本批次实现：
+  - 服务端世界快照：安全停止自动备份；`createServerSnapshot` / `restoreServerSnapshot` 直接操作真实服务端世界目录；快照摘要写入签名托管租约
+  - 主机移交：`fh1.` 出带外令牌四步流程（提案 / 目标签名 / 旧主机释放 / 目标激活），双方 Ed25519 签名、租约任期与最终快照校验
+  - P2P 整合包同步：认证会话内清单交换（`freesPack` 嵌入签名清单）、SHA-256 差异、逐文件大小/哈希校验、临时文件原子替换、路径穿越与符号链接拒绝
+  - 软件更新：固定 Ed25519 公钥校验 `update-manifest.json`；私有仓库令牌经 `safeStorage` 保存；设置页检查更新
+  - 发布：`tools/release/sign-update.mjs`、`verify-update.mjs`、`.github/workflows/release.yml`；Windows NSIS/portable、macOS DMG/ZIP、Linux AppImage，无商业证书
+  - 遗留窗口：日志窗口与迁移窗口改为独立品牌页面；删除旧浏览器窗口、旧 Vuetify/i18n/UnoCSS 渲染插件、`FREES_DIAG` 依赖追踪
+- 真实命令结果：
+  - `pnpm test` → 16 files / 64 tests passed
+  - `xmcl-runtime check` / `xmcl-keystone-ui check` / `xmcl-electron-app check` → EXIT 0
+  - `pnpm --prefix xmcl-keystone-ui build` → EXIT 0；`verify-bundle: OK … 16 chunks`，包含 `logger` / `migration` 独立入口
+  - 更新清单本地签名/验签通过；篡改版本后验签失败（exit 1）
+  - `RELEASE=true pnpm --prefix=xmcl-electron-app build` → EXIT 0；生成未签名 macOS ARM64/x64 DMG 与 ZIP，`identity explicitly is set to null`
+  - 产物 SHA-256（本机）：
+    - `frees-craft-0.1.0-alpha.3-arm64.dmg` `7c639087cd39c56b44e38d4f0bf51f7446b7846a8afbe8761179e7dcd382fb37`
+    - `frees-craft-0.1.0-alpha.3-x64.dmg` `a264d241db070b513914e42c7b3af7920ed12e867254a4d30f221041a884db03`
+    - `frees-craft-0.1.0-alpha.3-darwin-arm64.zip` `cb49158159c8dbaa0a5bb6338c80ad659c1c3b9e3e181590a63b4560716f4551`
+    - `frees-craft-0.1.0-alpha.3-darwin-x64.zip` `cb68313d02d6fd1a420f58d308f940c74be2f7eae74d631b6bd4b8ae8a3f816a`
+  - 首次 x64 打包因开发进程并发重建 `dist` 导致 `index.js` 缺失；停止开发进程后重跑两架构均成功，CI 无此竞争
+- 未完成 / 外部依赖：
+  - GitHub Actions 发布需要一个已配置的 `FREES_UPDATE_SIGNING_KEY` secret（本机私钥位于仓库外 `~/.frees-craft/update-signing-key.txt`；自动写入 secret 被权限策略拒绝，需用户授权后执行）
+  - 私有仓库 release 下载仍需用户提供 GitHub 令牌；未嵌入任何令牌
+  - 跨公网两台真实设备、跨运营商 NAT、真实 Forge/Fabric 安装、Windows/Linux 实机启动尚未验证
+  - macOS 包为无签名/未公证构建，首次打开需用户手动允许；不关闭 Gatekeeper/SIP
+- 下一项具体任务：
+  1. 重启 Electron 开发进程，验证新服务与页面加载、服务端快照自动备份
+  2. 在本机执行 macOS DMG/ZIP 打包并记录哈希
+  3. 配置发布 secret 后运行 release workflow，核对私有 release 资产与签名清单
+  4. 继续实例/加载器管理与跨网络真实设备验证
 
 ## D0 检查点（2026-12-07）
 

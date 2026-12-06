@@ -7,17 +7,37 @@
       </div>
       <div class="fc-head-actions">
         <input v-model="newName" class="fc-input" style="width: 180px" maxlength="60" placeholder="实例名称">
-        <select v-model="newVersion" class="fc-select" style="width: 130px">
-          <option value="1.20.1">1.20.1</option>
+        <select v-model="newVersion" class="fc-select" style="width: 120px">
+          <option v-for="version in versions" :key="version" :value="version">{{ version }}</option>
         </select>
-        <button class="fc-btn" :disabled="creating || !newName.trim()" @click="createInstance">
+        <select v-model="newLoader" class="fc-select" style="width: 118px">
+          <option value="vanilla">原版</option>
+          <option value="fabric">Fabric</option>
+          <option value="forge">Forge</option>
+          <option value="neoforge">NeoForge</option>
+        </select>
+        <input
+          v-if="newLoader !== 'vanilla'"
+          v-model="loaderVersion"
+          class="fc-input"
+          style="width: 160px"
+          maxlength="64"
+          :placeholder="newLoader === 'fabric' ? '0.16.14' : '加载器版本'"
+        >
+        <button class="fc-btn" :disabled="creating || !newName.trim() || (newLoader !== 'vanilla' && !loaderVersion.trim())" @click="createInstance">
           <FcIcon name="download" :size="16" />
-          {{ creating ? '正在下载并安装…' : '创建原版实例' }}
+          {{ creating ? '正在下载并安装…' : '创建实例' }}
         </button>
       </div>
     </div>
     <p v-if="message" class="fc-note info">{{ message }}</p>
     <p v-if="createError" class="fc-error">{{ createError }}</p>
+    <p v-if="java.length" class="fc-muted" style="font-size: 12px">
+      本机 Java：{{ java.map((record) => `${record.majorVersion ?? '?'} · ${record.path}`).join('；') }}
+    </p>
+    <p v-else class="fc-muted" style="font-size: 12px">
+      尚未检测到可用 Java；启动游戏前需要 Java 17+，可在实例安装过程中由底层 Java 服务下载。
+    </p>
 
     <p v-if="error" class="fc-error">{{ error.message }}</p>
     <div v-if="isValidating && !state" class="fc-loading">正在读取本机实例…</div>
@@ -55,7 +75,7 @@
 
 <script lang="ts" setup>
 import { computed, ref } from 'vue'
-import { FreesCraftServiceKey, InstanceServiceKey, InstanceState } from '@xmcl/runtime-api'
+import { FreesCraftServiceKey, InstanceServiceKey, InstanceState, JavaServiceKey, JavaState } from '@xmcl/runtime-api'
 import { useService } from '@/composables/service'
 import { useState } from '@/composables/syncableState'
 import FcIcon from '@/components/frees-craft/FcIcon.vue'
@@ -65,8 +85,14 @@ const service = useService(InstanceServiceKey)
 const frees = useService(FreesCraftServiceKey)
 const { state, error, isValidating, revalidate } = useState(() => service.getSharedInstancesState(), InstanceState)
 const instances = computed(() => state.value?.instances ?? [])
+const javaService = useService(JavaServiceKey)
+const { state: javaState } = useState(() => javaService.getJavaState(), JavaState)
+const java = computed(() => (javaState.value?.all ?? []).filter((record) => record.valid))
+const versions = ['1.20.1', '1.20', '1.19.4', '1.19.2', '1.18.2', '1.16.5', '1.12.2']
 const newName = ref('Frees 1.20.1')
 const newVersion = ref('1.20.1')
+const newLoader = ref<'vanilla' | 'fabric' | 'forge' | 'neoforge'>('vanilla')
+const loaderVersion = ref('')
 const creating = ref(false)
 const createError = ref('')
 const message = ref('')
@@ -76,8 +102,11 @@ async function createInstance() {
   createError.value = ''
   message.value = ''
   try {
-    const path = await frees.createVanillaInstance(newName.value.trim(), newVersion.value)
-    message.value = `实例已创建：${path}`
+    const path = await frees.createInstance(newName.value.trim(), newVersion.value, {
+      name: newLoader.value,
+      version: newLoader.value === 'vanilla' ? undefined : loaderVersion.value.trim(),
+    })
+    message.value = `实例已创建：${path}${newLoader.value === 'vanilla' ? '' : `（${newLoader.value} ${loaderVersion.value.trim()}）`}`
     await revalidate()
   } catch (e: any) {
     createError.value = e?.message ?? String(e)

@@ -59,18 +59,143 @@
           </div>
         </div>
       </div>
+
+      <div class="fc-card">
+        <h3 class="fc-panel-title">软件更新</h3>
+        <p class="fc-muted" style="font-size: 12px">
+          发布仓库为私有仓库。GitHub 只读令牌仅经系统安全存储保存，不写入配置、日志或发布物。
+        </p>
+        <div class="fc-field">
+          <label for="fc-update-token">GitHub 只读令牌</label>
+          <input
+            id="fc-update-token"
+            v-model="updateToken"
+            class="fc-input"
+            type="password"
+            autocomplete="off"
+            spellcheck="false"
+            :placeholder="hasStoredToken ? '本机已保存令牌，留空则复用' : 'github_pat_… 或 ghp_…'"
+          >
+        </div>
+        <div style="display: flex; gap: 10px; flex-wrap: wrap">
+          <button class="fc-btn" :disabled="updateBusy" @click="checkUpdate">
+            <FcIcon name="refresh" :size="16" />
+            {{ updateBusy ? '检查中…' : '检查更新' }}
+          </button>
+          <button class="fc-btn ghost" :disabled="updateBusy || !updateToken.trim()" @click="saveUpdateToken">保存令牌</button>
+          <button class="fc-btn ghost" :disabled="updateBusy || !hasStoredToken" @click="clearUpdateToken">清除令牌</button>
+        </div>
+        <p v-if="updateMessage" class="fc-muted" style="margin-top: 10px">{{ updateMessage }}</p>
+        <p v-if="updateError" class="fc-error">{{ updateError }}</p>
+        <dl v-if="updateInfo" class="fc-kv" style="margin-top: 10px">
+          <dt>当前版本</dt>
+          <dd>{{ updateInfo.currentVersion }}</dd>
+          <dt>最新版本</dt>
+          <dd>{{ updateInfo.latestVersion || '—' }}</dd>
+          <dt>签名渠道</dt>
+          <dd>{{ updateInfo.channel || '—' }}</dd>
+          <dt>发布物</dt>
+          <dd>{{ updateInfo.assets.length }} 个（已签名 SHA-256）</dd>
+        </dl>
+
+        <div class="fc-divider" />
+        <h3 class="fc-panel-title">下载并发</h3>
+        <p class="fc-muted" style="font-size: 12px">
+          默认 8 路连接。网络稳定时可提高到 16 或 32；服务器限流或错误率上升时应调低。
+        </p>
+        <div class="fc-field">
+          <label for="fc-max-sockets">最大 HTTP 连接数</label>
+          <input id="fc-max-sockets" v-model.number="maxSockets" class="fc-input" type="number" min="1" max="64" step="1">
+        </div>
+        <button class="fc-btn secondary" :disabled="updateBusy" @click="applyMaxSockets">应用并发</button>
+      </div>
     </div>
   </div>
 </template>
 
 <script lang="ts" setup>
 import { ref, watch } from 'vue'
-import { FreesCraftServiceKey } from '@xmcl/runtime-api'
+import { BaseServiceKey, FreesCraftServiceKey, FreesUpdateServiceKey, Settings } from '@xmcl/runtime-api'
 import { useService } from '@/composables/service'
+import { useState } from '@/composables/syncableState'
 import { useFreesCraft } from '@/composables/freesCraft'
 import FcIcon from '@/components/frees-craft/FcIcon.vue'
 
 const service = useService(FreesCraftServiceKey)
+const updateService = useService(FreesUpdateServiceKey)
+const updateToken = ref('')
+const updateBusy = ref(false)
+const updateMessage = ref('')
+const updateError = ref('')
+const updateInfo = ref<any>(null)
+const hasStoredToken = ref(false)
+const baseService = useService(BaseServiceKey)
+const { state: settingsState } = useState(() => baseService.getSettings(), Settings)
+const maxSockets = ref(8)
+
+watch(settingsState, (value) => {
+  if (value && value.maxSockets > 0) maxSockets.value = value.maxSockets
+}, { immediate: true })
+
+updateService.hasUpdateToken().then((value: boolean) => { hasStoredToken.value = value }).catch(() => {})
+
+function applyMaxSockets() {
+  const value = Math.max(1, Math.min(64, Math.floor(Number(maxSockets.value) || 8)))
+  maxSockets.value = value
+  settingsState.value?.maxSocketsSet(value)
+  updateMessage.value = `下载并发已设置为 ${value}。`
+}
+
+async function checkUpdate() {
+  updateBusy.value = true
+  updateMessage.value = ''
+  updateError.value = ''
+  try {
+    const result = await updateService.checkUpdate(updateToken.value.trim() || undefined)
+    updateInfo.value = result
+    if (result.error) {
+      updateError.value = result.error
+    } else if (result.available) {
+      updateMessage.value = `发现新版本 ${result.latestVersion}（当前 ${result.currentVersion}），请从私有发布页下载并核对 SHA-256。`
+    } else {
+      updateMessage.value = `已是最新版本 ${result.currentVersion}。`
+    }
+  } catch (e: any) {
+    updateError.value = e?.message ?? String(e)
+  } finally {
+    updateBusy.value = false
+  }
+}
+
+async function saveUpdateToken() {
+  updateBusy.value = true
+  updateMessage.value = ''
+  updateError.value = ''
+  try {
+    await updateService.setUpdateToken(updateToken.value.trim())
+    hasStoredToken.value = await updateService.hasUpdateToken()
+    updateToken.value = ''
+    updateMessage.value = '令牌已保存到系统安全存储。'
+  } catch (e: any) {
+    updateError.value = e?.message ?? String(e)
+  } finally {
+    updateBusy.value = false
+  }
+}
+
+async function clearUpdateToken() {
+  updateBusy.value = true
+  updateError.value = ''
+  try {
+    await updateService.clearUpdateToken()
+    hasStoredToken.value = false
+    updateMessage.value = '已清除保存的令牌。'
+  } catch (e: any) {
+    updateError.value = e?.message ?? String(e)
+  } finally {
+    updateBusy.value = false
+  }
+}
 const { identity, error: stateError, revalidate } = useFreesCraft()
 const displayName = ref('')
 const saving = ref(false)

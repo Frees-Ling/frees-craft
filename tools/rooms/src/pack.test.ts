@@ -102,6 +102,11 @@ describe('pack manifest scan and diff', () => {
     expect(() => normalizePackPath('mods\\evil.jar')).toThrow('pack_path_escape')
 
     const root = fixture()
+    symlinkSync(join(root, 'mods'), join(root, 'libraries'))
+    const scan = scanPackDirectory(root)
+    expect(scan.skipped).toContain('libraries')
+    expect(scan.files.some((file) => file.path.startsWith('libraries/'))).toBe(false)
+
     symlinkSync(join(root, 'mods', 'a.jar'), join(root, 'mods', 'link.jar'))
     expect(() => scanPackDirectory(root)).toThrow('pack_symlink_unsupported')
   })

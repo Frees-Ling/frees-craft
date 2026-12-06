@@ -97,6 +97,14 @@ export interface PackDiff {
 }
 
 const defaultExcludedTopLevel = new Set([
+  // XMCL instances symlink the shared runtime into the instance directory.
+  // These are launcher/runtime assets, never pack content.
+  'libraries',
+  'versions',
+  'assets',
+  'jre',
+  'runtime',
+  'natives',
   'saves',
   'logs',
   'crash-reports',
@@ -140,12 +148,12 @@ export function scanPackDirectory(root: string, options: ScanOptions = {}): Pack
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const absolute = join(dir, entry.name)
       const rel = relativeDir ? `${relativeDir}/${entry.name}` : entry.name
+      if (relativeDir === '' && exclude.has(entry.name)) {
+        skipped.push(rel)
+        continue
+      }
       if (entry.isSymbolicLink()) throw new Error(`pack_symlink_unsupported:${rel}`)
       if (entry.isDirectory()) {
-        if (relativeDir === '' && exclude.has(entry.name)) {
-          skipped.push(rel)
-          continue
-        }
         if (defaultExcludedNested.has(entry.name)) {
           skipped.push(rel)
           continue

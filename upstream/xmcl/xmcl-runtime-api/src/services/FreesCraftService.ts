@@ -202,6 +202,38 @@ export class FreesCraftState {
   serverLogs: string[] = []
   clientPid = 0
   clientError = ''
+  packTransferStatus: 'idle' | 'preparing' | 'transferring' | 'verifying' | 'done' | 'failed' = 'idle'
+  packTransferRoomId = ''
+  packTransferFile = ''
+  packTransferFiles = 0
+  packTransferBytes = 0
+  packTransferTotalBytes = 0
+  packTransferError = ''
+  packTransferUpdatedAt = ''
+
+  packTransferReset(roomId = '') {
+    this.packTransferStatus = 'idle'
+    this.packTransferRoomId = roomId
+    this.packTransferFile = ''
+    this.packTransferFiles = 0
+    this.packTransferBytes = 0
+    this.packTransferTotalBytes = 0
+    this.packTransferError = ''
+    this.packTransferUpdatedAt = new Date().toISOString()
+  }
+
+  packTransferSet(update: Partial<Pick<FreesCraftState,
+    | 'packTransferStatus'
+    | 'packTransferRoomId'
+    | 'packTransferFile'
+    | 'packTransferFiles'
+    | 'packTransferBytes'
+    | 'packTransferTotalBytes'
+    | 'packTransferError'
+  >>) {
+    Object.assign(this, update)
+    this.packTransferUpdatedAt = new Date().toISOString()
+  }
 
   identitySet(identity: FreesCraftIdentity | null) {
     this.identity = identity
@@ -320,9 +352,18 @@ export interface FreesCraftService {
     loader: FreesCraftPackSummary['loader'],
   ): Promise<FreesCraftPackPublishResult>
   diffPack(roomId: string, instancePath: string): Promise<FreesCraftPackDiff>
+  /** Advertise the signed latest pack and its files to the authenticated peer. */
+  preparePackTransfer(roomId: string, instancePath: string): Promise<FreesCraftPackSummary>
+  /** Pull missing/outdated pack files from the authenticated host over the peer channel. */
+  syncPackFromPeer(roomId: string, instancePath: string): Promise<FreesCraftPackDiff>
   startRoomServer(roomId: string, confirmed: boolean): Promise<void>
   launchClient(roomId: string, instancePath: string): Promise<number>
   createVanillaInstance(name: string, minecraft: string): Promise<string>
+  createInstance(
+    name: string,
+    minecraft: string,
+    loader: { name: 'vanilla' | 'fabric' | 'forge' | 'neoforge'; version?: string },
+  ): Promise<string>
   stopRoomServer(): Promise<void>
   createOffer(roomId: string): Promise<string>
   acceptOffer(roomId: string, offerToken: string, inviteCode?: string): Promise<string>
@@ -330,6 +371,23 @@ export interface FreesCraftService {
   closeSession(): Promise<void>
   getHostStatus(roomId: string): Promise<FreesCraftHostStatus | null>
   claimInitialHost(roomId: string, confirm: boolean): Promise<FreesCraftHostStatus>
+  prepareHandoff(roomId: string, targetDeviceId: string): Promise<{
+    token: string
+    snapshot: FreesCraftSnapshotSummary
+  }>
+  acceptHandoff(token: string): Promise<{
+    token: string
+    roomId: string
+    nextTerm: number
+    snapshotDigest: string
+    snapshotSequence: number
+  }>
+  finalizeHandoff(roomId: string, token: string): Promise<{
+    token: string
+    roomId: string
+    nextTerm: number
+  }>
+  activateHandoff(token: string): Promise<FreesCraftHostStatus>
   listWorlds(instancePath: string): Promise<Array<{ name: string }>>
   listSnapshots(roomId: string): Promise<FreesCraftSnapshotSummary[]>
   createSnapshot(
@@ -344,6 +402,18 @@ export interface FreesCraftService {
     snapshotDigest: string,
     instancePath: string,
     worldName: string,
+    confirmRestore: boolean,
+  ): Promise<{ backup?: string }>
+  /** Snapshot the world owned by this room's real server, which must be stopped. */
+  createServerSnapshot(
+    roomId: string,
+    note: string,
+    confirmedStopped: boolean,
+  ): Promise<FreesCraftSnapshotCreateResult>
+  /** Restore a snapshot into this room's server world, which must be stopped. */
+  restoreServerSnapshot(
+    roomId: string,
+    snapshotDigest: string,
     confirmRestore: boolean,
   ): Promise<{ backup?: string }>
   joinWithInvite(code: string): Promise<FreesCraftJoinResult>

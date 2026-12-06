@@ -2,7 +2,7 @@
 
 - 目标：ACTIVE
 - 日期：2026-12-07
-- 当前阶段：D0 PASS（本机证据齐全；跨公网双机、TURN、真实 Minecraft 明确待 D2 实测）；D1 未开始
+- 当前阶段：D1 ACTIVE（身份 + 登录名网关 + 真实 1.20.1 离线服务端已通过；完整 Java GUI 客户端与正版在线模式未测）；D0 PASS
 - 上游：`Voxelum/x-minecraft-launcher` @ `60df9b32e7197a94ac3c3ed3915da2e66bed8c05`，v0.75.0，MIT，vendored 于 `upstream/xmcl`
 - 远端：https://github.com/Frees-Ling/frees-craft（private）；仅推送该私有仓库
 - 当前提交：`d611d95`（D0 实现 `11dc1ea` + CI 修复 `d611d95`）
@@ -40,12 +40,34 @@
   2. 创建私有 GitHub 仓库并推送当前分支
   3. 进入 D1：身份接入 XMCL runtime 数据目录，启动原版客户端与独立服务端，验证 offline/online 模式与 gameName/UUID 绑定
 
-## 下一步（D1）
+## D1 检查点（2026-12-07，部分验收）
 
-1. 阅读 `xmcl-runtime` 的 user/instance/launch/service 接口，确定身份与实例目录落点。
-2. 复用上游 `@xmcl/installer`、`@xmcl/user`、`@xmcl/core` 启动原版客户端与独立服务端。
-3. 实现房间级 `online-mode` 开关与离线 UUID；服务端登录名绑定（网关或适配器），拒绝冒用。
-4. 用真实原版客户端+服务端做最小纵切测试并记录。
+- 时间 / 阶段 / commit：2026-12-07 / D1 ACTIVE（部分） / 待提交
+- 完成的代码与文档：
+  - `tools/game-gateway`：Minecraft 1.20.1 登录名绑定网关（handshake/login start 解析、上游连接前拒绝、状态透传、分片与超时）
+  - `tools/game-gateway/src/headlessClient.ts`：协议级无头登录客户端
+  - `tools/game-gateway/src/d1Check.ts` + CLI：启动真实官方 1.20.1 服务端、验证 UUID、直接冒名与网关拒绝
+  - `docs/08-d1-identity-gateway.md`
+- 执行命令及真实结果：
+  - `pnpm exec vitest run tools/game-gateway/src/gateway.test.ts` → 4 passed
+  - `pnpm d1:check --server-jar .local/d1/server/server.jar ...` → EXIT 0；身份 UUID `f86d889f-…` 与服务端签发完全一致；直接冒名被裸服务端接受；网关冒名被拒绝；服务端就绪 10.3s
+  - `pnpm test` → 5 files / 14 tests passed（约 31s，含真实服务端用例）
+  - `pnpm exec tsc --noEmit` → EXIT 0
+- 未通过测试 / 实机缺口：
+  - 未启动带 GUI 的完整 Java 客户端进入世界
+  - `online-mode=true` 正版在线路径未测（无 Microsoft 账户）
+  - 网关未接入 XMCL runtime/UI 与 D0 设备认证；仅协议 763
+- 阻塞与处理决定：
+  - 官方服务端 jar 不提交仓库，测试按 `FREES_MC_SERVER_JAR`/本地路径发现，缺失时 skip
+  - 保留正版开关，不伪造令牌；离线模式不视为游戏授权
+- 下一项具体任务：D2 房间 manifest + 邀请/授权 + 将认证结果传入网关；两真实网络端到端。
+
+## 下一步（D2）
+
+1. 实现房间 manifest（房主签名、revision、成员 deviceId/gameName/角色、authMode、packDigest、规则）。
+2. 邀请码高熵凭据与成员授权/撤销；手动 SDP token 与邀请绑定。
+3. 设备认证完成后把 remote gameName 传给网关，拒绝未授权/已撤销设备。
+4. 房主规则写入 `server.properties`/Game Rules；两真实网络设备完整流程测试。
 
 ## 检查点模板
 

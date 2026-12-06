@@ -10,6 +10,7 @@
     "probe:identity": "tsx tools/p2p-probe/src/probe.ts identity",
     "probe:offer": "tsx tools/p2p-probe/src/probe.ts offer",
     "probe:answer": "tsx tools/p2p-probe/src/probe.ts answer",
+    "d1:check": "tsx tools/game-gateway/src/d1CheckCli.ts",
     "test": "vitest run",
     "test:watch": "vitest"
   },

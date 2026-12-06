@@ -2,15 +2,16 @@
 
 - 目标：ACTIVE
 - 日期：2026-12-07
-- 当前阶段：D0 ACTIVE（本机上游构建、双端手动 SDP/TCP 探针已实测；跨公网、TURN、真实 Minecraft 未测）
+- 当前阶段：D0 PASS（本机证据齐全；跨公网双机、TURN、真实 Minecraft 明确待 D2 实测）；D1 未开始
 - 上游：`Voxelum/x-minecraft-launcher` @ `60df9b32e7197a94ac3c3ed3915da2e66bed8c05`，v0.75.0，MIT，vendored 于 `upstream/xmcl`
-- 远端：待创建私有 GitHub 仓库（用户已授权）；不得推送公开仓库
+- 远端：https://github.com/Frees-Ling/frees-craft（private）；仅推送该私有仓库
+- 当前提交：`d611d95`（D0 实现 `11dc1ea` + CI 修复 `d611d95`）
 - 本包已提供：产品规范、开发代理规则、协议草案、测试矩阵、DeepSeek 配置脚本
 - 已实现：D0 身份/手动 SDP/设备密钥准入/TCP 回环桥探针、单测与双进程集成测试、D0 核验文档
 
 ## D0 检查点（2026-12-07）
 
-- 时间 / 阶段 / commit：2026-12-07 / D0 / 上游 `60df9b3`
+- 时间 / 阶段 / commit：2026-12-07 / D0 PASS（本机） / 上游 `60df9b3`，本仓库 `11dc1ea` + `d611d95`
 - 完成的代码与文档：
   - `upstream/xmcl` 固定上游源码（内层 `.git` 已移除，保留 LICENSE）
   - `tools/p2p-probe`：Ed25519 本地身份、Java 离线 UUID、`m1.` 手动 SDP token、`frees-auth` 双向设备密钥认证、Node TCP 回环桥、双进程 CLI
@@ -24,7 +25,8 @@
   - `pnpm exec tsc --noEmit` → EXIT 0
   - `cd upstream/xmcl && pnpm build:renderer` → EXIT 0；`verify-bundle: OK … 116 chunks`
   - `pnpm --prefix=xmcl-electron-app compile` → EXIT 0；`xmcl-electron-app/dist` 84M。首次在缺少 `xmcl-keystone-ui/dist` 时以 ENOENT 失败，先构建渲染进程后通过
-  - `pnpm --prefix=xmcl-electron-app dev` → 启动时开始下载 Electron 43.8.1 二进制（结果见下方“运行”记录）
+  - `pnpm --prefix=xmcl-electron-app dev` → 首次下载 Electron 43.8.1 成功；配合 `pnpm --prefix=xmcl-keystone-ui dev`（Vite :3000）后启动成功：`Electron app started`、`Localhost server is listening on port 25555`、`App Window is ready to show!`；Vite 完成依赖优化并 reload，无渲染加载失败。唯一告警为缺失 `yggdrasil.json` 时回退默认值
+  - GitHub Actions `CI` run `47681651332` → success（install + tsc + 9 tests，37s）
 - 未通过测试 / 实机缺口：
   - 未在第二台真实电脑/跨运营商网络运行探针
   - 未验证 STUN 跨 NAT、TURN 中继、对称 NAT/CGNAT

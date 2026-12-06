@@ -1,7 +1,7 @@
 # D0 上游与网络可行性核验记录
 
 - 日期：2026-12-07
-- 状态：ACTIVE（本机可行路径已实测；跨公网双机、TURN 与真实 Minecraft 联机尚未实测）
+- 状态：PASS（本机 D0 证据齐全；跨公网双机、TURN 与真实 Minecraft 联机明确标注为待实测）
 - 环境：macOS 27.3.0 / Apple M4 arm64 / 16 GiB / Node v26.10.0
 - 仓库：本目录为新建 Git 仓库，工程包文档保留在根目录；上游以源码树形式固定在 `upstream/xmcl`。
 
@@ -48,7 +48,8 @@ pnpm --prefix=xmcl-electron-app compile
 - `pnpm build:renderer` → EXIT 0，`verify-bundle: OK — 0 init helpers … across 116 chunks`。
 - `pnpm --prefix=xmcl-electron-app compile` → EXIT 0，`xmcl-electron-app/dist` 约 84 MB（含 `node_datachannel.node`、`keytar.node`、UI 资源）。
 - 若缺少渲染进程 `dist`，`compile` 会以 ENOENT 失败；必须先执行 `build:renderer`。
-- `pnpm --prefix=xmcl-electron-app dev` 首次启动会下载 Electron 43.8.1；运行结果以 PROGRESS 记录为准。
+- `pnpm --prefix=xmcl-electron-app dev` 首次启动下载 Electron 43.8.1 成功；同时运行 `pnpm --prefix=xmcl-keystone-ui dev`（Vite :3000）后，上游窗口实际启动：主进程 `Electron app started`、本地 HTTP 服务 25555、`App Window is ready to show!`，Vite 完成依赖优化并 reload，无渲染加载失败。
+- GitHub Actions CI（`pnpm install --frozen-lockfile` + `tsc --noEmit` + `pnpm test`）run `47681651332` 通过。根 `tsconfig` 使用 `types/xmcl-runtime-api.ts` 窄类型 shim，避免 CI 需要安装整个上游 workspace；上游类型仍以其自身 `pnpm check` 为准。
 
 ## 3. P2P 代码与官方服务核验
 

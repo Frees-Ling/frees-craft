@@ -101,7 +101,7 @@ import { generateArgumentsServer, MinecraftFolder } from '@xmcl/core'
 import { Inject, kGameDataPath, LauncherApp, LauncherAppKey, type PathResolver } from '~/app'
 import { InstanceModsService, InstanceService } from '~/instance'
 import { ModpackService } from '~/modpack'
-import { InstanceIOService } from '~/instanceIO'
+import { InstanceIOService, InstanceManifestService } from '~/instanceIO'
 import { ModrinthV2Client } from '@xmcl/modrinth'
 import { JavaService } from '~/java'
 import { LaunchService, VersionService } from '~/launch'
@@ -657,6 +657,29 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     await instanceIO.importLauncherData(data)
     await this.reload()
     return { instances: data.instances.length }
+  }
+
+  async exportModpack(instancePath: string): Promise<{ path?: string; skipped: number }> {
+    await this.initialize()
+    const instance = await this.findInstance(instancePath)
+    const manifestService = await this.app.registry.getOrCreate(InstanceManifestService)
+    const manifest = await manifestService.getInstanceManifest({ path: instance.path })
+    const allowed = ['mods/', 'config/', 'defaultconfigs/', 'kubejs/', 'scripts/', 'resourcepacks/', 'shaderpacks/', 'datapacks/', 'structures/']
+    const files = manifest.files
+      .map((file) => file.path)
+      .filter((path) => allowed.some((prefix) => path.startsWith(prefix)))
+    const modpackService = await this.app.registry.getOrCreate(ModpackService)
+    const result = await modpackService.exportModpack({
+      name: instance.name || 'Frees Craft Instance',
+      version: '1.0.0',
+      author: 'Frees Craft',
+      gameVersion: instance.version || instance.runtime.minecraft,
+      files: files.map((path) => ({ path })),
+      instancePath: instance.path,
+      destinationDirectory: this.app.host.getPath('downloads'),
+      emitModrinth: true,
+    })
+    return { path: result.modrinth, skipped: result.skippedFiles?.length ?? 0 }
   }
 
   private async findInstance(instancePath: string) {

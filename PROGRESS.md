@@ -21,7 +21,8 @@
 - 模组服务端：Forge/Fabric/NeoForge 经 `VersionInstallService.install({type:'server'})` 安装，`resolveServerVersion` + `@xmcl/core` `generateArgumentsServer` 启动；服务端 classpath 补充 vanilla bundler jar；整合包只复制非 client/side 文件。
 - 真实 Fabric 证据：服务端日志 `Loading Minecraft 1.20.1 with Fabric Loader 0.16.14`、`Done (5.987s)`；Fabric 客户端 `Connecting to 127.0.0.1, 64328`，服务端 `Frees_6602 logged in with entity id 212`、`joined the game`；安全停服生成快照 #2（25 文件）。
 - 模组中心：`InstanceModsService` 本地列表/启用/禁用/删除；`ModrinthV2Client` 搜索与 `installFromMarket` 安装，实测安装 `sodium-fabric-0.5.13+mc1.20.1.jar`。
-- 整合包导入：`ModpackService.openModpack` + `importModpack` 支持 `.mrpack` / `.zip`，实测导入生成 `Frees Test Pack-1.0.0`（Fabric 0.16.14）。
+- 整合包导入：`ModpackService.openModpack` + `importModpack` 支持 `.mrpack` / `.zip`，实测导入生成 `Frees Test Pack-1.0.0`（Fabric 0.16.14）。目录导入调用 `InstanceIOService.parseLauncherData/importLauncherData`。
+- 整合包导出：`ModpackService.exportModpack` 生成 MRPACK 到下载目录，实测 `Frees Fabric Test-1.0.0.mrpack`，含 Sodium 与 `modrinth.index.json`（Fabric 0.16.14 / 1.20.1）。
 - 安全：无本地租约时 `startRoomServer` 不再自动建租约，必须显式 claim 或完成移交；P2P 包写入实际字节上限与父目录 canonicalize 修复（安全审计项）。
 - P2P 联机：主机在成员认证后建立独立登录网关并通过 LAN 元数据通告；成员 `TogetherPeer` 自动创建回环 TCP 代理，`launchClient` 仅使用同房间代理端口。单测用回环 TCP 验证 `echo:ping` 隧道通过；联机 UI 暴露主机/成员令牌四步。
 - 安全审计修复：整合包只能写入 `mods/config/defaultconfigs/kubejs/scripts/datapacks/structures` 白名单，复制前校验 SHA-256/大小，随后重写 `eula/server.properties`，签名包不能覆盖服务端管理文件。

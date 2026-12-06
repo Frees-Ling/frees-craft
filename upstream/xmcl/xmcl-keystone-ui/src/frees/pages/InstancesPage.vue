@@ -108,6 +108,10 @@
             <FcIcon name="box" :size="16" />
             模组
           </button>
+          <button class="fc-btn ghost" :disabled="exportingPath === instance.path" @click="exportInstance(instance.path)">
+            <FcIcon name="download" :size="16" />
+            {{ exportingPath === instance.path ? '导出中…' : '导出 MRPACK' }}
+          </button>
         </div>
       </article>
     </div>
@@ -414,6 +418,7 @@ const logText = ref('')
 const logPath = ref('')
 const savingMemory = ref('')
 const launchingPath = ref('')
+const exportingPath = ref('')
 
 async function importModpackFile(event: Event) {
   const input = event.target as HTMLInputElement
@@ -453,6 +458,22 @@ async function importLauncherDirectory() {
     createError.value = e?.message ?? String(e)
   } finally {
     creating.value = false
+  }
+}
+
+async function exportInstance(instancePath: string) {
+  exportingPath.value = instancePath
+  createError.value = ''
+  message.value = ''
+  try {
+    const result = await frees.exportModpack(instancePath)
+    message.value = result.path
+      ? `已导出 Modrinth 整合包：${result.path}${result.skipped ? `（跳过 ${result.skipped} 个文件）` : ''}`
+      : '没有可导出的文件。'
+  } catch (e: any) {
+    createError.value = e?.message ?? String(e)
+  } finally {
+    exportingPath.value = ''
   }
 }
 

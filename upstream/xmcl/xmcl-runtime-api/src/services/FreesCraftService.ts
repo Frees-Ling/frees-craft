@@ -391,6 +391,7 @@ export interface FreesCraftService {
   installMod(instancePath: string, projectId: string): Promise<string[]>
   importModpack(filePath: string): Promise<{ instancePath: string }>
   importLauncherDirectory(directoryPath: string): Promise<{ instances: number }>
+  exportModpack(instancePath: string): Promise<{ path?: string; skipped: number }>
   stopRoomServer(): Promise<void>
   createOffer(roomId: string): Promise<string>
   acceptOffer(roomId: string, offerToken: string, inviteCode?: string): Promise<string>

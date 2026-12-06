@@ -1,0 +1,70 @@
+name: Desktop checks
+
+on:
+  push:
+    branches: [main]
+    paths: ['upstream/xmcl/**', 'VERSION', 'tools/release/**', '.github/workflows/desktop-check.yml']
+  pull_request:
+    paths: ['upstream/xmcl/**', 'VERSION', 'tools/release/**', '.github/workflows/desktop-check.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: desktop-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    name: ${{ matrix.scope }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [runtime, renderer, electron]
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: upstream/xmcl/pnpm-lock.yaml
+      - run: node tools/release/check-version.mjs
+      - run: pnpm --dir upstream/xmcl install --frozen-lockfile
+      - name: Runtime types and update transport regression
+        if: matrix.scope == 'runtime'
+        run: |
+          pnpm --prefix upstream/xmcl/xmcl-runtime-api check
+          pnpm --prefix upstream/xmcl/xmcl-runtime check
+          pnpm --dir upstream/xmcl exec vitest run xmcl-runtime/frees xmcl-keystone-ui/src/frees/composables xmcl-runtime/instance/safeSaveExport.test.ts xmcl-runtime/instance/InstanceService.edit.test.ts xmcl-electron-app/main/pluginFreesCapabilities.test.ts xmcl-runtime/user/pluginOfficialUserApi.test.ts
+      - name: Renderer types and bundle
+        if: matrix.scope == 'renderer'
+        run: |
+          pnpm --prefix upstream/xmcl/xmcl-keystone-ui check
+          pnpm --prefix upstream/xmcl/xmcl-keystone-ui build
+      - name: Electron types and compilation
+        if: matrix.scope == 'electron'
+        run: |
+          pnpm --prefix upstream/xmcl/xmcl-electron-app check
+          pnpm --prefix upstream/xmcl/xmcl-keystone-ui build
+          pnpm --prefix upstream/xmcl/xmcl-electron-app compile
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: 'false'
+          GITLEAKS_ENABLE_COMMENTS: 'false'

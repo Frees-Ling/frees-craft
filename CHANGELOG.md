@@ -3,6 +3,31 @@
 All notable changes to the Frees Craft launcher are recorded here. Development
 specification versions (V1.x) are not application versions.
 
+## 0.1.0-alpha.7 — 2026-12-07
+
+- V1.7 takeover: one current recovery point, public-repository guidance and a
+  source-backed feature matrix separating implementation from verification.
+- Java management: system scan, executable import/validation, vendor download
+  catalogs, global/per-instance preferences and upstream compatibility diagnosis.
+- Dynamic Quilt and standalone OptiFine installation alongside the existing
+  loaders, with version compatibility validation before instance creation.
+- Download center now uses the runtime's complete task list and session history,
+  filters, cancellation, clearing finished records, download speed and honest ETA.
+  One app-level feed replaces per-page polling; credentials are redacted from
+  displayed download URLs and common error messages.
+- Public update checks and signed downloads work anonymously; saved historical
+  PATs are ignored by default. Added transport bounds, trusted asset locations
+  and release-tag binding while preserving Ed25519 and SHA-256 verification.
+- Ordinary Modrinth modpack center with search, versions, import previews and
+  runtime-complete installation; local log rules with redacted copy/export.
+- Removed Agent/MCP and remote telemetry/Flights from the Electron startup;
+  deleted the orphan AgentControl module while retaining shared Minecraft APIs.
+- Account and local skin management; Microsoft device-code login is available
+  only with an explicitly configured authorized public-client ID.
+- VERSION consistency check, layered desktop CI and immutable Alpha releases;
+  macOS builds use a native ARM64 runner. Full release remains gated on the
+  existing trusted signing secret and real platform acceptance.
+
 ## 0.1.0-alpha.6 — 2026-12-07
 
 - UI 2.0 design system: dark-first semantic tokens, light/system themes, compact

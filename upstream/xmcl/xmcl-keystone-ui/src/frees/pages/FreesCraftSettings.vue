@@ -65,16 +65,17 @@
         <template v-else-if="category === 'updates'">
           <div class="ui-card pad">
             <h2 class="settings-h">软件更新</h2>
-            <p class="ui-dim" style="margin: 0 0 12px; font-size: 12px">发布仓库为私有仓库。GitHub 只读令牌仅保存在系统安全存储，不写入配置或发布物。</p>
-            <div class="ui-field" style="margin-bottom: 10px">
-              <label for="fc-update-token">GitHub 只读令牌</label>
-              <input id="fc-update-token" v-model="updateToken" class="ui-input" type="password" autocomplete="off" spellcheck="false" :placeholder="hasStoredToken ? '本机已保存，留空复用' : 'github_pat_… 或 ghp_…'">
-            </div>
-            <div style="display: flex; gap: 8px; flex-wrap: wrap">
-              <button class="ui-btn primary" :disabled="updateBusy" @click="checkUpdate">{{ updateBusy ? '检查中…' : '检查更新' }}</button>
-              <button class="ui-btn secondary" :disabled="updateBusy || !updateToken.trim()" @click="saveUpdateToken">保存令牌</button>
-              <button class="ui-btn ghost" :disabled="updateBusy || !hasStoredToken" @click="clearUpdateToken">清除令牌</button>
-            </div>
+            <p class="ui-dim" style="margin: 0 0 12px; font-size: 12px">公开发布通过 GitHub 匿名检查与下载，无需登录或访问令牌。更新清单签名与下载文件 SHA-256 均须验证通过。下载进度可在下载中心查看并取消；完成后手动安装。</p>
+            <button class="ui-btn primary" :disabled="updateBusy" @click="checkUpdate">{{ updateBusy ? '检查中…' : '检查更新' }}</button>
+            <details class="update-advanced">
+              <summary>高级访问设置</summary>
+              <p class="ui-dim">仅在需要提高 GitHub API 限额时使用。令牌只用于本次操作，不自动复用历史凭据。</p>
+              <div class="ui-field">
+                <label for="fc-update-token">可选 GitHub 只读令牌</label>
+                <input id="fc-update-token" v-model="updateToken" class="ui-input" type="password" autocomplete="off" spellcheck="false" placeholder="留空使用匿名访问">
+              </div>
+              <button v-if="hasStoredToken" class="ui-btn ghost" :disabled="updateBusy" @click="clearUpdateToken">清除旧版保存的令牌</button>
+            </details>
             <p v-if="updateMessage" class="ui-muted" style="margin-top: 10px; font-size: 12px">{{ updateMessage }}</p>
             <p v-if="updateError" class="ui-error">{{ updateError }}</p>
             <dl v-if="updateInfo" class="ui-kv" style="margin-top: 12px">
@@ -144,7 +145,7 @@ const updateToken = ref('')
 const updateBusy = ref(false)
 const updateMessage = ref('')
 const updateError = ref('')
-const updateInfo = ref<any>(null)
+const updateInfo = ref<import('@xmcl/runtime-api').FreesUpdateCheckResult | null>(null)
 const hasStoredToken = ref(false)
 const maxSockets = ref(8)
 const displayName = ref('')
@@ -170,10 +171,22 @@ async function checkUpdate() {
   try {
     const result = await updateService.checkUpdate(updateToken.value.trim() || undefined)
     updateInfo.value = result
-    if (result.error) updateError.value = result.error
+    if (result.error) updateError.value = describeUpdateError(result.error)
     else if (result.available) updateMessage.value = `发现新版本 ${result.latestVersion}（当前 ${result.currentVersion}）。`
     else updateMessage.value = `已是最新版本 ${result.currentVersion}。`
   } catch (e: any) { updateError.value = e?.message ?? String(e) } finally { updateBusy.value = false }
+}
+function describeUpdateError(value: string) {
+  const messages: Record<string, string> = {
+    update_no_release: '暂时没有公开发布的版本。',
+    update_repository_unavailable: '公开更新仓库暂时无法访问，请稍后重试。',
+    update_rate_limited: 'GitHub 请求限额已用完，请稍后重试。',
+    update_manifest_missing: '该版本尚未提供签名更新清单，请等待发布流程完成。',
+    update_manifest_release_mismatch: '签名清单与发布版本不一致，已拒绝更新。',
+    update_signature_invalid: '更新清单签名无效，已拒绝更新。',
+    update_asset_verify_failed: '下载文件校验失败，请重试。',
+  }
+  return messages[value] ?? value
 }
 async function downloadAsset(name: string) {
   updateBusy.value = true
@@ -183,7 +196,7 @@ async function downloadAsset(name: string) {
     const result = await updateService.downloadUpdate(name, updateToken.value.trim() || undefined)
     updateInfo.value = null
     updateMessage.value = `已下载并通过 SHA-256 校验：${result.path}`
-  } catch (e: any) { updateError.value = e?.message ?? String(e) } finally { updateBusy.value = false }
+  } catch (e: any) { updateError.value = describeUpdateError(e?.message ?? String(e)) } finally { updateBusy.value = false }
 }
 const formatBytes = (value: number) => {
   if (!Number.isFinite(value) || value <= 0) return '0 B'
@@ -192,17 +205,6 @@ const formatBytes = (value: number) => {
   let n = value
   while (n >= 1024 && index < units.length - 1) { n /= 1024; index++ }
   return `${n.toFixed(index === 0 ? 0 : 1)} ${units[index]}`
-}
-async function saveUpdateToken() {
-  updateBusy.value = true
-  updateMessage.value = ''
-  updateError.value = ''
-  try {
-    await updateService.setUpdateToken(updateToken.value.trim())
-    hasStoredToken.value = await updateService.hasUpdateToken()
-    updateToken.value = ''
-    updateMessage.value = '令牌已保存到系统安全存储。'
-  } catch (e: any) { updateError.value = e?.message ?? String(e) } finally { updateBusy.value = false }
 }
 async function clearUpdateToken() {
   updateBusy.value = true
@@ -243,6 +245,9 @@ async function save() {
 .theme-preview.dark { background: linear-gradient(135deg, #141a24 0 55%, #202936 55%); }
 .theme-preview.light { background: linear-gradient(135deg, #f7f9fc 0 55%, #ffffff 55%); }
 .theme-preview.system { background: linear-gradient(135deg, #141a24 0 40%, #f7f9fc 60%); }
+.update-advanced { margin-top: 16px; font-size: 12px; }
+.update-advanced summary { cursor: pointer; color: var(--text-2); }
+.update-advanced p { line-height: 1.6; }
 .asset-list { display: flex; flex-direction: column; margin-top: 12px; }
 .asset-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; }
 .asset-row + .asset-row { border-top: 1px solid var(--border-soft); }

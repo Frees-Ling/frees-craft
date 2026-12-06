@@ -180,6 +180,7 @@
 </template>
 
 <script lang="ts" setup>
+import { readGameAccountSelection, formatGameAccountLaunchError } from '../composables/accountSelection'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
@@ -221,7 +222,7 @@ const memoryValue = ref<number | undefined>(undefined)
 const deleteTarget = ref<any>(null)
 
 const covers = [mountain, forest]
-const coverFor = (instance: any) => covers[Math.abs(hash(instance.path || instance.name || '')) % covers.length]
+const coverFor = (instance: any) => instance.icon || covers[Math.abs(hash(instance.path || instance.name || '')) % covers.length]
 function hash(value: string) {
   let h = 0
   for (let i = 0; i < value.length; i++) h = ((h << 5) - h + value.charCodeAt(i)) | 0
@@ -272,10 +273,10 @@ async function launch(instance: any) {
   error.value = ''
   message.value = ''
   try {
-    await frees.launchInstance(instance.path)
+    await frees.launchInstance(instance.path, readGameAccountSelection())
     message.value = `${instance.name || '游戏'} 已启动。`
   } catch (e: any) {
-    error.value = e?.message ?? String(e)
+    error.value = formatGameAccountLaunchError(e)
   } finally {
     busyPath.value = ''
   }

@@ -90,6 +90,7 @@
 </template>
 
 <script lang="ts" setup>
+import { readGameAccountSelection, formatGameAccountLaunchError } from '../composables/accountSelection'
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { FreesCraftServiceKey, InstanceServiceKey, InstanceState, type FreesCraftJoinResult } from '@xmcl/runtime-api'
@@ -118,7 +119,7 @@ const instances = computed(() => {
 const recent = computed(() => instances.value.find((instance: any) => instance.lastPlayedDate) ?? null)
 const illustrations = [mountain, forest]
 const illustration = (index: number) => illustrations[index % illustrations.length]
-const coverFor = (instance: any) => illustrations[Math.abs(hash(instance.path)) % illustrations.length]
+const coverFor = (instance: any) => instance.icon || illustrations[Math.abs(hash(instance.path)) % illustrations.length]
 
 function hash(value: string) {
   let h = 0
@@ -148,9 +149,9 @@ async function launch(path: string) {
   launching.value = path
   launchError.value = ''
   try {
-    await frees.launchInstance(path)
+    await frees.launchInstance(path, readGameAccountSelection())
   } catch (e: any) {
-    launchError.value = e?.message ?? String(e)
+    launchError.value = formatGameAccountLaunchError(e)
   } finally {
     launching.value = ''
   }

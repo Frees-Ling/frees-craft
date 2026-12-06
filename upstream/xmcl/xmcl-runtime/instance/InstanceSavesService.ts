@@ -28,9 +28,9 @@ import { AnyError, isSystemError } from '@xmcl/utils'
 import { FSWatcher } from 'chokidar'
 import filenamify from 'filenamify'
 import { createWriteStream, existsSync } from 'fs'
+import { mkdir } from 'fs/promises'
 import { ensureDir, ensureFile, readFile, readdir, rename, rm, rmdir, stat, unlink, writeFile } from 'fs-extra'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path'
-import { ZipFile } from 'yazl'
 import { Inject, LauncherAppKey, kGameDataPath, type PathResolver } from '~/app'
 import { InstanceService } from '~/instance'
 import { LaunchService } from '~/launch'
@@ -41,8 +41,8 @@ import { AbstractService, ExposeServiceKey, ServiceStateManager } from '~/servic
 import { LauncherApp } from '../app/LauncherApp'
 import { copyPassively, isDirectory, linkDirectory, missing, pipeline, readdirIfPresent } from '../util/fs'
 import { isNonnull, requireObject, requireString } from '../util/object'
-import { includeAs, writeZipFile } from '../util/zip'
 import { readlinkSafe, isLinkTo } from './utils/readLinkSafe'
+import { safeSaveExportDestination, safeSaveExportSource, writeSaveExportArchive } from './safeSaveExport'
 
 /**
  * Provide the ability to preview saves data of an instance
@@ -466,8 +466,6 @@ export class InstanceSavesService extends AbstractService implements IInstanceSa
     requireString(saveName)
     requireString(destination)
 
-    const source = join(instancePath, saveName)
-
     if (!this.instanceService.state.all[instancePath]) {
       throw new Error(`Cannot find managed instance ${instancePath}`)
     }
@@ -476,18 +474,21 @@ export class InstanceSavesService extends AbstractService implements IInstanceSa
       throw new Error(`Cannot find managed instance ${instancePath}`)
     }
 
-    this.log(`Export save from ${instancePath}:${saveName} to ${destination}.`)
+    const launch = await this.app.registry.get(LaunchService)
+    const processes = await launch.getGameProcesses()
+    if (processes.some(process => resolve(process.options.gameDirectory) === resolve(instancePath))) {
+      throw new Error('Stop the game before exporting a world')
+    }
+    const source = await safeSaveExportSource(instancePath, saveName)
+    const target = await safeSaveExportDestination(instancePath, destination)
+    this.log(`Export save from ${instancePath}:${saveName} to ${target}.`)
 
     if (!zip) {
-      // copy to folder
-      await ensureDir(destination)
-      await copyPassively(source, destination)
+      // Exclusive directory creation prevents overwriting user data.
+      await mkdir(target)
+      await copyPassively(source, target)
     } else {
-      // compress to zip
-      await ensureFile(destination)
-      const zipFile = new ZipFile()
-      await includeAs(zipFile, source, '')
-      await writeZipFile(zipFile, destination)
+      await writeSaveExportArchive(source, target)
     }
   }
 

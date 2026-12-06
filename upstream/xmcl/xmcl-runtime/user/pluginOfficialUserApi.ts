@@ -9,7 +9,10 @@ import { MicrosoftOAuthClient } from './accountSystems/MicrosoftOAuthClient'
 import { kUserTokenStorage } from './userTokenStore'
 import { withRetry } from './utils/withRetry'
 
-const CLIENT_ID = '1363d629-5b06-48a9-a5fb-c65de945f13e'
+export function configuredMicrosoftClientId(value = process.env.FREES_MICROSOFT_CLIENT_ID) {
+  const id = value?.trim()
+  return id && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(id) ? id : undefined
+}
 const XBOX_DEVICE_STORAGE_SERVICE = 'xmcl/xbox-device'
 const XBOX_DEVICE_STORAGE_ACCOUNT = 'XMCL_XBOX_DEVICE'
 
@@ -24,7 +27,12 @@ export const pluginOfficialUserApi: LauncherAppPlugin = async (app) => {
   const logger = app.getLogger('OfficialUserSystem')
 
   const userService = await app.registry.getOrCreate(UserService)
-  const headers = {}
+  const clientId = configuredMicrosoftClientId()
+  if (!clientId) {
+    logger.warn('Microsoft login unavailable: configure a legally authorized Frees Craft public client ID.')
+    await userService.initialize()
+    return
+  }
 
   const system = new MicrosoftAccountSystem(logger,
     // app.fetch resolves to Electron's net.fetch (with an undici fallback)
@@ -56,7 +64,7 @@ export const pluginOfficialUserApi: LauncherAppPlugin = async (app) => {
     new MicrosoftOAuthClient(
       (...args) => app.fetch(...args),
       logger,
-      CLIENT_ID,
+      clientId,
       async (url, redirectUri, signal, authAttemptId) => {
         if (app.controller.openMicrosoftLogin) {
           return app.controller.openMicrosoftLogin(url, redirectUri, signal, authAttemptId)

@@ -388,15 +388,16 @@ export interface FreesCraftService {
   /** Pull missing/outdated pack files from the authenticated host over the peer channel. */
   syncPackFromPeer(roomId: string, instancePath: string): Promise<FreesCraftPackDiff>
   startRoomServer(roomId: string, confirmed: boolean): Promise<void>
-  launchClient(roomId: string, instancePath: string): Promise<number>
+  launchClient(roomId: string, instancePath: string, accountUserId?: string): Promise<number>
   /** Launch a normal single-player / manual multiplayer instance without a room gateway. */
-  launchInstance(instancePath: string): Promise<number>
+  launchInstance(instancePath: string, accountUserId?: string): Promise<number>
   createVanillaInstance(name: string, minecraft: string): Promise<string>
   createInstance(
     name: string,
     minecraft: string,
-    loader: { name: 'vanilla' | 'fabric' | 'forge' | 'neoforge'; version?: string },
+    loader: { name: 'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt' | 'optifine'; version?: string },
   ): Promise<string>
+  getInstanceLoaderVersions(minecraft: string, loader: 'fabric' | 'forge' | 'neoforge' | 'quilt' | 'optifine'): Promise<string[]>
   searchMods(query: string, instancePath: string, limit?: number): Promise<FreesCraftModHit[]>
   installMod(instancePath: string, projectId: string): Promise<string[]>
   searchMarket(

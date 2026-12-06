@@ -667,6 +667,7 @@
 </template>
 
 <script lang="ts" setup>
+import { readGameAccountSelection, formatGameAccountLaunchError } from '../composables/accountSelection'
 import { computed, reactive, ref, watch } from 'vue'
 import {
   FreesCraftServiceKey,
@@ -977,9 +978,9 @@ async function enterWorld() {
       await service.startRoomServer(props.roomId, true)
       await service.refresh()
     }
-    await service.launchClient(props.roomId, selectedInstance.value)
+    await service.launchClient(props.roomId, selectedInstance.value, readGameAccountSelection())
   } catch (e: any) {
-    serverError.value = e?.message ?? String(e)
+    serverError.value = formatGameAccountLaunchError(e)
   } finally {
     enterBusy.value = false
   }
@@ -993,9 +994,9 @@ async function launchGame() {
   launching.value = true
   serverError.value = ''
   try {
-    await service.launchClient(props.roomId, selectedInstance.value)
+    await service.launchClient(props.roomId, selectedInstance.value, readGameAccountSelection())
   } catch (e: any) {
-    serverError.value = e?.message ?? String(e)
+    serverError.value = formatGameAccountLaunchError(e)
   } finally {
     launching.value = false
   }

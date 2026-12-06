@@ -1,16 +1,51 @@
-# PROGRESS — 持久化开发检查点
+# PROGRESS — 唯一当前恢复点
 
-- 目标：ACTIVE
-- 日期：2026-12-07
-- 当前阶段：V1.6 UI 2.0 第一批 — 新设计系统、主窗口导航、首页、游戏库、安装向导、实例详情、私人世界列表已接入真实服务；房间详情主按钮接真实启动流程
-- 软件版本：`0.1.0-alpha.6`
-- 当前提交：本条批次（UI 2.0 第一批）
-- 测试：根 `pnpm test` 17 files / 68 tests；`xmcl-runtime check`、`xmcl-keystone-ui check`、`xmcl-electron-app check` 通过；Windows/Linux Release 构建已在 CI 通过，macOS 构建排队
-- 上游：`Voxelum/x-minecraft-launcher` @ `60df9b32e7197a94ac3c3ed3915da2e66bed8c05`，v0.75.0，MIT，vendored 于 `upstream/xmcl`
-- 远端：https://github.com/Frees-Ling/frees-craft（private）；仅推送该私有仓库
-- 当前提交：`d611d95`（D0 实现 `11dc1ea` + CI 修复 `d611d95`）
-- 本包已提供：产品规范、开发代理规则、协议草案、测试矩阵、DeepSeek 配置脚本
-- 已实现：D0 身份/手动 SDP/设备密钥准入/TCP 回环桥探针、单测与双进程集成测试、D0 核验文档
+- 目标：ACTIVE；当前规范 V1.7，按 Phase A→G 开发，历史 D0→D7 仍为真实验收关卡。
+- 时间：2026-12-07，Asia/Shanghai。
+- 版本：`0.1.0-alpha.7`；接管基线 `f8f4bc3ea142bf0ae271d16e043687520596c773`（工作区当时干净）。当前批次提交见 git log；以下待提交工作与该版本一起提交。
+- 远端：https://github.com/Frees-Ling/frees-craft，PUBLIC，main。已通过 gh repo view 与 git ls-remote 核验。
+- 环境：macOS ARM64；Node v26.10.0 / pnpm 11.10.0；接管可用磁盘约 12 GiB，不执行全量重装或清理用户数据。
+- 上游：保留 vendored 工作区；固定 `60df9b32e7197a94ac3c3ed3915da2e66bed8c05` / 0.75.0 / MIT；2026-12-07 ls-remote HEAD 仍相同，许可证实际读取。构建方式为现有 pnpm 工作区/Vite/Electron。
+
+## 本批次已实现（不等于全部验收通过）
+
+- 统一 AGENTS/CLAUDE/PROMPT/README 当前规则、公开仓库与恢复入口；71 项功能矩阵见 `docs/FEATURE-MATRIX.md`。
+- Java 独立管理页：真实扫描/添加/验证、供应商元数据目录下载、更新查询、全局/实例偏好及上游兼容性诊断。卸载仍未实现。
+- 加载器：动态 Quilt/独立 OptiFine，创建前后端兼容核验；不显示手填未知版本，不伪造未知总量进度。新增实际游戏启动尚待验收。
+- 实例启动设置拆组件：全局继承/独立内存、参数、窗口与启动器行为；复用 XMCL 全局启动配置生成器。
+- 普通整合包中心：Modrinth 搜索/排序/分页/版本/更新说明/安装，本地文件和目录预览后导入，补齐运行依赖后才报告成功，MRPACK 导出；CurseForge/FTB 在线入口未完成。
+- 下载中心：真实全量任务、会话历史、状态筛选、取消/清除、字节速度/ETA；统一 app feed，仅活动期间轮询，活动通知驱动；暂停/通用重试/持久历史未实现。
+- 更新：默认匿名公开下载，旧 PAT 不自动复用；保留 Ed25519/SHA256，增加大小/来源/tag约束；下载纳入任务中心，取消/校验失败清理临时文件且保留旧产物。无自动安装。
+- 本地日志：复用 crash analyzer，补 JVM/认证/文件/网络线索、搜索、脱敏复制与导出，不声称确定根因。
+- 正式 Electron 启动删除 5 个非产品插件和 2 个 AI 服务入口；删除 AgentControl 24 文件/6,488 行，依赖数量不变；本地空能力配置替代远程 Flights，禁用遥测。共享依赖 DEFER 见 `docs/12-runtime-scope.md`。
+- 版本检查：VERSION 权威，check-version 可同步包元数据并拒绝 tag/输入不一致；分层 desktop CI 和秘密扫描；Release 禁止覆盖已有版本，Alpha prerelease，macOS ARM64 原生运行器。
+
+## 当前验证证据（持续补充）
+
+- 根 `pnpm test`：18 文件 / 74 测试通过；本批上游增量 13 文件 / 54 测试通过。根 `pnpm exec tsc --noEmit` 通过。
+- Runtime/API/Electron/Renderer 类型检查通过；Renderer build 和 Electron compile 通过，verify-bundle 无 orphan helpers。
+- 更新传输与真实临时文件/开发版本：11 测试通过；Java/加载器/设置/包安装的针对测试通过；日志诊断 3 测试通过。
+- 实际 Electron 开发页 `http://localhost:3000/index.html`：Java 扫描显示完成；Modrinth 包市场真实返回 12 项与总数；无横向溢出。匿名更新真实返回“暂无公开版本”，当前软件版本正确为 alpha.7。原版1.20.1已真实到达主菜单并截图，测试进程已退出。
+- 最新主进程启动段无 AgentControl/MCP listener、Flights、Telemetry 日志；不会把这项当成全部遥测依赖清理完成。
+- 截图位于 `/tmp/frees-craft-v17-*.png`，仅本机临时证据、不提交。详细命令/限制/清理结果见 `docs/13-v17-validation.md`。
+
+## 首个恢复任务
+
+- 本批账户/皮肤、合法 Microsoft 配置门禁、显式单人账户选择、离线房间身份隔离、本地存档/截图面板均已实现；真实 Microsoft 登录/上传与完整本地世界操作尚待验收。
+- 设置实际验证 512/1536 MB 保存和重载通过；发现并修复路由旧实例引用/重名保存清空名称，3个服务回归通过；原有实例已恢复，本批临时实例已清理，实例数恢复4。
+- 当前动作：提交并推送 alpha.7，检查分层 CI；签名 Secret 缺失不触发失败必然的安装包发布。
+- 下一开发批次先补 B13 多实例运行/停止与全局启动设置入口、模组依赖/更新，再继续矩阵内未完成功能。普通整合包完整真实安装/PCL-HMCL导入、新增加载器实际启动分批验证。
+- 明确下一条命令：`git status --short`，然后 `gh run list --repo Frees-Ling/frees-craft --limit 6` 检查本批提交的 CI（若尚无推送，则先完成已授权提交/推送）。不要重做接管调查。
+
+## 外部阻塞与最终未验收
+
+- 受信任更新签名 Secret、合法 Microsoft public-client 配置、授权第三方信令/TURN、第二台跨网络真实设备、Windows x64 实机条件。
+- 多成员 session 仍需完成；房间整合包 staging/恢复事务、权威链/移交/故障恢复需最终真实多机验证。
+- 全新安装、所有声明加载器游戏启动、真实包导入/更新、Windows/macOS 升级、性能及全部 UI 状态仍未完成集中验收，禁止 COMPLETE。
+
+---
+
+# 历史记录（只作当时证据；旧恢复命令与仓库可见性不再适用）
 
 ## V1.6 UI 2.0 第一批检查点（2026-12-07）
 
@@ -194,7 +229,7 @@
 - runtime/UI：快照列表/创建（要求确认服务端已停止）/校验恢复；托管租约状态与显式初始登记
 - 未完成：真实服务端停服联动、跨设备 P2P 传输、双签名移交 UI、崩溃恢复仲裁
 
-## 下一步（D2 剩余）
+## 历史下一步（已被顶部当前恢复点取代）（D2 剩余）
 
 1. 设备认证后校验 `roomId` + manifest/invite，把远端固定 gameName 交给网关；未授权/撤销即断开。
 2. 房间规则映射 `server.properties`/Game Rules，签名发布后停服重启。

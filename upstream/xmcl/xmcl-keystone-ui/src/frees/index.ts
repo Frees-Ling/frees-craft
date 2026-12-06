@@ -7,11 +7,17 @@ import './styles/components.css'
 import './styles/layout.css'
 import App from './App.vue'
 import { router } from './router'
+import { createDownloadCenter, kDownloadCenter } from './composables/downloadCenter'
 
 const app = createApp(App)
 
 app.provide(kServiceFactory, useServiceFactory())
 app.use(router)
+
+const downloads = createDownloadCenter(taskMonitor)
+app.provide(kDownloadCenter, downloads)
+downloads.start()
+window.addEventListener('beforeunload', downloads.stop, { once: true })
 
 // Component and task failures are surfaced locally by App.vue / the page that
 // owns them. Only initialization failures (handled via useFreesCraft state)

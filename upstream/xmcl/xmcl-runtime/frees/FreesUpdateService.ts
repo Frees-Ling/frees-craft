@@ -2,21 +2,24 @@ import {
   FreesUpdateService as IFreesUpdateService,
   FreesUpdateServiceKey,
   type FreesUpdateCheckResult,
+  type DownloadUpdateTask,
 } from '@xmcl/runtime-api'
 import {
   compareVersions,
-  hashFile,
   verifyUpdateManifest,
   type SignedUpdateManifest,
   type UpdatePayload,
 } from '@xmcl/frees-craft'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
+import { version as developmentVersion } from '../../../../package.json'
 import { createWriteStream, mkdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { Readable } from 'node:stream'
+import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { Inject, LauncherApp, LauncherAppKey } from '~/app'
 import { AbstractService, ExposeServiceKey } from '~/service'
+import { kTasks } from '~/infra/task'
+import { HAS_DEV_SERVER, IS_DEV } from '~/constant'
 
 const repository = 'Frees-Ling/frees-craft'
 const secretService = 'frees-update'
@@ -52,11 +55,10 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
 
   async checkUpdate(token?: string): Promise<FreesUpdateCheckResult> {
     this.lastCheck = undefined
-    const storedToken = await this.app.secretStorage.get(secretService, secretAccount).catch(() => undefined)
-    const effectiveToken = (token?.trim() || storedToken?.trim() || '')
-    const currentVersion = this.app.version === '0.0.0'
-      ? (process.env.FREES_CRAFT_VERSION ?? '0.1.0-alpha.6')
-      : this.app.version
+    // Public releases use anonymous requests. Old saved credentials must not
+    // turn an otherwise public update check into an authentication failure.
+    const effectiveToken = token?.trim() || ''
+    const currentVersion = freesSoftwareVersion(this.app.version)
     const base: FreesUpdateCheckResult = {
       currentVersion,
       latestVersion: '',
@@ -65,7 +67,7 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
       generatedAt: '',
       releaseUrl: `https://github.com/${repository}/releases`,
       assets: [],
-      usedStoredToken: Boolean(!token?.trim() && storedToken?.trim()),
+      usedStoredToken: false,
     }
     let releases: GithubRelease[]
     try {
@@ -91,6 +93,7 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
       if (bytes.byteLength > maxManifestBytes) return { ...base, error: 'update_manifest_too_large' }
       const manifest = JSON.parse(new TextDecoder().decode(bytes)) as SignedUpdateManifest
       const payload = verifyUpdateManifest(manifest)
+      if (payload.version !== latest.tag_name.replace(/^v/, '')) throw new Error('update_manifest_release_mismatch')
       base.channel = payload.channel
       base.generatedAt = payload.generatedAt
       base.latestVersion = payload.version
@@ -113,38 +116,82 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
     if (!meta) throw new Error('update_asset_unknown')
     const asset = release.assets.find((candidate) => candidate.name === assetName)
     if (!asset) throw new Error('update_asset_missing')
-    const storedToken = await this.app.secretStorage.get(secretService, secretAccount).catch(() => undefined)
-    const effectiveToken = token?.trim() || storedToken?.trim() || checkedToken
-    const directory = join(this.app.host.getPath('downloads'), 'Frees Craft Updates', payload.version)
-    mkdirSync(directory, { recursive: true, mode: 0o700 })
-    if (meta.bytes > 4 * 1024 * 1024 * 1024) throw new Error('update_asset_too_large')
-    const target = join(directory, meta.name)
-    const temporary = `${target}.${randomBytes(6).toString('hex')}.part`
-    try {
-      const response = await fetch(asset.url, {
-        headers: {
-          accept: 'application/octet-stream',
-          ...(effectiveToken ? { authorization: `Bearer ${effectiveToken}` } : {}),
-        },
-      })
-      if (!response.ok || !response.body) throw new Error(`update_asset_http_${response.status}`)
-      const length = Number(response.headers.get('content-length') ?? '')
-      if (Number.isFinite(length) && length > 0 && length !== meta.bytes) {
-        throw new Error('update_asset_size_mismatch')
-      }
-      await pipeline(
-        Readable.fromWeb(response.body as unknown as import('node:stream/web').ReadableStream),
-        createWriteStream(temporary, { mode: 0o600 }),
-      )
-      if (statSync(temporary).size !== meta.bytes || hashFile(temporary, 'sha256') !== meta.sha256) {
-        throw new Error('update_asset_verify_failed')
-      }
-      renameSync(temporary, target)
-      return { path: target, name: meta.name, bytes: meta.bytes, sha256: meta.sha256, version: payload.version }
-    } catch (error) {
-      rmSync(temporary, { force: true })
-      throw error
+    const effectiveToken = token?.trim() || checkedToken
+    const tasks = await this.app.registry.get(kTasks)
+    const task = tasks.create<DownloadUpdateTask>({
+      type: 'downloaUpdate',
+      key: `frees-update-${payload.version}-${meta.name}`,
+      operation: 'manual',
+      version: payload.version,
+    })
+    const signal = task.controller.signal
+    task.substate = { type: 'download-update.manual' }
+    // The signed manifest is the authoritative size, so this total is known.
+    // Downloads are cancellable but not resumable; report that truthfully.
+    const progress = task.progress = {
+      url: asset.browser_download_url,
+      total: meta.bytes,
+      progress: 0,
+      speed: 0,
+      acceptRanges: false,
     }
+    return task.wrap((async () => {
+      signal.throwIfAborted()
+      const directory = join(this.app.host.getPath('downloads'), 'Frees Craft Updates', payload.version)
+      mkdirSync(directory, { recursive: true, mode: 0o700 })
+      if (meta.bytes > 4 * 1024 * 1024 * 1024) throw new Error('update_asset_too_large')
+      const target = join(directory, meta.name)
+      const temporary = `${target}.${randomBytes(6).toString('hex')}.part`
+      try {
+        const response = await fetch(this.assetUrl(asset, effectiveToken), {
+          signal,
+          headers: {
+            accept: 'application/octet-stream',
+            ...(effectiveToken ? { authorization: `Bearer ${effectiveToken}` } : {}),
+          },
+        })
+        if (!response.ok || !response.body) throw new Error(`update_asset_http_${response.status}`)
+        const length = Number(response.headers.get('content-length') ?? '')
+        if (Number.isFinite(length) && length > 0 && length !== meta.bytes) {
+          await response.body.cancel()
+          throw new Error('update_asset_size_mismatch')
+        }
+        let received = 0
+        const startedAt = performance.now()
+        const hash = createHash('sha256')
+        const sizeGuard = new Transform({
+          transform(chunk, _encoding, callback) {
+            received += chunk.length
+            if (received > meta.bytes) {
+              callback(new Error('update_asset_size_mismatch'))
+              return
+            }
+            hash.update(chunk)
+            progress.progress = received
+            progress.speed = received * 1000 / Math.max(1, performance.now() - startedAt)
+            callback(null, chunk)
+          },
+        })
+        await pipeline(
+          Readable.fromWeb(response.body as unknown as import('node:stream/web').ReadableStream),
+          sizeGuard,
+          createWriteStream(temporary, { mode: 0o600, flags: 'wx' }),
+          { signal },
+        )
+        signal.throwIfAborted()
+        if (statSync(temporary).size !== meta.bytes || hash.digest('hex') !== meta.sha256) {
+          throw new Error('update_asset_verify_failed')
+        }
+        signal.throwIfAborted()
+        renameSync(temporary, target)
+        progress.speed = 0
+        return { path: target, name: meta.name, bytes: meta.bytes, sha256: meta.sha256, version: payload.version }
+      } catch (error) {
+        progress.speed = 0
+        rmSync(temporary, { force: true })
+        throw error
+      }
+    })())
   }
 
   async setUpdateToken(token: string): Promise<void> {
@@ -170,24 +217,57 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
         ...(token ? { authorization: `Bearer ${token}` } : {}),
       },
     })
-    if (response.status === 404 && !token) throw new Error('update_auth_required')
+    if (response.status === 404) throw new Error('update_repository_unavailable')
+    if (response.status === 403 || response.status === 429) throw new Error('update_rate_limited')
     if (!response.ok) throw new Error(`update_http_${response.status}`)
     return await response.json() as T
   }
 
+  private assetUrl(asset: GithubAsset, token: string) {
+    const url = new URL(token ? asset.url : asset.browser_download_url)
+    // Only GitHub release endpoints may receive an optional credential.
+    if (url.protocol !== 'https:' || (token
+      ? url.hostname !== 'api.github.com' || !url.pathname.startsWith(`/repos/${repository}/releases/assets/`)
+      : url.hostname !== 'github.com' || !url.pathname.startsWith(`/${repository}/releases/download/`))) {
+      throw new Error('update_asset_url_invalid')
+    }
+    return url.href
+  }
+
   private async downloadAsset(asset: GithubAsset, token: string) {
-    const response = await fetch(asset.url, {
+    if (asset.size > maxManifestBytes) throw new Error('update_manifest_too_large')
+    const response = await fetch(this.assetUrl(asset, token), {
       headers: {
         accept: 'application/octet-stream',
         ...(token ? { authorization: `Bearer ${token}` } : {}),
       },
     })
     if (!response.ok) throw new Error(`update_asset_http_${response.status}`)
-    return new Uint8Array(await response.arrayBuffer())
+    if (!response.body) throw new Error('update_manifest_empty')
+    const reader = response.body.getReader()
+    const chunks: Uint8Array[] = []
+    let size = 0
+    try {
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        size += value.byteLength
+        if (size > maxManifestBytes) throw new Error('update_manifest_too_large')
+        chunks.push(value)
+      }
+    } finally {
+      await reader.cancel().catch(() => {})
+      reader.releaseLock()
+    }
+    return Buffer.concat(chunks)
   }
 }
 
 function describeError(error: unknown, fallback: string) {
   const message = error instanceof Error ? error.message : String(error)
   return message || fallback
+}
+
+export function freesSoftwareVersion(hostVersion: string, development = IS_DEV || HAS_DEV_SERVER) {
+  return development || hostVersion === '0.0.0' ? developmentVersion : hostVersion
 }

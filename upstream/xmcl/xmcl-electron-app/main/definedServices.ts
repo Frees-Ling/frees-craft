@@ -1,6 +1,4 @@
-import { AgentControlService } from '@xmcl/runtime/agentControl/AgentControlService'
 import { BaseService } from '@xmcl/runtime/app'
-import { AgentService } from '@xmcl/runtime/agent'
 import { AuthlibInjectorService } from '@xmcl/runtime/authlibInjector'
 import { BedrockService } from '@xmcl/runtime/bedrock'
 import { CollectionService } from '@xmcl/runtime/collection'
@@ -49,8 +47,6 @@ export const definedServices = [
   // Main-process-only: it deliberately has no service key, so token access
   // cannot be invoked through renderer service IPC.
   ExternalCredentialService,
-  AgentService,
-  AgentControlService,
   VersionMetadataService,
   BaseService,
   AuthlibInjectorService,

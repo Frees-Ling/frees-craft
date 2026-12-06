@@ -19,5 +19,6 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: node tools/release/check-version.mjs
       - run: pnpm exec tsc --noEmit
       - run: pnpm test

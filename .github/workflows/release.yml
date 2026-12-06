@@ -18,7 +18,34 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate release version
+        id: version
+        env:
+          REQUESTED_VERSION: ${{ github.event.inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          requested="$REQUESTED_VERSION"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then requested="${GITHUB_REF_NAME#v}"; fi
+          if [ -n "$requested" ]; then node tools/release/check-version.mjs --expect "$requested"; else node tools/release/check-version.mjs; fi
+          release_version="$(tr -d '[:space:]' < VERSION)"
+          if gh release view "v$release_version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'This version already has a release. Bump VERSION; existing artifacts are immutable.' >&2
+            exit 1
+          fi
+          echo "version=$release_version" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: validate
     name: Build ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -27,9 +54,9 @@ jobs:
           - name: windows-x64
             os: windows-latest
           - name: macos-arm64-x64
-            # Private repos cannot use the arm64 macOS label; the Intel image
-            # cross-builds both DMG/ZIP architectures.
-            os: macos-15-intel
+            # Native ARM64 runner for the primary macOS target; x64 artifacts
+            # remain cross-built and need separate real-device acceptance.
+            os: macos-15
           - name: linux-x64-arm64
             os: ubuntu-latest
     runs-on: ${{ matrix.os }}
@@ -58,6 +85,10 @@ jobs:
             ${{ runner.temp }}/electron-cache
             ${{ runner.temp }}/electron-builder-cache
           key: ${{ runner.os }}-${{ matrix.name }}-electron-${{ hashFiles('upstream/xmcl/pnpm-lock.yaml') }}
+      - name: Verify native macOS build architecture
+        if: runner.os == 'macOS'
+        shell: bash
+        run: test "$(uname -m)" = arm64
       - name: Install Linux packaging tools
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libarchive-tools
@@ -99,7 +130,7 @@ jobs:
 
   publish:
     name: Sign and publish release
-    needs: build
+    needs: [validate, build]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -111,30 +142,10 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Resolve version
-        id: version
-        shell: bash
-        env:
-          VERSION_INPUT: ${{ github.event.inputs.version }}
-        run: |
-          VERSION="$VERSION_INPUT"
-          if [ -z "$VERSION" ]; then
-            if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-              VERSION="${GITHUB_REF_NAME#v}"
-            else
-              VERSION="$(tr -d '[:space:]' < VERSION)"
-            fi
-          fi
-          VERSION="${VERSION#v}"
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "invalid version: $VERSION" >&2
-            exit 1
-          fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
       - name: Sign update manifest
         env:
           FREES_UPDATE_SIGNING_KEY: ${{ secrets.FREES_UPDATE_SIGNING_KEY }}
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
           test -n "$FREES_UPDATE_SIGNING_KEY" || { echo 'FREES_UPDATE_SIGNING_KEY secret is not configured'; exit 1; }
           node tools/release/sign-update.mjs dist "$VERSION" dist/update-manifest.json
@@ -152,18 +163,22 @@ jobs:
             sha256sum "$file" >> SHA256SUMS
           done
           cat SHA256SUMS
-      - name: Create or update release
+      - name: Publish immutable release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.validate.outputs.version }}
         shell: bash
         run: |
           TAG="v$VERSION"
+          # Do not overwrite an existing binary or race another publisher.
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
-          else
-            gh release create "$TAG" dist/* \
-              --repo "$GITHUB_REPOSITORY" \
-              --title "Frees Craft $VERSION" \
-              --generate-notes
+            echo 'Release already exists; refusing to overwrite assets.' >&2
+            exit 1
           fi
+          flags=()
+          if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease --latest=false); fi
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Frees Craft $VERSION" \
+            --generate-notes "${flags[@]}"

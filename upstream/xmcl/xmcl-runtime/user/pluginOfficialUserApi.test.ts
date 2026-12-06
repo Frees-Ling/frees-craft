@@ -1,7 +1,7 @@
 import { AUTHORITY_MICROSOFT } from '@xmcl/runtime-api'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { UserService } from './UserService'
-import { pluginOfficialUserApi } from './pluginOfficialUserApi'
+import { pluginOfficialUserApi, configuredMicrosoftClientId } from './pluginOfficialUserApi'
 
 vi.mock('@xmcl/user', () => ({
   MicrosoftAuthenticator: class MicrosoftAuthenticator {},
@@ -24,9 +24,17 @@ vi.mock('./utils/withRetry', () => ({
   withRetry: (fetch: unknown) => fetch,
 }))
 
+afterEach(() => vi.unstubAllEnvs())
+
 describe('pluginOfficialUserApi', () => {
+  it('never falls back to an upstream client ID', () => {
+    expect(configuredMicrosoftClientId('')).toBeUndefined()
+    expect(configuredMicrosoftClientId('invented-client')).toBeUndefined()
+    expect(configuredMicrosoftClientId('11111111-2222-3333-4444-555555555555')).toBe('11111111-2222-3333-4444-555555555555')
+  })
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.stubEnv('FREES_MICROSOFT_CLIENT_ID', '11111111-2222-3333-4444-555555555555')
   })
 
   it('registers Microsoft support before eagerly initializing persisted users', async () => {
@@ -65,4 +73,15 @@ describe('pluginOfficialUserApi', () => {
       expect.anything(),
     )
   })
+})
+
+it('omits the Microsoft account system when no authorized public client is configured', async () => {
+  vi.stubEnv('FREES_MICROSOFT_CLIENT_ID', '')
+  const userService = { registerAccountSystem: vi.fn(), initialize: vi.fn(async () => {}) }
+  const app = { registry: { get: vi.fn(async () => ({})), getOrCreate: vi.fn(async () => userService), register: vi.fn() }, getLogger: () => ({ warn: vi.fn() }), fetch: vi.fn(), protocol: { registerHandler: vi.fn() } }
+  await pluginOfficialUserApi(app as any, {} as any)
+  expect(userService.registerAccountSystem).not.toHaveBeenCalled()
+  expect(userService.initialize).toHaveBeenCalledOnce()
+  expect(app.fetch).not.toHaveBeenCalled()
+  expect(app.protocol.registerHandler).not.toHaveBeenCalled()
 })

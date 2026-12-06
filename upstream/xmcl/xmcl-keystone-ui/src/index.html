@@ -4,16 +4,24 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="color-scheme" content="light">
+    <meta name="color-scheme" content="dark light">
     <title>Frees Craft</title>
-    <script src="http://launcher/flights"></script>
+    <script>
+        try { document.documentElement.dataset.theme = localStorage.getItem('frees-theme') || 'dark' } catch {}
+    </script>
     <style>
-        html, body { margin: 0; height: 100%; background: #f4f6fa; overflow: hidden; }
+        html, body { margin: 0; height: 100%; background: #171e28; overflow: hidden; }
+        html[data-theme="light"], html[data-theme="light"] body { background: #f4f6fa; }
+        html[data-theme="light"] body.unloaded #app::after { color: #18263b; }
+        @media (prefers-color-scheme: light) {
+            html[data-theme="system"], html[data-theme="system"] body { background: #f4f6fa; }
+            html[data-theme="system"] body.unloaded #app::after { color: #18263b; }
+        }
         body.unloaded { display: grid; place-items: center; }
         body.unloaded #app { display: grid; place-items: center; gap: 14px; }
         body.unloaded #app::after {
             content: "Frees Craft";
-            color: #18263b;
+            color: #e8edf5;
             font: 600 18px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", sans-serif;
             letter-spacing: -0.02em;
         }

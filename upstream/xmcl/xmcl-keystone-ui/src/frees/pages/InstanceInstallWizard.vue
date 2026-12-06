@@ -61,8 +61,10 @@
             <select v-if="loaderVersions.length" v-model="loaderVersion" class="ui-select">
               <option v-for="version in loaderVersions" :key="version" :value="version">{{ version }}</option>
             </select>
-            <input v-else v-model="loaderVersion" class="ui-input" :placeholder="loaderLoading ? '正在读取兼容版本…' : loaderError || '加载器版本'">
+            <p v-else class="ui-muted">{{ loaderLoading ? '正在读取兼容版本…' : '此 Minecraft 版本没有可用的兼容版本。' }}</p>
             <small v-if="loaderError" class="ui-error">{{ loaderError }}</small>
+            <button v-if="!loaderLoading" class="ui-btn ghost" @click="loadLoaderVersions">重新加载</button>
+            <small v-if="loaderType === 'optifine'" class="ui-muted">OptiFine 作为独立组件安装，不与其他加载器混装。目录受当前镜像源设置影响。</small>
           </div>
         </template>
 
@@ -84,7 +86,7 @@
 
         <template v-else>
           <div v-if="installing" style="display: flex; flex-direction: column; gap: 12px; padding: 12px 0">
-            <div class="ui-progress"><span style="width: 38%; animation: wizard-pulse 1.4s ease-in-out infinite alternate" /></div>
+            <div class="ui-progress wizard-progress" role="progressbar" aria-label="游戏安装中，详细进度见下载中心"><span /></div>
             <p class="ui-muted" style="margin: 0">正在安装 {{ minecraft }} · {{ loaderLabel }}。你可以在下载中心查看进度。</p>
           </div>
           <template v-else-if="createdPath">
@@ -125,7 +127,7 @@ const versionQuery = ref('')
 const versionType = ref<'release' | 'snapshot' | 'all'>('release')
 const minecraft = ref('')
 const versionError = ref('')
-const loaderType = ref<'vanilla' | 'fabric' | 'forge' | 'neoforge'>('vanilla')
+const loaderType = ref<'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt' | 'optifine'>('vanilla')
 const loaderVersions = ref<string[]>([])
 const loaderVersion = ref('')
 const loaderLoading = ref(false)
@@ -140,6 +142,8 @@ const loaders = [
   { id: 'fabric', label: 'Fabric', hint: '轻量模组生态' },
   { id: 'forge', label: 'Forge', hint: '大型整合包' },
   { id: 'neoforge', label: 'NeoForge', hint: '新一代 Forge' },
+  { id: 'quilt', label: 'Quilt', hint: 'Quilt 模组生态' },
+  { id: 'optifine', label: 'OptiFine', hint: '独立画面优化组件' },
 ] as const
 
 const filteredVersions = computed(() => {
@@ -160,14 +164,14 @@ const stepLabel = computed(() => ({
 }[step.value as 1 | 2 | 3 | 4]))
 const canContinue = computed(() => {
   if (step.value === 1) return Boolean(minecraft.value)
-  if (step.value === 2) return loaderType.value === 'vanilla' || Boolean(loaderVersion.value)
+  if (step.value === 2) return loaderType.value === 'vanilla' || (!loaderLoading.value && loaderVersions.value.includes(loaderVersion.value))
   if (step.value === 3) return Boolean(name.value.trim())
   return true
 })
 
 function selectVersion(id: string) {
   minecraft.value = id
-  if (!name.value || /^Frees /.test(name.value)) name.value = `Frees ${id}`
+  if (!name.value || name.value.startsWith('Frees ')) name.value = `Frees ${id}`
 }
 function selectLoader(id: typeof loaders[number]['id']) {
   loaderType.value = id
@@ -186,27 +190,26 @@ async function loadVersions() {
   }
 }
 
+let loaderGeneration = 0
 async function loadLoaderVersions() {
+  const generation = ++loaderGeneration
+  const selectedLoader = loaderType.value
+  const selectedMinecraft = minecraft.value
   loaderError.value = ''
   loaderVersions.value = []
-  if (loaderType.value === 'vanilla' || !minecraft.value) return
+  loaderVersion.value = ''
+  loaderLoading.value = false
+  if (selectedLoader === 'vanilla' || !selectedMinecraft) return
   loaderLoading.value = true
   try {
-    if (loaderType.value === 'fabric') {
-      const result = await metadata.getFabricVersions()
-      loaderVersions.value = result.loaderVersions
-        .filter((version) => !version.gameVersion || version.gameVersion === minecraft.value)
-        .map((version) => version.version)
-    } else if (loaderType.value === 'forge') {
-      loaderVersions.value = (await metadata.getForgeVersions(minecraft.value)).map((version) => version.version)
-    } else {
-      loaderVersions.value = await metadata.getNeoForgedVersions(minecraft.value)
-    }
+    const choices = await frees.getInstanceLoaderVersions(selectedMinecraft, selectedLoader)
+    if (generation !== loaderGeneration) return
+    loaderVersions.value = choices
     loaderVersion.value = loaderVersions.value[0] ?? ''
   } catch (e: any) {
-    loaderError.value = e?.message ?? String(e)
+    if (generation === loaderGeneration) loaderError.value = e?.message ?? String(e)
   } finally {
-    loaderLoading.value = false
+    if (generation === loaderGeneration) loaderLoading.value = false
   }
 }
 
@@ -239,7 +242,7 @@ async function install() {
 }
 
 watch(minecraft, () => {
-  if (loaderType.value !== 'vanilla') void loadLoaderVersions()
+  void loadLoaderVersions()
 })
 onMounted(() => void loadVersions())
 </script>
@@ -259,5 +262,8 @@ onMounted(() => void loadVersions())
 .version-option span, .loader-option span { color: var(--text-3); font-size: 10.5px; }
 .loader-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
 .loader-option { padding: 14px; }
-@keyframes wizard-pulse { from { width: 18%; } to { width: 42%; } }
+.wizard-progress { overflow: hidden; }
+.wizard-progress span { width: 30%; animation: wizard-pulse 1.4s ease-in-out infinite; }
+@keyframes wizard-pulse { from { transform: translateX(-100%); } to { transform: translateX(350%); } }
+@media (prefers-reduced-motion: reduce) { .wizard-progress span { animation: none; } }
 </style>

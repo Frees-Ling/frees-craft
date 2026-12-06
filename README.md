@@ -1,6 +1,6 @@
-# Frees Craft — 工程启动包 v1.0
+# Frees Craft
 
-状态：ACTIVE / V1.1 独立桌面版（2026-12-07）——Frees Craft 已使用独立 renderer 入口、路由与 UI，旧 XMCL 主界面已删除；D0-D2 核心能力、D3 整合包发布/差异、D4 快照与 D5 租约核心已实现。双网络、真实游戏会话、D4/D5 runtime UI 与正版在线仍未验收。证据见 `PROGRESS.md` 与 `docs/`。
+状态：ACTIVE / V1.7 持续开发（2026-12-07）——Frees Craft 已使用独立 renderer 入口、路由与 UI，旧 XMCL 主界面已删除；D0-D2 核心能力、D3 整合包发布/差异、D4 快照与 D5 租约核心已实现。双网络、真实游戏会话、D4/D5 runtime UI 与正版在线仍未验收。证据见 `PROGRESS.md` 与 `docs/`。
 
 面向可信好友的 Minecraft Java 跨平台启动器二次开发工程。以 XMCL 为母体，目标是无需自建公网服务器、无需 Radmin VPN、无需公开大厅的私密联机；玩家电脑按需运行游戏服务端，持久化房间、统一整合包、版本化存档与授权迁移均以本地优先和 P2P 为原则。
 
@@ -12,11 +12,12 @@
   - `pnpm --prefix=xmcl-keystone-ui dev`
   - `pnpm --prefix=xmcl-electron-app dev`
 - 独立 renderer 入口是 `upstream/xmcl/xmcl-keystone-ui/src/frees/index.ts`；旧的 XMCL 主界面路由与页面已删除。
-- 进度与恢复点以 `PROGRESS.md` 为准；私有仓库 `Frees-Ling/frees-craft`。
+- 进度与恢复点以 `PROGRESS.md` 为准；公开仓库 [Frees-Ling/frees-craft](https://github.com/Frees-Ling/frees-craft)。
 
 ## 文件索引
 
-- `CLAUDE.md`：Claude Code 自动加载的项目指令
+- `docs/FEATURE-MATRIX.md`：真实功能资产、状态及验收缺口
+- `CLAUDE.md`：兼容工程入口，规则以 AGENTS.md 为准
 - `AGENTS.md`：通用开发代理约束与执行规则
 - `PROMPT.md`：可直接粘贴的完整主任务提示词与恢复提示词
 - `PROGRESS.md`：持久化进度与下一步
@@ -30,4 +31,4 @@
 - `schemas/`、`examples/`：非最终协议的机器可读初稿与示例
 - `scripts/deepseek-env.sh`：Claude Code 的 DeepSeek 环境变量
 
-本包中的项目名、默认值、阶段划分与候选技术为提案；已确认的用户约束不得擅改。所有尚未验证的功能均不得标记已完成。
+软件版本以 `VERSION` 为准，`node tools/release/check-version.mjs` 检查包元数据一致。已确认的产品边界不得擅改；已实现与真实验收通过分别记录。签名更新私钥、第二台跨网络设备及 Windows 实机仍为最终验收所需条件。

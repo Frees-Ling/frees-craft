@@ -100,23 +100,19 @@
         <span class="ui-dim" style="font-size: 11px">{{ logContent.length }} 字符</span>
       </div>
       <p v-if="logError" class="ui-error">{{ logError }}</p>
+      <GameLogDiagnostics :content="logContent" :file-name="logName" />
       <pre class="log-view">{{ logContent || '日志为空。' }}</pre>
     </section>
 
-    <section v-else class="detail-grid">
-      <div class="ui-card pad">
-        <h2 class="detail-h">实例设置</h2>
-        <div class="ui-field" style="margin-bottom: 14px">
-          <label for="detail-name">名称</label>
-          <input id="detail-name" v-model="editName" class="ui-input" maxlength="60">
-        </div>
-        <div class="ui-field" style="margin-bottom: 14px">
-          <label for="detail-memory">最大内存（MB）</label>
-          <input id="detail-memory" v-model.number="editMemory" class="ui-input" type="number" min="512" max="65536" step="256" placeholder="自动">
-        </div>
-        <button class="ui-btn primary" @click="saveSettings">保存设置</button>
-      </div>
-      <div class="ui-card pad">
+    <section v-else-if="currentTab === 'saves'">
+      <InstanceSavesPanel :key="instance.path" :instance-path="instance.path" :game-version="instance.runtime.minecraft" />
+    </section>
+    <section v-else-if="currentTab === 'screenshots'">
+      <InstanceScreenshotsPanel :key="instance.path" :instance-path="instance.path" />
+    </section>
+    <section v-else>
+      <InstanceLaunchSettings :key="instance.path" :instance="instance" />
+      <div class="ui-card pad detail-data-actions">
         <h2 class="detail-h">数据与危险操作</h2>
         <div class="settings-actions">
           <button class="ui-btn secondary" @click="openDirectory">打开实例目录</button>
@@ -145,7 +141,8 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, onMounted, ref } from 'vue'
+import { readGameAccountSelection, formatGameAccountLaunchError } from '../composables/accountSelection'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   BaseServiceKey,
@@ -161,6 +158,11 @@ import { useState } from '@/composables/syncableState'
 import FcIcon from '@/components/frees-craft/FcIcon.vue'
 import mountain from '@/assets/frees-craft/illustrations/mountain-world.svg'
 import forest from '@/assets/frees-craft/illustrations/forest-world.svg'
+import InstanceLaunchSettings from './InstanceLaunchSettings.vue'
+import GameLogDiagnostics from '../components/GameLogDiagnostics.vue'
+import InstanceSavesPanel from '../components/InstanceSavesPanel.vue'
+import InstanceScreenshotsPanel from '../components/InstanceScreenshotsPanel.vue'
+import { redactGameLog } from '../composables/gameDiagnostics'
 
 const route = useRoute()
 const router = useRouter()
@@ -170,22 +172,27 @@ const modsService = useService(InstanceModsServiceKey)
 const logService = useService(InstanceLogServiceKey)
 const baseService = useService(BaseServiceKey)
 const { state } = useState(() => instancesService.getSharedInstancesState(), InstanceState)
-const path = String(route.params.id ?? '')
-const instance = computed(() => (state.value?.instances ?? []).find((item: any) => item.path === path) as any)
+const path = computed(() => String(route.params.id ?? ''))
+let routeGeneration = 0
+watch(path, () => { routeGeneration++ }, { flush: 'sync' })
+const instance = computed(() => {
+  const found = state.value?.instances.find(item => item.path === path.value)
+  return found ? { ...found } : undefined
+})
 const tabs = [
   { id: 'overview', label: '概览' },
   { id: 'mods', label: '模组' },
-  { id: 'logs', label: '日志' },
+  { id: 'saves', label: '存档' },
+  { id: 'screenshots', label: '截图' },
+  { id: 'logs', label: '日志与诊断' },
   { id: 'settings', label: '设置' },
 ] as const
-const currentTab = ref<'overview' | 'mods' | 'logs' | 'settings'>('overview')
-const cover = computed(() => coverFor(path))
+const currentTab = ref<'overview' | 'mods' | 'saves' | 'screenshots' | 'logs' | 'settings'>('overview')
+const cover = computed(() => instance.value?.icon || coverFor(path.value))
 const launching = ref(false)
 const menuOpen = ref(false)
 const error = ref('')
 const message = ref('')
-const editName = ref('')
-const editMemory = ref<number | undefined>(undefined)
 const deleteOpen = ref(false)
 const mods = ref<Array<any>>([])
 const modQuery = ref('')
@@ -211,6 +218,7 @@ const loaderName = computed(() => {
   if (runtime.neoForged) return `NeoForge ${runtime.neoForged}`
   if (runtime.fabricLoader) return `Fabric ${runtime.fabricLoader}`
   if (runtime.quiltLoader) return `Quilt ${runtime.quiltLoader}`
+  if (runtime.optifine) return `OptiFine ${runtime.optifine}`
   return '原版'
 })
 function relativeTime(value: number) {
@@ -225,10 +233,10 @@ async function launch() {
   error.value = ''
   message.value = ''
   try {
-    await frees.launchInstance(instance.value.path)
+    await frees.launchInstance(instance.value.path, readGameAccountSelection())
     message.value = '游戏已启动。'
   } catch (e: any) {
-    error.value = e?.message ?? String(e)
+    error.value = formatGameAccountLaunchError(e)
   } finally {
     launching.value = false
   }
@@ -265,24 +273,6 @@ async function removeInstance() {
   }
 }
 
-function syncSettings() {
-  editName.value = instance.value?.name ?? ''
-  editMemory.value = instance.value?.maxMemory ?? undefined
-}
-async function saveSettings() {
-  if (!instance.value) return
-  try {
-    await instancesService.editInstance({
-      instancePath: instance.value.path,
-      name: editName.value.trim(),
-      maxMemory: Number(editMemory.value) > 0 ? Number(editMemory.value) : undefined,
-    })
-    message.value = '设置已保存。'
-  } catch (e: any) {
-    error.value = e?.message ?? String(e)
-  }
-}
-
 function modMetadata(mod: any) {
   const metadata = mod?.metadata
   if (!metadata || typeof metadata !== 'object') return {}
@@ -299,20 +289,26 @@ const modVersion = (mod: any) => modMetadata(mod).version || '—'
 const modEnabled = (mod: any) => !String(mod.fileName || '').endsWith('.disabled')
 
 async function refreshMods() {
-  if (!instance.value) return
-  const modState = await modsService.watch(instance.value.path)
+  const target = instance.value?.path
+  const generation = routeGeneration
+  if (!target) return
+  const modState = await modsService.watch(target)
+  if (path.value !== target || routeGeneration !== generation) return
   mods.value = [...(modState.files ?? [])]
 }
 async function searchMods() {
-  if (!instance.value) return
+  const target = instance.value?.path
+  const generation = routeGeneration
+  if (!target) return
   modBusy.value = true
   modError.value = ''
   try {
-    modResults.value = await frees.searchMods(modQuery.value.trim(), instance.value.path, 10)
+    const results = await frees.searchMods(modQuery.value.trim(), target, 10)
+    if (path.value === target && routeGeneration === generation) modResults.value = results
   } catch (e: any) {
-    modError.value = e?.message ?? String(e)
+    if (path.value === target && routeGeneration === generation) modError.value = e?.message ?? String(e)
   } finally {
-    modBusy.value = false
+    if (path.value === target && routeGeneration === generation) modBusy.value = false
   }
 }
 async function installMod(projectId: string) {
@@ -355,41 +351,53 @@ async function removeMod(mod: any) {
 }
 
 async function loadLogs() {
-  if (!instance.value) return
+  const target = instance.value?.path
+  const generation = routeGeneration
+  if (!target) return
   try {
-    const names = await logService.listLogs(instance.value.path)
+    const names = await logService.listLogs(target)
+    if (path.value !== target || routeGeneration !== generation) return
     logNames.value = names.length ? names : ['latest.log']
     if (!logNames.value.includes(logName.value)) logName.value = logNames.value[0]
     await loadLog()
   } catch (e: any) {
-    logError.value = e?.message ?? String(e)
+    if (path.value === target && routeGeneration === generation) logError.value = e?.message ?? String(e)
   }
 }
 async function loadLog() {
-  if (!instance.value) return
+  const target = instance.value?.path
+  const generation = routeGeneration
+  const selectedLog = logName.value
+  if (!target) return
   logError.value = ''
   try {
-    logContent.value = (await logService.getLogContent(instance.value.path, logName.value)).slice(-400_000)
+    const content = await logService.getLogContent(target, selectedLog)
+    if (path.value === target && routeGeneration === generation && logName.value === selectedLog) logContent.value = content.slice(-400_000)
   } catch (e: any) {
-    logError.value = e?.message ?? String(e)
+    if (path.value === target && routeGeneration === generation && logName.value === selectedLog) logError.value = e?.message ?? String(e)
   }
 }
 async function copyLog() {
   try {
-    await navigator.clipboard.writeText(logContent.value)
+    await navigator.clipboard.writeText(redactGameLog(logContent.value))
     message.value = '日志已复制。'
   } catch {
-    windowController.writeClipboard(logContent.value)
+    windowController.writeClipboard(redactGameLog(logContent.value))
   }
 }
 
-onMounted(async () => {
-  syncSettings()
-  if (instance.value) {
-    await refreshMods()
-    await loadLogs()
-  }
-})
+watch(() => instance.value?.path, async (target) => {
+  const generation = routeGeneration
+  menuOpen.value = false; deleteOpen.value = false
+  error.value = ''; message.value = ''; launching.value = false
+  mods.value = []; modResults.value = []; modQuery.value = ''; modError.value = ''; modBusy.value = false
+  logNames.value = []; logName.value = 'latest.log'; logContent.value = ''; logError.value = ''
+  if (!target) return
+  await Promise.all([
+    refreshMods().catch((e: unknown) => { if (path.value === target && routeGeneration === generation) modError.value = e instanceof Error ? e.message : String(e) }),
+    loadLogs(),
+  ])
+}, { immediate: true })
 </script>
 
 <style scoped>
@@ -404,6 +412,7 @@ onMounted(async () => {
 .detail-actions { display: flex; align-items: center; gap: 8px; margin-top: auto; padding-top: 14px; }
 .detail-h { margin: 0 0 14px; font-size: 16px; font-weight: 650; }
 .detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+.detail-data-actions { margin-top: 14px; }
 .settings-actions { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .mods-toolbar { display: flex; gap: 8px; margin-bottom: 12px; }
 .logs-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }

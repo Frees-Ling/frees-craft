@@ -696,13 +696,12 @@ export class InstanceService extends StatefulService<InstanceState> implements I
       }
     }
 
-    if (options.name) {
+    if (options.name && options.name !== state.name) {
       if (this.isUnderManaged(instancePath)) {
         const newPath = join(dirname(instancePath), options.name)
         if (newPath !== instancePath) {
           if (this.state.instances.some((i) => i.path === newPath)) {
-            options.name = undefined
-            this.error(new AnyError('InstanceNameDuplicatedError'))
+            throw new AnyError('InstanceNameDuplicatedError', 'An instance with this name already exists.')
           }
         }
       }

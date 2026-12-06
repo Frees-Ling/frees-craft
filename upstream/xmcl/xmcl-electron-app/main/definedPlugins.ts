@@ -1,5 +1,5 @@
+import { pluginFreesCapabilities } from './pluginFreesCapabilities'
 import { pluginAutoUpdate } from './pluginAutoUpdate'
-import { pluginAgentDocuments } from './pluginAgentDocuments'
 import { pluginIconProtocol } from './pluginIconProtocol'
 import { pluginDiscreteGPULinux } from './pluginDiscreteGPULinux'
 import { pluginLinuxDisplay } from './pluginLinuxDisplay'
@@ -7,8 +7,6 @@ import { pluginPowerMonitor } from './pluginPowerMonitor'
 import { pluginMultiplayer } from './pluginMultiplayer'
 
 import { pluginApiFallback } from '@xmcl/runtime/app/pluginApiFallback'
-import { pluginAgentProtocol } from '@xmcl/runtime/agent'
-import { pluginAgentControl } from '@xmcl/runtime/agentControl/pluginAgentControl'
 import { pluginCommonProtocol } from '@xmcl/runtime/app/pluginCommonProtocol'
 import { pluginMediaProtocol } from '@xmcl/runtime/app/pluginMediaProtocol'
 import { pluginCli } from '@xmcl/runtime/commands/pluginCli'
@@ -17,16 +15,12 @@ import { pluginExternalCredentialLifecycle } from '@xmcl/runtime/credential/plug
 import { elyByPlugin } from '@xmcl/runtime/elyby/elyByPlugin'
 import { pluginEncodingWorker } from '@xmcl/runtime/encoding/pluginEncodingWorker'
 import { pluginBackup } from '@xmcl/runtime/backup'
-import {
-  pluginClientToken,
-  pluginFlights,
-  pluginGFW,
-  pluginImageStorage,
-  pluginLogConsumer,
-  pluginTasks,
-  pluginTelemetry,
-  pluginUncaughtError,
-} from '@xmcl/runtime/infra/plugins'
+import { pluginClientToken } from '@xmcl/runtime/infra/plugins/client_token'
+import { pluginGFW } from '@xmcl/runtime/infra/plugins/gfw'
+import { pluginImageStorage } from '@xmcl/runtime/infra/plugins/image_store'
+import { pluginLogConsumer } from '@xmcl/runtime/infra/plugins/log_consumer'
+import { pluginTasks } from '@xmcl/runtime/infra/plugins/task'
+import { pluginUncaughtError } from '@xmcl/runtime/infra/plugins/uncaught_error'
 import { pluginLaunchPrecheck } from '@xmcl/runtime/launch/pluginLaunchPrecheck'
 import { pluginMarketProvider } from '@xmcl/runtime/market/pluginMarketProvider'
 import { pluginNativeReplacer } from '@xmcl/runtime/nativeReplacer/pluginNativeReplacer'
@@ -51,10 +45,8 @@ import { LauncherAppPlugin } from '~/app'
 import { definedServices } from './definedServices'
 
 export const definedPlugins: LauncherAppPlugin[] = [
+  pluginFreesCapabilities,
   pluginMultiplayer,
-  pluginAgentDocuments,
-  pluginAgentProtocol,
-  pluginAgentControl,
   pluginCommandHost({ services: definedServices }),
   pluginCli,
   pluginAutoUpdate,
@@ -81,14 +73,12 @@ export const definedPlugins: LauncherAppPlugin[] = [
   pluginYggdrasilHandler,
   pluginClientToken,
   pluginServicesHandler(definedServices),
-  pluginTelemetry,
   pluginLogConsumer,
   pluginRestoreMaintenance,
   pluginSettings,
   pluginGFW,
   pluginTasks,
   pluginImageStorage,
-  pluginFlights,
   pluginNetworkInterface,
   pluginExternalCredentialLifecycle,
   pluginUserTokenStorage,

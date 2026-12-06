@@ -22,6 +22,7 @@ import {
   type SharedState,
   findMatchedVersion,
   getAutoSelectedJava,
+  generateLaunchOptionsWithGlobal,
 } from '@xmcl/runtime-api'
 import {
   diffPack as diffPackCore,
@@ -102,13 +103,17 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { generateArgumentsServer, MinecraftFolder } from '@xmcl/core'
 import { Inject, kGameDataPath, LauncherApp, LauncherAppKey, type PathResolver } from '~/app'
 import { kTasks } from '~/infra'
+import { kSettings } from '~/settings'
 import { InstanceModsService, InstanceResourcePackService, InstanceService, InstanceShaderPacksService } from '~/instance'
 import { ModpackService } from '~/modpack'
 import { InstanceIOService, InstanceManifestService } from '~/instanceIO'
 import { ModrinthV2Client } from '@xmcl/modrinth'
 import { JavaService } from '~/java'
 import { LaunchService, VersionService } from '~/launch'
-import { VersionInstallService } from '~/install'
+import { VersionInstallService, VersionMetadataService } from '~/install'
+import { getInstanceLoaderVersions, type InstanceLoader } from './instanceLoaders'
+import { resolveGameLaunchUser } from './gameLaunchUser'
+import { UserService, kUserTokenStorage } from '~/user'
 import { ExposeServiceKey, ServiceStateManager, StatefulService } from '~/service'
 
 @ExposeServiceKey(FreesCraftServiceKey)
@@ -546,26 +551,38 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     return this.createInstance(name, minecraft, { name: 'vanilla' })
   }
 
+  async getInstanceLoaderVersions(minecraft: string, loader: InstanceLoader): Promise<string[]> {
+    if (!/^[0-9A-Za-z._+-]{1,32}$/.test(minecraft)) throw new Error('minecraft_version_invalid')
+    if (!['fabric', 'forge', 'neoforge', 'quilt', 'optifine'].includes(loader)) throw new Error('loader_invalid')
+    const metadata = await this.app.registry.getOrCreate(VersionMetadataService)
+    return getInstanceLoaderVersions(metadata, minecraft, loader)
+  }
+
   async createInstance(
     name: string,
     minecraft: string,
-    loader: { name: 'vanilla' | 'fabric' | 'forge' | 'neoforge'; version?: string },
+    loader: { name: 'vanilla' | InstanceLoader; version?: string },
   ): Promise<string> {
     await this.initialize()
     if (!/^[0-9A-Za-z._+-]{1,32}$/.test(minecraft)) throw new Error('minecraft_version_invalid')
     const instanceName = name.trim()
     if (instanceName.length < 1 || instanceName.length > 60) throw new Error('instance_name_invalid')
-    if (!loader || !['vanilla', 'fabric', 'forge', 'neoforge'].includes(loader.name)) {
+    if (!loader || !['vanilla', 'fabric', 'forge', 'neoforge', 'quilt', 'optifine'].includes(loader.name)) {
       throw new Error('loader_invalid')
     }
     const loaderVersion = (loader.version ?? '').trim()
     if (loader.name !== 'vanilla' && !/^[0-9A-Za-z._+-]{1,64}$/.test(loaderVersion)) {
       throw new Error('loader_version_invalid')
     }
+    if (loader.name !== 'vanilla' && !(await this.getInstanceLoaderVersions(minecraft, loader.name)).includes(loaderVersion)) {
+      throw new Error('loader_version_incompatible')
+    }
     const runtime: any = { minecraft }
     if (loader.name === 'fabric') runtime.fabricLoader = loaderVersion
     if (loader.name === 'forge') runtime.forge = loaderVersion
     if (loader.name === 'neoforge') runtime.neoForged = loaderVersion
+    if (loader.name === 'quilt') runtime.quiltLoader = loaderVersion
+    if (loader.name === 'optifine') runtime.optifine = loaderVersion
     const instanceService = await this.app.registry.getOrCreate(InstanceService)
     const path = await instanceService.createInstance({
       name: instanceName,
@@ -769,7 +786,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     return loaders
   }
 
-  async launchClient(roomId: string, instancePath: string): Promise<number> {
+  async launchClient(roomId: string, instancePath: string, accountUserId?: string): Promise<number> {
     await this.initialize()
     const runtime = this.serverRuntime
     let server = runtime?.roomId === roomId
@@ -783,17 +800,26 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       server = { host: '127.0.0.1', port: this.state.sessionJoinPort }
     }
     if (!server) throw new Error('room_not_reachable')
-    return this.launchResolved(instancePath, server)
+    const room = this.store.getRoom(roomId)
+    const identity = this.store.getIdentity()
+    const member = room.manifest.members.find(member => member.deviceId === identity.deviceId)
+    if (room.manifest.revokedDeviceIds.includes(identity.deviceId)) throw new Error('room_member_not_authorized')
+    if (!member && room.manifest.authMode === 'official-online') throw new Error('room_official_account_binding_required')
+    // An authorized invitation session may be provisional until the owner
+    // republishes its member list. Its offline identity was checked at admission.
+    return this.launchResolved(instancePath, server, accountUserId, { authMode: room.manifest.authMode, boundGameName: member?.gameName ?? identity.gameName })
   }
 
-  async launchInstance(instancePath: string): Promise<number> {
+  async launchInstance(instancePath: string, accountUserId?: string): Promise<number> {
     await this.initialize()
-    return this.launchResolved(instancePath)
+    return this.launchResolved(instancePath, undefined, accountUserId)
   }
 
   private async launchResolved(
     instancePath: string,
     server?: { host: '127.0.0.1'; port: number },
+    accountUserId?: string,
+    room?: { authMode: 'offline-private' | 'official-online'; boundGameName: string },
   ): Promise<number> {
     await this.assertInstance(instancePath)
     const instanceService = await this.app.registry.getOrCreate(InstanceService)
@@ -805,13 +831,15 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     const resolvedVersion = await versionService.resolveLocalVersion(versionId).catch(() => undefined)
     if (!resolvedVersion) throw new Error('version_not_installed')
     const javaService = await this.app.registry.getOrCreate(JavaService)
+    const settings = await this.app.registry.get(kSettings)
+    const preferredJavaPath = instance.java || settings.globalJava || undefined
     let javaState = await javaService.getJavaState()
     let auto = getAutoSelectedJava(
       javaState.all,
       instance.runtime.minecraft,
       instance.runtime.forge || undefined,
       resolvedVersion,
-      instance.java,
+      preferredJavaPath,
     )
     if (!auto.java) {
       await javaService.refreshLocalJava(true)
@@ -821,45 +849,61 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
         instance.runtime.minecraft,
         instance.runtime.forge || undefined,
         resolvedVersion,
-        instance.java,
+        preferredJavaPath,
       )
     }
     if (!auto.java) throw new Error(`java_incompatible:${auto.preference.requirement}`)
+    if (instance.java) {
+      const manual = await javaService.resolveJava(instance.java)
+      if (!manual || !auto.preference.match(manual)) throw new Error(`java_incompatible:${auto.preference.requirement}`)
+      auto.java = { ...manual, valid: true }
+    }
     const identity = this.store.getIdentity()
-    const profile = {
-      id: identity.offlineUuid,
-      name: identity.gameName,
-      textures: { SKIN: { url: '' } },
-    }
-    const user = {
-      id: identity.deviceId,
-      username: identity.gameName,
-      invalidated: false,
-      authority: '',
-      expiredAt: -1,
-      profiles: { [identity.offlineUuid]: profile },
-      selectedProfile: identity.offlineUuid,
-      avatar: '',
-    }
+    const user = await resolveGameLaunchUser(identity, accountUserId, room, {
+      getUser: async id => {
+        const service = await this.app.registry.getOrCreate(UserService)
+        return (await service.getUserState()).users[id]
+      },
+      refresh: async id => (await this.app.registry.getOrCreate(UserService)).refreshUser(id, { silent: true, validate: true }),
+      hasToken: async user => Boolean(await (await this.app.registry.get(kUserTokenStorage)).get(user)),
+    })
     const launchService = await this.app.registry.getOrCreate(LaunchService)
     this.state.clientSet(0, '')
     try {
-      const pid = await launchService.launch({
-        version: versionId,
-        gameDirectory: instance.path,
+      // Earlier Frees Craft versions persisted memory bounds without the
+      // upstream assignMemory flag. Preserve those explicit overrides.
+      const configuredInstance = instance.assignMemory === undefined && (instance.minMemory !== undefined || instance.maxMemory !== undefined)
+        ? { ...instance, assignMemory: true as const }
+        : instance
+      const options = await generateLaunchOptionsWithGlobal(configuredInstance, user, versionId, {
+        token: '',
+        operationId: `frees-launch-${Date.now()}`,
         side: 'client',
-        user,
-        java: auto.java.path,
+        javaPath: auto.java.path,
+        globalEnv: settings.globalEnv,
+        globalPrependCommand: settings.globalPrependCommand,
+        globalPreExecuteCommand: settings.globalPreExecuteCommand,
+        globalVmOptions: settings.globalVmOptions,
+        globalJavaPrependCommand: auto.java.prependCommand,
+        globalJavaVmOptions: auto.java.vmOptions,
+        globalMcOptions: settings.globalMcOptions,
+        globalAssignMemory: settings.globalAssignMemory,
+        globalMinMemory: settings.globalMinMemory,
+        globalMaxMemory: settings.globalMaxMemory,
+        globalHideLauncher: settings.globalHideLauncher,
+        globalShowLog: settings.globalShowLog,
+        globalResolution: settings.globalResolution,
+        // Offline room identity remains independent of Minecraft account systems.
+        globalDisableAuthlibInjector: true,
+        modCount: (() => { try { return readdirSync(join(instance.path, 'mods')).filter(name => name.endsWith('.jar')).length } catch { return 0 } })(),
+        track: async (_, operation) => operation(),
+        getOrInstallAuthlibInjector: async () => { throw new Error('offline_authlib_not_required') },
+      })
+      const pid = await launchService.launch({
+        ...options,
         server,
         launcherName: 'Frees Craft',
         launcherBrand: 'Frees Craft',
-        minMemory: instance.minMemory ?? 512,
-        maxMemory: instance.maxMemory ?? clientMemoryBudget().max,
-        resolution: instance.resolution,
-        showLog: instance.showLog,
-        hideLauncher: instance.hideLauncher,
-        vmOptions: instance.vmOptions,
-        mcOptions: instance.mcOptions,
       })
       if (!pid) throw new Error('game_launch_failed')
       this.state.clientSet(pid)
@@ -1699,10 +1743,6 @@ function memoryBudget(ratio: number, minMax: number, maxMax: number) {
 
 function serverMemoryBudget() {
   return memoryBudget(0.15, 512, 4096)
-}
-
-function clientMemoryBudget() {
-  return memoryBudget(0.3, 1024, 8192)
 }
 
 async function freeTcpPort(): Promise<number> {

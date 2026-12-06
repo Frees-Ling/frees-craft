@@ -127,11 +127,12 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, onErrorCaptured, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, inject, onErrorCaptured, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { FreesCraftServiceKey, FreesUpdateServiceKey, type FreesCraftTaskSummary } from '@xmcl/runtime-api'
+import { FreesUpdateServiceKey } from '@xmcl/runtime-api'
 import { useService } from '@/composables/service'
 import { useFreesCraft } from '@/composables/freesCraft'
+import { kDownloadCenter } from './composables/downloadCenter'
 import { applyStoredTheme, theme, toggleTheme } from './composables/theme'
 import FcIcon from '@/components/frees-craft/FcIcon.vue'
 import SetupPage from './pages/SetupPage.vue'
@@ -143,7 +144,6 @@ const route = useRoute()
 const controller = windowController
 const isMac = navigator.platform.toLowerCase().includes('mac')
 const { identity, initialized, error: stateError, revalidate, state } = useFreesCraft()
-const frees = useService(FreesCraftServiceKey)
 const updateService = useService(FreesUpdateServiceKey)
 const needsSetup = computed(() => initialized.value && (state.value?.needsSetup ?? false))
 const fatal = computed(() => fatalError.value)
@@ -151,9 +151,10 @@ const retryCount = ref(0)
 const componentError = ref('')
 const collapsed = ref(localStorage.getItem('frees-sidebar-collapsed') === '1')
 const version = __FREES_VERSION__
-const activeTask = ref<FreesCraftTaskSummary | null>(null)
+const downloads = inject(kDownloadCenter)!
+const activeTask = computed(() => downloads.running.value[0])
 const updateVersion = ref('')
-let taskTimer: ReturnType<typeof setInterval> | undefined
+let updateTimer: ReturnType<typeof setInterval> | undefined
 
 const navGroups = [
   {
@@ -176,6 +177,8 @@ const navGroups = [
     label: '系统',
     items: [
       { path: '/downloads', label: '下载中心', icon: 'download' },
+      { path: '/accounts', label: '账户与皮肤', icon: 'users' },
+      { path: '/java', label: 'Java 管理', icon: 'settings' },
       { path: '/settings', label: '设置', icon: 'settings' },
     ],
   },
@@ -190,13 +193,7 @@ const connectionStatus = computed(() => {
   if (state.value?.serverStatus === 'running') return '正在托管世界'
   return '本地模式'
 })
-const activeTaskText = computed(() => {
-  if (!activeTask.value) return '下载'
-  const percent = activeTask.value.total > 0 && activeTask.value.progress !== null
-    ? ` ${Math.min(100, Math.round((activeTask.value.progress / activeTask.value.total) * 100))}%`
-    : ''
-  return `下载中${percent}`
-})
+const activeTaskText = computed(() => `下载中 · ${downloads.running.value.length} 个任务`)
 
 function isActive(path: string) {
   return path === '/' ? route.path === '/' : route.path.startsWith(path)
@@ -227,21 +224,12 @@ function onSetupDone() {
   void revalidate()
 }
 
-async function pollTask() {
-  try {
-    activeTask.value = await frees.getActiveTask()
-  } catch {
-    activeTask.value = null
-  }
-}
-
 async function checkUpdateQuietly() {
   try {
-    if (!(await updateService.hasUpdateToken())) return
     const result = await updateService.checkUpdate()
     if (!result.error && result.available) updateVersion.value = result.latestVersion
   } catch {
-    // A private release feed is optional; stay quiet when unavailable.
+    // Background checks stay quiet; settings exposes actionable feed errors.
   }
 }
 
@@ -258,10 +246,9 @@ watch(stateError, (error) => {
 
 onMounted(() => {
   applyStoredTheme()
-  void pollTask()
-  taskTimer = setInterval(pollTask, 2500)
   void checkUpdateQuietly()
+  updateTimer = setInterval(() => { void checkUpdateQuietly() }, 6 * 60 * 60 * 1000)
 })
-onUnmounted(() => { if (taskTimer) clearInterval(taskTimer) })
+onUnmounted(() => { if (updateTimer) clearInterval(updateTimer) })
 void retryCount
 </script>

@@ -5,7 +5,19 @@
         <h1>游戏实例</h1>
         <p>复用启动器底层实例、版本与 Java 能力；实例本身仍由本机管理。</p>
       </div>
+      <div class="fc-head-actions">
+        <input v-model="newName" class="fc-input" style="width: 180px" maxlength="60" placeholder="实例名称">
+        <select v-model="newVersion" class="fc-select" style="width: 130px">
+          <option value="1.20.1">1.20.1</option>
+        </select>
+        <button class="fc-btn" :disabled="creating || !newName.trim()" @click="createInstance">
+          <FcIcon name="download" :size="16" />
+          {{ creating ? '正在下载并安装…' : '创建原版实例' }}
+        </button>
+      </div>
     </div>
+    <p v-if="message" class="fc-note info">{{ message }}</p>
+    <p v-if="createError" class="fc-error">{{ createError }}</p>
 
     <p v-if="error" class="fc-error">{{ error.message }}</p>
     <div v-if="isValidating && !state" class="fc-loading">正在读取本机实例…</div>
@@ -35,24 +47,44 @@
       <p>实例导入与创建入口将在游戏运行批次接入。底层安装、Java 与版本服务保持可用。</p>
     </div>
 
-    <div class="fc-note" style="margin-top: 16px">
-      原版实例安装暂被上游 InstanceService 初始化阻塞（已记录在 PROGRESS）。本页只读取真实实例状态；
-      房间服务端与手动 SDP 会话已可独立运行。
+    <div class="fc-note info" style="margin-top: 16px">
+      创建实例会从 Mojang 下载 Minecraft 1.20.1、依赖库与资源，并写入本机实例目录。首次安装可能耗时数分钟。
     </div>
   </div>
 </template>
 
 <script lang="ts" setup>
-import { computed } from 'vue'
-import { InstanceServiceKey, InstanceState } from '@xmcl/runtime-api'
+import { computed, ref } from 'vue'
+import { FreesCraftServiceKey, InstanceServiceKey, InstanceState } from '@xmcl/runtime-api'
 import { useService } from '@/composables/service'
 import { useState } from '@/composables/syncableState'
 import FcIcon from '@/components/frees-craft/FcIcon.vue'
 import empty from '@/assets/frees-craft/illustrations/empty-world.svg'
 
 const service = useService(InstanceServiceKey)
+const frees = useService(FreesCraftServiceKey)
 const { state, error, isValidating, revalidate } = useState(() => service.getSharedInstancesState(), InstanceState)
 const instances = computed(() => state.value?.instances ?? [])
+const newName = ref('Frees 1.20.1')
+const newVersion = ref('1.20.1')
+const creating = ref(false)
+const createError = ref('')
+const message = ref('')
+
+async function createInstance() {
+  creating.value = true
+  createError.value = ''
+  message.value = ''
+  try {
+    const path = await frees.createVanillaInstance(newName.value.trim(), newVersion.value)
+    message.value = `实例已创建：${path}`
+    await revalidate()
+  } catch (e: any) {
+    createError.value = e?.message ?? String(e)
+  } finally {
+    creating.value = false
+  }
+}
 
 const loaderName = (instance: any) => {
   if (instance.forge) return `Forge ${instance.forge}`

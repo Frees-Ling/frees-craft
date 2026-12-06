@@ -67,7 +67,9 @@ export class ObjectFactory {
         for (let i = 0; i < types.length; i++) {
           const type = types[i]
           if (type) {
+            if (process.env.FREES_DIAG) console.log(`[FREES_DIAG] resolve ${typeof Type === 'symbol' ? Type.toString() : (Type as Function).name}[${i}] ${typeof type === 'symbol' ? type.toString() : (type as Function).name}`)
             params[i] = await this.getOrCreate(type)
+            if (process.env.FREES_DIAG) console.log(`[FREES_DIAG] resolved ${typeof Type === 'symbol' ? Type.toString() : (Type as Function).name}[${i}]`)
           } else {
             throw new AnyError('ObjectRegistryError', `Fail to get [${i}](${type}) param type for ${typeof Type === 'symbol' ? Type.toString() : (Type as Function).name} since it's not registered`)
           }

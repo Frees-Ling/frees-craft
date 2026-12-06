@@ -3,8 +3,8 @@
 - 目标：ACTIVE
 - 日期：2026-12-07
 - 当前阶段：V1.1 独立 UI 与旧界面清理完成；D2 桌面房间管理已接入；D3 整合包核心+发布 UI 完成；D4/D5 核心模块已实现，runtime/会话/双网络未完成
-- 软件版本：`0.1.0-alpha.1`（`VERSION`、包版本、`CHANGELOG.md`）
-- 当前提交：`aee8066`（独立 UI、D2 会话、D3-D5 核心、真实 1.20.1 服务端）
+- 软件版本：`0.1.0-alpha.2`
+- 当前提交：本条批次（P0 修复、实例安装恢复；实机服务端已通过）
 - 测试：根 `pnpm test` 14 files / 57 tests；`xmcl-runtime check`、`xmcl-keystone-ui check` 通过
 - 上游：`Voxelum/x-minecraft-launcher` @ `60df9b32e7197a94ac3c3ed3915da2e66bed8c05`，v0.75.0，MIT，vendored 于 `upstream/xmcl`
 - 远端：https://github.com/Frees-Ling/frees-craft（private）；仅推送该私有仓库

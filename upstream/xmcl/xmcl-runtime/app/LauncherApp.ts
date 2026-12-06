@@ -350,15 +350,13 @@ export class LauncherApp extends EventEmitter {
       this.#isBootstrapSignal.resolve(false)
     } catch (e) {
       if (isSystemError(e) && e.code === 'ENOENT') {
-        // first launch
-        this.#isBootstrapSignal.resolve(true)
-        const path = await new Promise<string>((resolve) => {
-          this.controller.handle('bootstrap', (_, path) => {
-            resolve(path)
-          }, true)
-        })
-        gameDataPath = (path)
-        await writeFile(join(this.appDataPath, 'root'), path)
+        // Frees Craft has no legacy setup wizard. Pick the standard Minecraft
+        // directory in the main process so services never wait for a renderer
+        // bootstrap IPC that no longer exists.
+        this.#isBootstrapSignal.resolve(false)
+        gameDataPath = this.minecraftDataPath
+        await ensureDir(gameDataPath)
+        await writeFile(join(this.appDataPath, 'root'), gameDataPath)
       } else {
         this.#isBootstrapSignal.resolve(false)
         gameDataPath = (this.appDataPath)

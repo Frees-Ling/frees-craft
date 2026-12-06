@@ -2,7 +2,7 @@
     "name": "frees-craft",
     "private": true,
     "main": "./index.js",
-    "version": "0.1.0-alpha.1",
+    "version": "0.1.0-alpha.2",
     "author": "ci010 <cijhn@hotmail.com>",
     "description": "Frees Craft - private P2P Minecraft launcher",
     "license": "MIT",

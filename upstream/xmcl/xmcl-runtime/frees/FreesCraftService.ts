@@ -682,6 +682,15 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     return { instances: data.instances.length }
   }
 
+  async repairInstance(instancePath: string): Promise<{ version: string }> {
+    await this.initialize()
+    const instance = await this.findInstance(instancePath)
+    const version = await this.resolveInstanceVersion(instance)
+    const installService = await this.app.registry.getOrCreate(VersionInstallService)
+    await installService.install({ type: 'repair', version, side: 'client' })
+    return { version }
+  }
+
   async getActiveTask() {
     const tasks = await this.app.registry.get(kTasks)
     const task = tasks.getActiveTask()
@@ -722,6 +731,22 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       emitModrinth: true,
     })
     return { path: result.modrinth, skipped: result.skippedFiles?.length ?? 0 }
+  }
+
+  private async resolveInstanceVersion(instance: { version: string; runtime: any }) {
+    const versionService = await this.app.registry.getOrCreate(VersionService)
+    await versionService.refreshVersions()
+    const local = await versionService.getLocalVersions()
+    const matched = findMatchedVersion(local.local, '', instance.runtime)
+    if (matched) return matched.id
+    const hasLoader = Boolean(
+      instance.runtime.fabricLoader ||
+      instance.runtime.forge ||
+      instance.runtime.neoForged ||
+      instance.runtime.quiltLoader)
+    if (hasLoader) throw new Error('version_not_installed')
+    if (!instance.version) throw new Error('version_not_installed')
+    return instance.version
   }
 
   private async findInstance(instancePath: string) {
@@ -774,8 +799,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     const instance = instanceState.instances.find((candidate) => resolve(candidate.path) === resolve(instancePath))
     if (!instance) throw new Error('instance_not_found')
     const versionService = await this.app.registry.getOrCreate(VersionService)
-    const resolvedHeader = findMatchedVersion(versionService.state.local, '', instance.runtime)
-    const versionId = resolvedHeader?.id ?? instance.version
+    const versionId = await this.resolveInstanceVersion(instance)
     const resolvedVersion = await versionService.resolveLocalVersion(versionId).catch(() => undefined)
     if (!resolvedVersion) throw new Error('version_not_installed')
     const javaService = await this.app.registry.getOrCreate(JavaService)

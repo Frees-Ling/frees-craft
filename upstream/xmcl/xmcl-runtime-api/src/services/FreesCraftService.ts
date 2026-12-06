@@ -414,6 +414,7 @@ export interface FreesCraftService {
   importLauncherDirectory(directoryPath: string): Promise<{ instances: number }>
   exportModpack(instancePath: string): Promise<{ path?: string; skipped: number }>
   getActiveTask(): Promise<FreesCraftTaskSummary | null>
+  repairInstance(instancePath: string): Promise<{ version: string }>
   stopRoomServer(): Promise<void>
   createOffer(roomId: string): Promise<string>
   acceptOffer(roomId: string, offerToken: string, inviteCode?: string): Promise<string>

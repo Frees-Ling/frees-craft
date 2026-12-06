@@ -113,6 +113,9 @@
             <FcIcon name="download" :size="16" />
             {{ exportingPath === instance.path ? '导出中…' : '导出 MRPACK' }}
           </button>
+          <button class="fc-btn ghost" :disabled="repairingPath === instance.path" @click="repairInstance(instance)">
+            {{ repairingPath === instance.path ? '校验中…' : '校验修复' }}
+          </button>
           <button class="fc-btn ghost" @click="openInstanceDirectory(instance.path)">打开目录</button>
           <button class="fc-btn ghost" @click="renameInstance(instance)">重命名</button>
           <button class="fc-btn ghost" @click="duplicateInstance(instance.path)">复制</button>
@@ -433,6 +436,22 @@ const logPath = ref('')
 const savingMemory = ref('')
 const launchingPath = ref('')
 const exportingPath = ref('')
+const repairingPath = ref('')
+
+async function repairInstance(instance: any) {
+  repairingPath.value = instance.path
+  createError.value = ''
+  message.value = ''
+  try {
+    await frees.repairInstance(instance.path)
+    message.value = '实例文件校验完成。'
+    await revalidate()
+  } catch (e: any) {
+    createError.value = e?.message ?? String(e)
+  } finally {
+    repairingPath.value = ''
+  }
+}
 
 async function importModpackFile(event: Event) {
   const input = event.target as HTMLInputElement

@@ -11,6 +11,9 @@ import {
   type FreesCraftPackDiff,
   type FreesCraftPackPublishResult,
   type FreesCraftPackSummary,
+  type FreesCraftHostStatus,
+  type FreesCraftSnapshotCreateResult,
+  type FreesCraftSnapshotSummary,
   type FreesCraftRoomDetail,
   type FreesCraftRoomSummary,
   type FreesCraftRules,
@@ -21,15 +24,23 @@ import {
   packDigest,
   scanPackDirectory,
   verifyPack,
+  createWorldSnapshot,
+  listSnapshots as listWorldSnapshots,
+  restoreWorldSnapshot,
+  createHostLease,
+  loadHostLease,
+  saveHostLease,
   FreesCraftStore,
   type PackLoader,
   type SignedPackManifest,
+  type SignedWorldSnapshot,
   type RoomMember,
   type RoomSummary,
   type StoredInvite,
   type StoredRoom,
 } from '@xmcl/frees-craft'
-import { resolve } from 'node:path'
+import { readdirSync } from 'node:fs'
+import { resolve, sep } from 'node:path'
 import { Inject, LauncherApp, LauncherAppKey } from '~/app'
 import { InstanceService } from '~/instance'
 import { ExposeServiceKey, ServiceStateManager, StatefulService } from '~/service'
@@ -198,6 +209,116 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     }
   }
 
+  async getHostStatus(roomId: string): Promise<FreesCraftHostStatus | null> {
+    await this.initialize()
+    const room = this.store.getRoom(roomId)
+    const lease = loadHostLease(this.getAppDataPath(), roomId)
+    if (!lease) return null
+    const holder = room.manifest.members.find((member) => member.deviceId === lease.holderDeviceId)
+    return {
+      term: lease.term,
+      holderDeviceId: lease.holderDeviceId,
+      holderGameName: holder?.gameName,
+      committedSnapshotDigest: lease.committedSnapshotDigest,
+      committedSequence: lease.committedSequence,
+      updatedAt: lease.updatedAt,
+    }
+  }
+
+  async claimInitialHost(roomId: string, confirm: boolean): Promise<FreesCraftHostStatus> {
+    await this.initialize()
+    if (!confirm) throw new Error('host_claim_not_confirmed')
+    const room = this.store.getRoom(roomId)
+    const summary = this.store.summarize(room)
+    if (!summary.canHost) throw new Error('host_not_authorized')
+    const existing = loadHostLease(this.getAppDataPath(), roomId)
+    if (existing) throw new Error('host_lease_already_exists')
+    const identity = this.store.getIdentity()
+    const lease = createHostLease(roomId, identity, room.manifest.revision)
+    saveHostLease(this.getAppDataPath(), lease)
+    return {
+      term: lease.term,
+      holderDeviceId: lease.holderDeviceId,
+      holderGameName: identity.gameName,
+      committedSnapshotDigest: lease.committedSnapshotDigest,
+      committedSequence: lease.committedSequence,
+      updatedAt: lease.updatedAt,
+    }
+  }
+
+  async listWorlds(instancePath: string): Promise<Array<{ name: string }>> {
+    await this.initialize()
+    await this.assertInstance(instancePath)
+    const saves = resolve(instancePath, 'saves')
+    try {
+      return readdirSync(saves, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink())
+        .map((entry) => ({ name: entry.name }))
+        .sort((a, b) => a.name.localeCompare(b.name))
+    } catch {
+      return []
+    }
+  }
+
+  async listSnapshots(roomId: string): Promise<FreesCraftSnapshotSummary[]> {
+    await this.initialize()
+    this.store.getRoom(roomId)
+    return this.mapSnapshots(roomId)
+  }
+
+  async createSnapshot(
+    roomId: string,
+    instancePath: string,
+    worldName: string,
+    note: string,
+    confirmedStopped: boolean,
+  ): Promise<FreesCraftSnapshotCreateResult> {
+    await this.initialize()
+    if (!confirmedStopped) throw new Error('server_must_be_stopped')
+    await this.assertInstance(instancePath)
+    const room = this.store.getRoom(roomId)
+    const summary = this.store.summarize(room)
+    if (!summary.canBackup && summary.localRole !== 'owner') throw new Error('backup_not_authorized')
+    const worldDir = this.resolveWorldDir(instancePath, worldName)
+    const existing = listWorldSnapshots(this.worldStore(roomId))
+    const latest = existing[0]
+    const created = createWorldSnapshot({
+      sourceDir: worldDir,
+      storeDir: this.worldStore(roomId),
+      roomId,
+      sequence: (latest?.sequence ?? 0) + 1,
+      parentDigest: latest?.digest ?? null,
+      packDigest: room.manifest.packDigest,
+      host: this.store.getIdentity(),
+      note: note.trim().slice(0, 200) || undefined,
+    })
+    return { snapshot: this.mapSnapshot(created.snapshot, created.digest) }
+  }
+
+  async restoreSnapshot(
+    roomId: string,
+    snapshotDigest: string,
+    instancePath: string,
+    worldName: string,
+    confirmRestore: boolean,
+  ): Promise<{ backup?: string }> {
+    await this.initialize()
+    if (!confirmRestore) throw new Error('restore_not_confirmed')
+    await this.assertInstance(instancePath)
+    const room = this.store.getRoom(roomId)
+    const summary = this.store.summarize(room)
+    if (!summary.canHost && summary.localRole !== 'owner') throw new Error('host_not_authorized')
+    const match = listWorldSnapshots(this.worldStore(roomId)).find((snapshot) => snapshot.digest === snapshotDigest)
+    if (!match) throw new Error('snapshot_not_found')
+    const worldDir = this.resolveWorldDir(instancePath, worldName)
+    return restoreWorldSnapshot({
+      snapshotFile: match.file,
+      storeDir: this.worldStore(roomId),
+      targetDir: worldDir,
+      keepBackup: true,
+    })
+  }
+
   async joinWithInvite(code: string): Promise<FreesCraftJoinResult> {
     await this.initialize()
     const joined = this.store.joinWithInvite(code.trim())
@@ -213,6 +334,44 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     await this.initialize()
     this.store.leaveRoom(roomId)
     await this.reload()
+  }
+
+  private worldStore(roomId: string) {
+    return this.getAppDataPath('worlds', roomId)
+  }
+
+  private mapSnapshots(roomId: string): FreesCraftSnapshotSummary[] {
+    return listWorldSnapshots(this.worldStore(roomId)).map((snapshot) => ({
+      digest: snapshot.digest,
+      sequence: snapshot.sequence,
+      parentDigest: snapshot.parentDigest,
+      files: snapshot.files,
+      bytes: snapshot.bytes,
+      createdAt: snapshot.createdAt,
+      note: snapshot.note,
+    }))
+  }
+
+  private mapSnapshot(snapshot: SignedWorldSnapshot, digest: string): FreesCraftSnapshotSummary {
+    return {
+      digest,
+      sequence: snapshot.sequence,
+      parentDigest: snapshot.parentDigest,
+      files: snapshot.files.length,
+      bytes: snapshot.files.reduce((sum, file) => sum + file.bytes, 0),
+      createdAt: snapshot.createdAt,
+      note: snapshot.note,
+    }
+  }
+
+  private resolveWorldDir(instancePath: string, worldName: string) {
+    if (!worldName || worldName.length > 128 || /[\u0000\/\\]/.test(worldName) || worldName === '.' || worldName === '..') {
+      throw new Error('world_name_invalid')
+    }
+    const saves = resolve(instancePath, 'saves')
+    const world = resolve(saves, worldName)
+    if (!world.startsWith(saves + sep)) throw new Error('world_path_escape')
+    return world
   }
 
   private async assertInstance(instancePath: string) {

@@ -144,6 +144,30 @@ export interface FreesCraftPackPublishResult {
   skipped: string[]
 }
 
+export interface FreesCraftHostStatus {
+  term: number
+  holderDeviceId: string
+  holderGameName?: string
+  committedSnapshotDigest: string | null
+  committedSequence: number
+  updatedAt: string
+}
+
+export interface FreesCraftSnapshotSummary {
+  digest: string
+  sequence: number
+  parentDigest: string | null
+  files: number
+  bytes: number
+  createdAt: string
+  note?: string
+}
+
+export interface FreesCraftSnapshotCreateResult {
+  snapshot: FreesCraftSnapshotSummary
+  backup?: string
+}
+
 export class FreesCraftState {
   identity: FreesCraftIdentity | null = null
   rooms: FreesCraftRoomSummary[] = []
@@ -191,6 +215,24 @@ export interface FreesCraftService {
     loader: FreesCraftPackSummary['loader'],
   ): Promise<FreesCraftPackPublishResult>
   diffPack(roomId: string, instancePath: string): Promise<FreesCraftPackDiff>
+  getHostStatus(roomId: string): Promise<FreesCraftHostStatus | null>
+  claimInitialHost(roomId: string, confirm: boolean): Promise<FreesCraftHostStatus>
+  listWorlds(instancePath: string): Promise<Array<{ name: string }>>
+  listSnapshots(roomId: string): Promise<FreesCraftSnapshotSummary[]>
+  createSnapshot(
+    roomId: string,
+    instancePath: string,
+    worldName: string,
+    note: string,
+    confirmedStopped: boolean,
+  ): Promise<FreesCraftSnapshotCreateResult>
+  restoreSnapshot(
+    roomId: string,
+    snapshotDigest: string,
+    instancePath: string,
+    worldName: string,
+    confirmRestore: boolean,
+  ): Promise<{ backup?: string }>
   joinWithInvite(code: string): Promise<FreesCraftJoinResult>
   leaveRoom(roomId: string): Promise<void>
 }

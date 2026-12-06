@@ -351,13 +351,86 @@
         </div>
       </div>
 
-      <div v-else class="fc-card">
-        <h2 class="fc-panel-title">存档与托管</h2>
-        <p class="fc-muted" style="line-height: 1.65">
-          世界快照、内容寻址备份、托管任期与正常移交将在 D4/D5 批次接入。当前页面不会复制或修改世界目录。
-        </p>
-        <div class="fc-note">
-          未取得权威最新快照或排他托管权时，Frees Craft 不会自动启动服务端，也不会合并运行中的世界文件。
+      <div v-else class="fc-cols">
+        <div class="fc-card">
+          <div class="fc-toolbar">
+            <h2 class="fc-panel-title" style="margin: 0">存档快照</h2>
+            <span class="fc-chip plain">{{ snapshots.length }} 个</span>
+          </div>
+          <table v-if="snapshots.length" class="fc-table">
+            <thead><tr><th>序号</th><th>时间</th><th>文件</th><th>大小</th><th>摘要</th><th /></tr></thead>
+            <tbody>
+              <tr v-for="snapshot in snapshots" :key="snapshot.digest">
+                <td>#{{ snapshot.sequence }}</td>
+                <td>{{ formatTime(snapshot.createdAt) }}</td>
+                <td>{{ snapshot.files }}</td>
+                <td>{{ formatBytes(snapshot.bytes) }}</td>
+                <td class="fc-mono" style="font-size: 11px">{{ snapshot.digest.slice(0, 12) }}…</td>
+                <td>
+                  <button
+                    v-if="isOwner || detail.summary.canHost"
+                    class="fc-btn ghost"
+                    :disabled="snapshotBusy"
+                    @click="restore(snapshot)"
+                  >恢复</button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-else class="fc-muted">还没有快照。快照必须在服务端停止后创建。</p>
+        </div>
+        <div class="fc-card">
+          <h3 class="fc-panel-title">创建一致快照</h3>
+          <div class="fc-field">
+            <label for="fc-snap-instance">实例</label>
+            <select id="fc-snap-instance" v-model="selectedInstance" class="fc-select">
+              <option v-for="instance in instances" :key="instance.path" :value="instance.path">
+                {{ instance.name || instance.path }}
+              </option>
+            </select>
+          </div>
+          <div class="fc-field">
+            <label for="fc-snap-world">世界目录</label>
+            <select id="fc-snap-world" v-model="selectedWorld" class="fc-select">
+              <option v-for="world in worlds" :key="world.name" :value="world.name">{{ world.name }}</option>
+            </select>
+            <small>只列出实例 saves/ 下的真实目录；不会读取运行中的服务端目录。</small>
+          </div>
+          <div class="fc-field">
+            <label for="fc-snap-note">备注（可选）</label>
+            <input id="fc-snap-note" v-model="snapshotNote" class="fc-input" maxlength="200" placeholder="例如：停服后的稳定快照">
+          </div>
+          <label class="fc-checkline" style="border: 0">
+            <input v-model="confirmedStopped" type="checkbox">
+            <span class="fc-grow">我确认该实例的 Minecraft 服务端已停止</span>
+          </label>
+          <p v-if="snapshotError" class="fc-error">{{ snapshotError }}</p>
+          <button class="fc-btn" style="margin-top: 10px" :disabled="snapshotBusy || !selectedWorld || !confirmedStopped" @click="createSnapshot">
+            <FcIcon name="archive" :size="16" />
+            {{ snapshotBusy ? '正在校验并提交…' : '生成快照' }}
+          </button>
+          <div class="fc-divider" />
+          <h3 class="fc-panel-title">托管租约</h3>
+          <template v-if="hostStatus">
+            <dl class="fc-kv">
+              <dt>当前任期</dt>
+              <dd>term {{ hostStatus.term }}</dd>
+              <dt>托管设备</dt>
+              <dd>{{ hostStatus.holderGameName || hostStatus.holderDeviceId.slice(0, 12) }}</dd>
+              <dt>已提交快照</dt>
+              <dd>{{ hostStatus.committedSnapshotDigest ? `#${hostStatus.committedSequence}` : '尚未提交' }}</dd>
+            </dl>
+          </template>
+          <template v-else>
+            <p class="fc-muted" style="font-size: 12px">尚未登记托管租约。初始登记需本机被授权托管且确认没有其他权威写入者。</p>
+            <button v-if="isOwner || detail.summary.canHost" class="fc-btn secondary" :disabled="snapshotBusy" @click="claimHost">
+              登记本机为初始托管者
+            </button>
+          </template>
+          <div class="fc-note" style="margin-top: 14px; font-size: 12px">
+            快照按内容哈希存储；恢复会先校验全部对象，暂存后再原子替换世界目录，并保留回滚备份。
+            未获得租约的一方不能写入或自动接管。
+          </div>
         </div>
       </div>
     </template>
@@ -428,6 +501,8 @@ import {
   type FreesCraftPackDiff,
   type FreesCraftPackSummary,
   type FreesCraftRoomDetail,
+  type FreesCraftHostStatus,
+  type FreesCraftSnapshotSummary,
   type FreesCraftRules,
   InstanceServiceKey,
   InstanceState,
@@ -481,9 +556,23 @@ const publishing = ref(false)
 const diffing = ref(false)
 const packError = ref('')
 const diff = ref<FreesCraftPackDiff | null>(null)
+const snapshots = ref<FreesCraftSnapshotSummary[]>([])
+const worlds = ref<Array<{ name: string }>>([])
+const selectedWorld = ref('')
+const snapshotNote = ref('')
+const confirmedStopped = ref(false)
+const snapshotBusy = ref(false)
+const snapshotError = ref('')
+const hostStatus = ref<FreesCraftHostStatus | null>(null)
 
 watch(instances, (list) => {
   if (!selectedInstance.value && list[0]) selectedInstance.value = list[0].path
+}, { immediate: true })
+
+watch(selectedInstance, async (instancePath) => {
+  selectedWorld.value = ''
+  worlds.value = instancePath ? await service.listWorlds(instancePath).catch(() => []) : []
+  if (worlds.value[0]) selectedWorld.value = worlds.value[0].name
 }, { immediate: true })
 
 async function load() {
@@ -494,6 +583,8 @@ async function load() {
     Object.assign(rules, detail.value.rules)
     Object.assign(hostPolicy, detail.value.hostPolicy)
     pack.value = await service.getPack(props.roomId)
+    snapshots.value = await service.listSnapshots(props.roomId).catch(() => [])
+    hostStatus.value = await service.getHostStatus(props.roomId).catch(() => null)
   } catch (e: any) {
     error.value = e?.message ?? String(e)
   } finally {
@@ -580,6 +671,60 @@ async function copyText(text: string) {
     await navigator.clipboard.writeText(text)
   } catch {
     windowController.writeClipboard(text)
+  }
+}
+
+async function claimHost() {
+  if (!window.confirm('确认本机具备最新快照与唯一写入资格，并登记为当前托管者？未完成交接前不会自动接管其他主机。')) return
+  snapshotBusy.value = true
+  snapshotError.value = ''
+  try {
+    hostStatus.value = await service.claimInitialHost(props.roomId, true)
+  } catch (e: any) {
+    snapshotError.value = e?.message ?? String(e)
+  } finally {
+    snapshotBusy.value = false
+  }
+}
+
+async function createSnapshot() {
+  if (!selectedInstance.value || !selectedWorld.value) return
+  snapshotBusy.value = true
+  snapshotError.value = ''
+  try {
+    await service.createSnapshot(
+      props.roomId,
+      selectedInstance.value,
+      selectedWorld.value,
+      snapshotNote.value,
+      confirmedStopped.value,
+    )
+    confirmedStopped.value = false
+    snapshotNote.value = ''
+    snapshots.value = await service.listSnapshots(props.roomId)
+    emit('changed')
+  } catch (e: any) {
+    snapshotError.value = e?.message ?? String(e)
+  } finally {
+    snapshotBusy.value = false
+  }
+}
+
+async function restore(snapshot: FreesCraftSnapshotSummary) {
+  if (!selectedInstance.value || !selectedWorld.value) {
+    snapshotError.value = '请先选择要恢复到的实例与世界目录。'
+    return
+  }
+  if (!window.confirm(`用快照 #${snapshot.sequence} 原子替换 ${selectedWorld.value}？当前目录会保留为回滚备份。`)) return
+  snapshotBusy.value = true
+  snapshotError.value = ''
+  try {
+    await service.restoreSnapshot(props.roomId, snapshot.digest, selectedInstance.value, selectedWorld.value, true)
+    snapshots.value = await service.listSnapshots(props.roomId)
+  } catch (e: any) {
+    snapshotError.value = e?.message ?? String(e)
+  } finally {
+    snapshotBusy.value = false
   }
 }
 

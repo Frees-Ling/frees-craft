@@ -96,7 +96,8 @@
 - runtime：`FreesCraftService.publishPack/diffPack/getPack`，只允许实例注册表中的路径
 - UI：房间整合包 tab 可扫描本机实例、签名发布、显示文件与差异
 - 测试：pack/world/host 共 12 个不变量用例；全量 54 tests
-- 未完成：快照/托管 runtime 服务与 UI、真实服务端停服流程、跨设备 P2P 传输
+- runtime/UI：快照列表/创建（要求确认服务端已停止）/校验恢复；托管租约状态与显式初始登记
+- 未完成：真实服务端停服联动、跨设备 P2P 传输、双签名移交 UI、崩溃恢复仲裁
 
 ## 下一步（D2 剩余）
 

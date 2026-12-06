@@ -27,7 +27,7 @@ jobs:
           - name: windows-x64
             os: windows-latest
           - name: macos-arm64-x64
-            os: macos-14
+            os: macos-13
           - name: linux-x64-arm64
             os: ubuntu-latest
     runs-on: ${{ matrix.os }}

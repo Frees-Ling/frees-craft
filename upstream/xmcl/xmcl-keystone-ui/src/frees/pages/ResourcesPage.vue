@@ -1,60 +1,74 @@
 <template>
   <div>
-    <div class="fc-page-head">
+    <div class="ui-page-head">
       <div>
         <h1>资源中心</h1>
-        <p>从 Modrinth 安装资源包与光影，或管理本机已有文件；全部通过实例资源服务写入。</p>
+        <p>浏览 Modrinth 资源包与光影，或管理当前实例的本地文件。</p>
       </div>
-      <div class="fc-head-actions">
-        <select v-model="instancePath" class="fc-select" style="max-width: 320px">
+      <div class="ui-page-actions">
+        <select v-model="instancePath" class="ui-select" style="max-width: 300px">
           <option v-for="instance in instances" :key="instance.path" :value="instance.path">{{ instance.name || instance.path }}</option>
         </select>
       </div>
     </div>
 
-    <div class="fc-toolbar" style="margin-bottom: 12px">
-      <div style="display: flex; gap: 8px">
-        <button class="fc-btn" :class="kind === 'resourcepack' ? '' : 'secondary'" @click="switchKind('resourcepack')">资源包</button>
-        <button class="fc-btn" :class="kind === 'shader' ? '' : 'secondary'" @click="switchKind('shader')">光影包</button>
-      </div>
-      <span class="fc-chip plain">{{ local.length }} 个本地文件</span>
-    </div>
-
-    <div class="fc-card">
-      <div style="display: flex; gap: 8px">
-        <input v-model="query" class="fc-input" :placeholder="kind === 'shader' ? '搜索 Modrinth 光影' : '搜索 Modrinth 资源包'" @keyup.enter="search">
-        <button class="fc-btn" :disabled="busy || !query.trim() || !instancePath" @click="search">
-          <FcIcon name="search" :size="16" />
-          {{ busy ? '搜索中…' : '搜索' }}
+    <div class="resource-layout">
+      <aside class="resource-side">
+        <button class="resource-tab" :class="{ active: kind === 'resourcepack' }" @click="switchKind('resourcepack')">
+          <FcIcon name="archive" :size="16" />资源包
         </button>
-      </div>
-      <p v-if="error" class="fc-error">{{ error }}</p>
-      <p v-if="message" class="fc-muted" style="margin-top: 8px">{{ message }}</p>
-      <div v-if="results.length" class="fc-list" style="max-height: 280px; overflow: auto; margin-top: 10px">
-        <div v-for="hit in results" :key="hit.projectId" class="fc-list-item">
-          <div class="fc-grow">
-            <strong>{{ hit.title }}</strong>
-            <span>{{ hit.description }} · {{ hit.author }} · {{ hit.downloads }} 次下载</span>
-          </div>
-          <button class="fc-btn ghost" :disabled="busy" @click="install(hit.projectId)">安装</button>
+        <button class="resource-tab" :class="{ active: kind === 'shader' }" @click="switchKind('shader')">
+          <FcIcon name="sun" :size="16" />光影包
+        </button>
+        <div class="ui-note" style="margin-top: 14px; font-size: 11.5px">
+          当前实例：{{ currentInstanceName }}<br>
+          已安装 {{ local.length }} 个{{ kind === 'shader' ? '光影' : '资源包' }}
         </div>
-      </div>
-    </div>
+      </aside>
 
-    <div class="fc-card" style="margin-top: 16px">
-      <h2 class="fc-panel-title">已安装</h2>
-      <p v-if="!local.length" class="fc-muted">这个实例还没有{{ kind === 'shader' ? '光影包' : '资源包' }}。</p>
-      <table v-else class="fc-table">
-        <thead><tr><th>文件</th><th /></tr></thead>
-        <tbody>
-          <tr v-for="file in local" :key="file.path">
-            <td class="fc-mono" style="font-size: 11px">{{ file.fileName }}</td>
-            <td>
-              <button class="fc-btn ghost" :disabled="busy" @click="remove(file)">删除</button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+      <section style="min-width: 0">
+        <div class="ui-card pad" style="margin-bottom: 16px">
+          <div style="display: flex; gap: 8px">
+            <div class="ui-search" style="flex: 1">
+              <FcIcon name="search" :size="15" />
+              <input v-model="query" class="ui-input" :placeholder="kind === 'shader' ? '搜索 Modrinth 光影' : '搜索 Modrinth 资源包'" @keyup.enter="search">
+            </div>
+            <button class="ui-btn primary" :disabled="busy || !query.trim() || !instancePath" @click="search">
+              {{ busy ? '搜索中…' : '搜索' }}
+            </button>
+          </div>
+          <p v-if="error" class="ui-error" style="margin: 10px 0 0">{{ error }}</p>
+          <p v-if="message" class="ui-muted" style="margin: 10px 0 0; font-size: 12px">{{ message }}</p>
+          <div v-if="results.length" class="market-results">
+            <div v-for="hit in results" :key="hit.projectId" class="market-row">
+              <div class="market-icon">
+                <img v-if="hit.iconUrl" :src="hit.iconUrl" alt="" loading="lazy">
+                <FcIcon v-else name="archive" :size="20" />
+              </div>
+              <div class="ui-grow" style="min-width: 0">
+                <strong>{{ hit.title }}</strong>
+                <span>{{ hit.description }}</span>
+                <small>{{ hit.author }} · {{ hit.downloads }} 次下载</small>
+              </div>
+              <button class="ui-btn secondary" :disabled="busy" @click="install(hit.projectId)">安装</button>
+            </div>
+          </div>
+        </div>
+
+        <h2 style="margin: 0 0 10px; font-size: 15px">已安装</h2>
+        <div v-if="local.length" class="ui-card">
+          <table class="ui-table">
+            <thead><tr><th>文件</th><th /></tr></thead>
+            <tbody>
+              <tr v-for="file in local" :key="file.path">
+                <td class="ui-mono" style="font-size: 11px">{{ file.fileName }}</td>
+                <td style="text-align: right"><button class="ui-btn ghost" :disabled="busy" @click="remove(file)">删除</button></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-else class="ui-empty"><h3>还没有内容</h3><p>使用上方搜索安装到当前实例。</p></div>
+      </section>
     </div>
   </div>
 </template>
@@ -87,6 +101,7 @@ const local = ref<Array<any>>([])
 const busy = ref(false)
 const error = ref('')
 const message = ref('')
+const currentInstanceName = computed(() => instances.value.find((item: any) => item.path === instancePath.value)?.name || '未选择')
 
 function resourceService() {
   return kind.value === 'shader' ? shaderService : packService
@@ -153,3 +168,21 @@ watch(instances, (list) => {
 watch(instancePath, () => void refreshLocal())
 onMounted(() => { void refreshLocal() })
 </script>
+
+<style scoped>
+.resource-layout { display: grid; grid-template-columns: minmax(0, 180px) minmax(0, 1fr); gap: 18px; }
+.resource-side { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.resource-side .ui-note { width: 100%; }
+.resource-tab { display: flex; align-items: center; gap: 9px; height: 36px; padding: 0 11px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-2); font-size: 12.5px; text-align: left; }
+.resource-tab:hover { background: var(--bg-control); color: var(--text); }
+.resource-tab.active { background: var(--brand-soft); color: var(--brand); }
+.market-results { display: flex; flex-direction: column; margin-top: 12px; max-height: 380px; overflow: auto; }
+.market-row { display: flex; align-items: center; gap: 12px; padding: 10px 2px; }
+.market-row + .market-row { border-top: 1px solid var(--border-soft); }
+.market-icon { width: 40px; height: 40px; flex: none; display: grid; place-items: center; border-radius: var(--radius-md); background: var(--bg-surface-2); color: var(--text-3); overflow: hidden; }
+.market-icon img { width: 100%; height: 100%; object-fit: cover; }
+.market-row strong { display: block; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.market-row span { display: block; color: var(--text-2); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.market-row small { display: block; color: var(--text-3); font-size: 10.5px; margin-top: 2px; }
+@media (max-width: 820px) { .resource-layout { grid-template-columns: 1fr; } .resource-side { flex-direction: row; } }
+</style>

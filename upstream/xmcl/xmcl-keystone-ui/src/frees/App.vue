@@ -132,6 +132,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { FreesCraftServiceKey, FreesUpdateServiceKey, type FreesCraftTaskSummary } from '@xmcl/runtime-api'
 import { useService } from '@/composables/service'
 import { useFreesCraft } from '@/composables/freesCraft'
+import { applyStoredTheme, theme, toggleTheme } from './composables/theme'
 import FcIcon from '@/components/frees-craft/FcIcon.vue'
 import SetupPage from './pages/SetupPage.vue'
 import { fatalError, reportFatal } from './fatal'
@@ -150,7 +151,6 @@ const retryCount = ref(0)
 const componentError = ref('')
 const collapsed = ref(localStorage.getItem('frees-sidebar-collapsed') === '1')
 const version = __FREES_VERSION__
-const theme = ref<'dark' | 'light'>(localStorage.getItem('frees-theme') === 'light' ? 'light' : 'dark')
 const activeTask = ref<FreesCraftTaskSummary | null>(null)
 const updateVersion = ref('')
 let taskTimer: ReturnType<typeof setInterval> | undefined
@@ -199,16 +199,6 @@ const activeTaskText = computed(() => {
 
 function isActive(path: string) {
   return path === '/' ? route.path === '/' : route.path.startsWith(path)
-}
-
-function applyTheme() {
-  document.documentElement.dataset.theme = theme.value
-  localStorage.setItem('frees-theme', theme.value)
-}
-
-function toggleTheme() {
-  theme.value = theme.value === 'dark' ? 'light' : 'dark'
-  applyTheme()
 }
 
 function toggleSidebar() {
@@ -266,7 +256,7 @@ watch(stateError, (error) => {
 }, { immediate: true })
 
 onMounted(() => {
-  applyTheme()
+  applyStoredTheme()
   void pollTask()
   taskTimer = setInterval(pollTask, 2500)
   void checkUpdateQuietly()

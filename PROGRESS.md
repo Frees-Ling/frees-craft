@@ -22,7 +22,9 @@
 - 安装向导：四步（版本/加载器/实例名/安装），动态 Minecraft 与 Forge/Fabric/NeoForge 版本；安装调用现有 `createInstance`，任务进入下载中心。
 - 实例详情：`/instance/:encodedPath`，包含概览、模组、日志、设置；模组继续使用 `InstanceModsService` 与 Modrinth 搜索安装，日志使用 `InstanceLogService`。
 - 私人世界列表页与房间详情“启动并进入世界”真实接入 `startRoomServer` + `launchClient`；房间概览隐藏房间 ID/哈希/设备 ID，更新过时批次文案。
-- 渲染验收：CDP 截图检查深色游戏库、首页、安装向导、实例详情与浅色首页；中文与长名称可读，无白屏/横向溢出。
+- 第二批：下载中心按 Steam 式活动任务展示；资源中心改为市场布局并显示 Modrinth 图标；整合包/同步页改为私人世界入口，不再保留 D3/D4 占位文案；设置改为分类布局（外观/玩家身份/下载/软件更新/关于），主题切换真实生效并支持跟随系统。
+- 删除被替代的 `FreesCraftHome.vue` 与 `FreesCraftStoragePage.vue`；旧页面统一套用新 tokens/兼容组件。
+- 渲染验收：CDP 截图检查深色游戏库、首页、安装向导、实例详情、设置、资源中心、下载中心与浅色首页；中文与长名称可读，无白屏/横向溢出。
 
 ## V1.5 完整平台批次检查点（2026-12-07）
 

@@ -18,6 +18,11 @@ specification versions (V1.x) are not application versions.
 - Removed technical identifiers from the default room overview; updated stale
   development-batch copy; scoped component error handling no longer bricks the
   whole launcher for an ordinary page failure.
+- Category-based settings with working dark/light/system themes, grouped
+  identity, download and signed-update controls.
+- Steam-style download center, Modrinth-style resource center with project
+  icons, private-world pack/sync entry pages, and removal of the replaced
+  legacy home/storage components.
 
 ## 0.1.0-alpha.5 — 2026-12-07
 

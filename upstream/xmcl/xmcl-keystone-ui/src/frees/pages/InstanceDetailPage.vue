@@ -35,7 +35,6 @@
           <dt>加载器</dt><dd>{{ loaderName }}</dd>
           <dt>最近游玩</dt><dd>{{ instance.lastPlayedDate ? relativeTime(instance.lastPlayedDate) : '尚未游玩' }}</dd>
           <dt>内存</dt><dd>{{ instance.maxMemory ? `${instance.maxMemory} MB` : '自动分配' }}</dd>
-          <dt>实例目录</dt><dd class="ui-mono" style="font-size: 11px">{{ instance.path }}</dd>
         </dl>
       </div>
       <div class="ui-card pad">

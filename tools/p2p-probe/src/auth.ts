@@ -66,11 +66,24 @@ type OkMessage = {
   deviceId: string
 }
 
+type JoinMessage = {
+  t: 'join'
+  v: 1
+  /** Owner-signed invite the responder is redeeming, or null for a listed member. */
+  invite: string | null
+}
+
 export interface AuthResult {
   roomId: string
   remote: PublicIdentity
   initiatorId: string
   responderId: string
+  /**
+   * Present on the initiator side: the invite code actually sent by the
+   * authenticated responder after AUTH_OK. The host must authorize with this
+   * value, never with a locally supplied invite.
+   */
+  remoteInvite?: string | null
 }
 
 export class AuthError extends Error {
@@ -84,6 +97,7 @@ export function startInitiatorAuth(
   channel: RTCDataChannel,
   local: IdentityFile,
   roomId: string,
+  options: { expectJoin?: boolean } = {},
 ): Promise<AuthResult> {
   const nonceA = nonce()
   return withTimeout(new Promise<AuthResult>((resolve, reject) => {
@@ -101,6 +115,7 @@ export function startInitiatorAuth(
     }
 
     let responder: DeviceInfo | undefined
+    let okReceived = false
 
     channel.onopen = () => {
       send(channel, {
@@ -143,11 +158,31 @@ export function startInitiatorAuth(
           const ok = validateOk(record)
           if (!responder) throw new AuthError('auth_unexpected_ok')
           if (ok.deviceId !== responder.deviceId) throw new AuthError('auth_ok_device_mismatch')
+          okReceived = true
+          if (options.expectJoin === false) {
+            succeed({
+              roomId,
+              remote: responder,
+              initiatorId: local.deviceId,
+              responderId: responder.deviceId,
+              remoteInvite: null,
+            })
+          }
+        } catch (error) {
+          fail(error)
+        }
+        return
+      }
+      if (record.t === 'join') {
+        try {
+          if (!okReceived || !responder) throw new AuthError('auth_join_before_ok')
+          const remoteInvite = validateJoin(record)
           succeed({
             roomId,
             remote: responder,
             initiatorId: local.deviceId,
             responderId: responder.deviceId,
+            remoteInvite,
           })
         } catch (error) {
           fail(error)
@@ -163,6 +198,7 @@ export function startResponderAuth(
   channel: RTCDataChannel,
   local: IdentityFile,
   roomId: string,
+  options: { inviteCode?: string } = {},
 ): Promise<AuthResult> {
   return withTimeout(new Promise<AuthResult>((resolve, reject) => {
     let settled = false
@@ -226,6 +262,12 @@ export function startResponderAuth(
             throw new AuthError('auth_initiator_proof_invalid')
           }
           send(channel, { t: 'ok', v: 1, deviceId: local.deviceId } satisfies OkMessage)(fail)
+          // The invite is sent by this authenticated device, not by the host.
+          send(channel, {
+            t: 'join',
+            v: 1,
+            invite: options.inviteCode ?? null,
+          } satisfies JoinMessage)(fail)
           succeed({
             roomId,
             remote: hello.device,
@@ -292,6 +334,15 @@ function validateChallenge(message: Record<string, unknown>, roomId: string, non
 function validateProof(message: Record<string, unknown>) {
   if (message.t !== 'proof' || message.v !== 1) throw new AuthError('auth_bad_proof')
   return validateSignature(message.proof)
+}
+
+function validateJoin(message: Record<string, unknown>): string | null {
+  if (message.t !== 'join' || message.v !== 1) throw new AuthError('auth_bad_join')
+  if (message.invite === null) return null
+  if (typeof message.invite !== 'string' || message.invite.length === 0 || message.invite.length > 4096) {
+    throw new AuthError('auth_bad_invite')
+  }
+  return message.invite
 }
 
 function validateOk(message: Record<string, unknown>): OkMessage {

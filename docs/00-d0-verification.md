@@ -74,8 +74,8 @@ pnpm --prefix=xmcl-electron-app compile
 
 1. **本地永久身份**：Ed25519 密钥对持久化到用户目录（探针使用 `.local/identity-*`，文件权限 0600）；`deviceId = SHA-256(SPKI DER)`；固定 gameName（`^[A-Za-z0-9_]{1,16}$`）；离线 UUID 使用 Java `UUID.nameUUIDFromBytes("OfflinePlayer:"+name)` 的 MD5 版本 3 算法。已用 `Notch`、`FreesExample` 向量验证。
 2. **手动 SDP 交换**：发起方生成 upstream `m1.` token，受方生成 answer token；探针用交换目录模拟用户复制粘贴，不经过任何信令服务。
-3. **设备密钥准入**：在 `frees-auth` DataChannel 上执行 HELLO → CHALLENGE → PROOF；双方 Ed25519 签名绑定 `roomId`、双方 deviceId 与双 nonce，证明设备私钥持有；认证完成前不转发游戏字节。注意：探针只证明设备密钥，gameName 与 key 的绑定属于房间 manifest（D2）。
-4. **TCP 回环桥**：复用 upstream `TogetherPeer` 的 `lan` 公告与 `minecraft` DataChannel；受方在本地监听端口，测试客户端连接后收发；发起方桥接到本机回显服务。实测 36 字节原样往返。
+3. **设备密钥准入**：在 `frees-auth` DataChannel 上执行 HELLO → CHALLENGE → PROOF → OK → JOIN；双方 Ed25519 签名绑定 `roomId`、双方 deviceId 与双 nonce，证明设备私钥持有。JOIN 中的邀请码由**受方在已认证通道内发送**，主机绝不用本地参数代替；认证完成前不建立本地代理/桥连接（授权门禁）。注意：gameName 与 key 的正式绑定属于房间 manifest（D2）。
+4. **TCP 回环桥 + 登录名网关**：复用 upstream `TogetherPeer` 的 `lan` 公告与 `minecraft` DataChannel；受方在授权后监听本地端口，发送真实的 Minecraft 1.20.1 login start；发起方授权后启动 D1 登录名网关，桥接到本机回显服务，网关校验实际登录名后再转发。实测登录字节原样往返，错误名字在网关处被拒绝（单测）。
 
 复现命令：
 
@@ -96,7 +96,7 @@ pnpm probe offer --exchange .local/probe-exchange --identity-dir .local/identity
 实测结果（2026-12-07，本机双进程）：
 
 - 双方 `authenticated: true`，互认 `FreesHost` / `FreesGuest` 与对应 deviceId。
-- `probe.roundtrip_ok { bytes: 36 }`；host 侧 `bridge_started`、`channel_open`、`bridge_first_data` 均出现。
+- `probe.roundtrip_ok`；host 侧 `bridge_started`、`channel_open`、`bridge_first_data` 均出现；受方发送的登录尝试经主机登录名网关校验后回显。
 - 受方 `selectedCandidate`: local `198.18.0.1:35566` / remote `198.18.0.1:35565`，均为 `host`/`udp`（本机回环场景）。
 - 两端均退出码 0，耗时约 12–15 秒（含 ICE 建连与认证）。
 

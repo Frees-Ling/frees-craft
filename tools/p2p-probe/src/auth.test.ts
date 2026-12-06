@@ -62,6 +62,19 @@ describe('device key admission handshake', () => {
     expect(guestResult.remote.gameName).toBe('FreesHost')
     expect(hostResult.initiatorId).toBe(host.deviceId)
     expect(hostResult.responderId).toBe(guest.deviceId)
+    expect(hostResult.remoteInvite).toBeNull()
+  })
+
+  it('receives the invite from the authenticated responder', async () => {
+    const { a, b } = pair()
+    const host = identity('FreesHost')
+    const guest = identity('FreesGuest')
+    const invite = 'FR1.eyJ0ZXN0Ijp0cnVlfQ'
+    const initiator = startInitiatorAuth(a as unknown as RTCDataChannel, host, 'room-2')
+    const responder = startResponderAuth(b as unknown as RTCDataChannel, guest, 'room-2', { inviteCode: invite })
+    a.open()
+    const [hostResult] = await Promise.all([initiator, responder])
+    expect(hostResult.remoteInvite).toBe(invite)
   })
 
   it('rejects a handshake bound to a different room', async () => {

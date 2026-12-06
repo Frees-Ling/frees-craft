@@ -79,7 +79,7 @@ class NodeLocalServer implements LocalServer {
 
   constructor(
     private readonly server: Server,
-    readonly port: number,
+    public port: number,
     private readonly onDisposed: () => void,
   ) {}
 
@@ -119,6 +119,10 @@ export interface ProbeLocalNetwork extends LocalNetwork {
   readonly bindAddress: string
   readonly connectAddress: string
   readonly outboundConnections: number
+  /** Release the gate only after device + room authorization succeeds. */
+  setAuthorized(): void
+  /** Route bridge outbound connections to a fixed endpoint (the D1 gateway). */
+  setConnectOverride(host: string, port: number): void
   dispose(): Promise<void>
 }
 
@@ -128,6 +132,11 @@ export function createProbeLocalNetwork(options: ProbeLocalNetworkOptions = {}):
   const sockets = new Set<NodeLocalSocket>()
   const servers = new Set<NodeLocalServer>()
   let outboundConnections = 0
+  let authorized = false
+  let disposed = false
+  let resolveAuthorization!: () => void
+  const authorization = new Promise<void>((resolve) => { resolveAuthorization = resolve })
+  let connectOverride: { host: string; port: number } | undefined
 
   const wrapSocket = (socket: Socket) => {
     let wrapped!: NodeLocalSocket
@@ -142,13 +151,26 @@ export function createProbeLocalNetwork(options: ProbeLocalNetworkOptions = {}):
     get outboundConnections() {
       return outboundConnections
     },
+    setAuthorized() {
+      if (authorized) return
+      authorized = true
+      resolveAuthorization()
+    },
+    setConnectOverride(host, port) {
+      connectOverride = { host, port }
+    },
     async connect(port) {
+      await authorization
+      if (disposed) throw new Error('probe_network_disposed')
       outboundConnections++
-      const socket = connectTcp({ host: connectAddress, port })
+      const target = connectOverride ?? { host: connectAddress, port }
+      const socket = connectTcp({ host: target.host, port: target.port })
       socket.setNoDelay(true)
       return wrapSocket(socket)
     },
     async listen(port, _localOnly = true) {
+      await authorization
+      if (disposed) throw new Error('probe_network_disposed')
       let server!: NodeLocalServer
       const tcpServer = createServer((socket) => {
         socket.setNoDelay(true)
@@ -161,6 +183,8 @@ export function createProbeLocalNetwork(options: ProbeLocalNetworkOptions = {}):
         tcpServer.once('error', onError)
         tcpServer.listen({ port, host: bindAddress, exclusive: true }, () => {
           tcpServer.off('error', onError)
+          const address = tcpServer.address()
+          if (typeof address === 'object' && address) server.port = address.port
           resolve()
         })
       })
@@ -177,6 +201,8 @@ export function createProbeLocalNetwork(options: ProbeLocalNetworkOptions = {}):
       // No-op.
     },
     async dispose() {
+      disposed = true
+      resolveAuthorization()
       for (const server of Array.from(servers)) server.close()
       for (const socket of Array.from(sockets)) socket.close()
       sockets.clear()

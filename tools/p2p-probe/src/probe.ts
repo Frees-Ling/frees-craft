@@ -32,6 +32,8 @@ import {
   authorizePeer,
 } from '../../rooms/src/session.ts'
 import { verifyRoomManifest, type SignedRoomManifest } from '../../rooms/src/room.ts'
+import { startLoginGateway, type LoginGateway } from '../../game-gateway/src/gateway.ts'
+import { buildLoginAttempt } from '../../game-gateway/src/gateway.ts'
 
 /**
  * D0 two-end connectivity probe.
@@ -102,7 +104,6 @@ async function runOffer(args: Args) {
   const identity = loadIdentityForRun(args)
   const manifest = loadRoomManifest(args)
   const roomId = manifest ? manifest.roomId : stringFlag(args, 'room', defaultRoomId)
-  const inviteCode = optionalString(args, 'invite')
   const localAuthorization = manifest ? assertLocalHost(manifest, identity) : undefined
   const port = portFlag(args, 'port', defaultPort)
   const localTest = booleanFlag(args, 'local-test')
@@ -114,6 +115,7 @@ async function runOffer(args: Args) {
   const connectAddress = localTest ? '::1' : '127.0.0.1'
   const echoServer = await startEchoServer(echoHost, port)
   const localNetwork = createProbeLocalNetwork({ bindAddress: '127.0.0.1', connectAddress })
+  let gateway: LoginGateway | undefined
   const peer = createPeer({
     identity,
     roomId,
@@ -165,9 +167,24 @@ async function runOffer(args: Args) {
 
     const authResult = await withTimeout(auth, timeout, 'auth_timeout')
     await withTimeout(metadataOpen, timeout, 'metadata_timeout')
+    // Only the invite sent by the authenticated responder is used here; a
+    // host-local --invite value must never authorize the remote.
     const peerAuthorization = manifest
-      ? authorizePeer(manifest, authResult, { inviteCode })
+      ? authorizePeer(manifest, authResult, {
+          inviteCode: authResult.remoteInvite ?? undefined,
+        })
       : undefined
+    const expectedGameName = peerAuthorization?.member.gameName ?? authResult.remote.gameName
+    gateway = await startLoginGateway({
+      expectedGameName,
+      upstreamHost: echoHost,
+      upstreamPort: port,
+      listenHost: '127.0.0.1',
+      listenPort: 0,
+      allowStatus: false,
+    })
+    localNetwork.setConnectOverride('127.0.0.1', gateway.port)
+    localNetwork.setAuthorized()
     logger.emit({
       level: 'info',
       event: 'probe.authenticated',
@@ -176,6 +193,9 @@ async function runOffer(args: Args) {
         remoteGameName: authResult.remote.gameName,
         authorized: Boolean(peerAuthorization),
         provisional: peerAuthorization?.provisional,
+        inviteReceived: authResult.remoteInvite !== null && authResult.remoteInvite !== undefined,
+        gatewayPort: gateway.port,
+        expectedGameName,
       },
     })
 
@@ -217,6 +237,7 @@ async function runOffer(args: Args) {
     })
   } finally {
     peer.close()
+    await gateway?.close()
     await localNetwork.dispose()
     await closeTcpServer(echoServer)
   }
@@ -230,7 +251,6 @@ async function runAnswer(args: Args) {
   const inviteCode = optionalString(args, 'invite')
   const localAuthorization = manifest ? authorizeLocalGuest(manifest, identity, inviteCode) : undefined
   const port = portFlag(args, 'port', defaultPort)
-  const localTest = booleanFlag(args, 'local-test')
   const timeout = numberFlag(args, 'timeout', 60_000)
   const startedAt = Date.now()
   const logger = createLogger('answer')
@@ -261,7 +281,7 @@ async function runAnswer(args: Args) {
         data: { label: channel?.label, protocol: channel?.protocol, state: channel?.readyState },
       })
       if (channel?.protocol === authProtocol) {
-        startResponderAuth(channel, identity, roomId).then(resolveAuth, rejectAuth)
+        startResponderAuth(channel, identity, roomId, { inviteCode }).then(resolveAuth, rejectAuth)
       }
     })
     peer.connection.addEventListener('connectionstatechange', () => {
@@ -310,14 +330,17 @@ async function runAnswer(args: Args) {
         hostCanHost: hostAuthorization?.canHost,
       },
     })
+    // No proxy listen or bridge connect is allowed before this point.
+    localNetwork.setAuthorized()
 
     const lan = await withTimeout(lanReceived, timeout, 'lan_timeout')
     logger.emit({ level: 'info', event: 'probe.lan_received', data: { port: lan.port, motd: lan.motd } })
 
-    // The host only announces after its own auth succeeds; still wait for the
-    // guest side of the handshake before injecting any game bytes.
-    const payload = Buffer.from(`FREES-PROBE ${randomBytes(12).toString('hex')}`)
-    const echoed = await roundTrip(localTest ? '127.0.0.1' : '127.0.0.1', port, payload, 15_000)
+    // Send a real Minecraft login-start through the host's login-name gateway.
+    // The echo upstream returns the exact bytes, so a mismatch in the gateway
+    // parser or a rejected name fails the round trip.
+    const payload = buildLoginAttempt('localhost', port, identity.gameName)
+    const echoed = await roundTrip('127.0.0.1', port, payload, 15_000)
     if (!echoed.equals(payload)) {
       throw new Error(`roundtrip_mismatch:got=${echoed.toString('hex')}:want=${payload.toString('hex')}`)
     }
@@ -631,7 +654,8 @@ Options:
   --room <id>        Shared room binding (default: ${defaultRoomId})
   --manifest <file>  Owner-signed room manifest; overrides --room and enables
                      D2 member/invite authorization after device authentication
-  --invite <code>    FR1 invite code presented to the manifest owner
+  --invite <code>    Guest only: FR1 invite code sent over the authenticated
+                     frees-auth channel. The host never uses a local invite.
   --port <n>         Minecraft LAN port to bridge (default: ${defaultPort})
   --ice-port <n>     Single UDP mux port, must differ per process (offer 35565, answer 35566)
   --stun <url>       Optional STUN URL, e.g. stun:stun.l.google.com:19302

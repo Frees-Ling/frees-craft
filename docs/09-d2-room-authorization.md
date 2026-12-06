@@ -40,10 +40,11 @@
 
 `tools/rooms/src/session.ts` 把 D0 设备认证结果与 D2 授权组合：
 
-- `authorizePeer(manifest, auth, { inviteCode })`：主机侧校验认证绑定的 roomId 与 manifest 一致，再按成员表/邀请授权远端，返回 `expectedGameName`。
+- `authorizePeer(manifest, auth, { inviteCode })`：主机侧校验认证绑定的 roomId 与 manifest 一致，再按成员表/邀请授权远端，返回 `expectedGameName`。邀请码必须来自认证结果 `auth.remoteInvite`（受方在 `frees-auth` JOIN 消息中发送），不得使用主机本地参数。
 - `authorizeHost(manifest, auth)`：客机侧校验所选主机是成员、公钥/名字一致且 `canHost=true`。
 - `assertLocalHost` / `authorizeLocalGuest`：连接建立前先检查本机资格，避免无谓建连。
-- D0 探针已支持 `--manifest <file>`、`--invite <code>`：认证通过后双方执行上述检查，结果写入 `authorization.local/remote`。集成测试证明“设备认证 + 房间授权 + TCP 桥”在同一条路径上工作。
+- D0 探针已支持 `--manifest <file>`、`--invite <code>`：认证通过后双方执行上述检查，结果写入 `authorization.local/remote`。邀请码只在受方（客机）命令行传入，并通过已认证通道发送给主机。
+- **数据路径门禁**：本地代理 `listen` 与桥 `connect` 在 `setAuthorized()` 前挂起；授权失败时连接关闭，不会创建监听或转发字节。授权成功后，主机启动 D1 登录名网关（`expectedGameName` 来自 manifest/认证结果），客机发送真实 1.20.1 login start，网关校验后才到回显上游。集成测试证明“设备认证 + 邀请证明 + 房间授权 + 登录名网关 + TCP 桥”在同一路径工作。
 
 `tools/rooms/src/serverProperties.ts` 将签名规则映射到服务端：
 

@@ -136,7 +136,6 @@ describe('two-end manual SDP probe', () => {
       '--name', 'FreesHost',
       '--local-test',
       '--manifest', manifestFile,
-      '--invite', inviteCode,
       '--port', String(gamePort),
       '--ice-port', String(icePortA),
       '--timeout', '60000',

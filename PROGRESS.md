@@ -64,7 +64,7 @@
 
 ## D2 检查点（2026-12-07，核心逻辑）
 
-- 时间 / 阶段 / commit：2026-12-07 / D2 ACTIVE（部分） / `5dd7cb3`
+- 时间 / 阶段 / commit：2026-12-07 / D2 ACTIVE（部分） / `98ad94a`（含安全审查修复）
 - 完成的代码与文档：
   - `tools/rooms/src/room.ts`：房主签名 manifest、canonical JSON、修订链、邀请码、`authorizeJoin`、设备/邀请撤销
   - `tools/rooms/src/session.ts`：`authorizePeer` / `authorizeHost` / `assertLocalHost` / `authorizeLocalGuest`
@@ -79,7 +79,7 @@
   - 安全审查修复：撤销列表 append-only；邀请绑定接收设备；设备撤销联动 `inviteId` 与 `reservedGameNames`；已固化邀请不可重复使用；删除成员自动视为撤销
   - `pnpm d1:check ...` → EXIT 0；manifest 驱动网关通过真实服务端 UUID 与冒名拒绝；`server.properties` 按规则生成，启动后下发 Game Rule，查询到 `keepInventory=true`、`difficulty=Normal`
   - `pnpm exec tsc --noEmit` → EXIT 0
-  - GitHub Actions run `47682969475` → success
+  - GitHub Actions run `47682969475` → success；安全修复后 run `47683427194` → success
 - 未通过测试 / 实机缺口：
   - 无 UI；PVP/作弊权限未在游戏内实测；无两真实网络端到端；邀请单次使用/管理员代批/所有权转让未实现；未嵌入 XMCL runtime
 - 阻塞与处理决定：

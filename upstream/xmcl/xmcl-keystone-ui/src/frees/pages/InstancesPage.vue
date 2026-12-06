@@ -164,13 +164,13 @@
           <thead><tr><th>名称</th><th>ID</th><th>版本</th><th>状态</th><th /></tr></thead>
           <tbody>
             <tr v-for="mod in localMods" :key="mod.path">
-              <td>{{ mod.metadata?.name || mod.fileName }}</td>
-              <td class="fc-mono" style="font-size: 11px">{{ mod.metadata?.modid || mod.metadata?.modId || '—' }}</td>
-              <td>{{ mod.metadata?.version || '—' }}</td>
-              <td>{{ mod.enabled ? '启用' : '禁用' }}</td>
+              <td>{{ modName(mod) }}</td>
+              <td class="fc-mono" style="font-size: 11px">{{ modId(mod) }}</td>
+              <td>{{ modVersion(mod) }}</td>
+              <td>{{ modEnabled(mod) ? '启用' : '禁用' }}</td>
               <td>
                 <div style="display: flex; gap: 6px">
-                  <button class="fc-btn ghost" :disabled="modsBusy" @click="toggleMod(mod)">{{ mod.enabled ? '禁用' : '启用' }}</button>
+                  <button class="fc-btn ghost" :disabled="modsBusy" @click="toggleMod(mod)">{{ modEnabled(mod) ? '禁用' : '启用' }}</button>
                   <button class="fc-btn ghost" :disabled="modsBusy" @click="removeMod(mod)">删除</button>
                 </div>
               </td>
@@ -283,10 +283,20 @@ const localMods = ref<Array<any>>([])
 const modsBusy = ref(false)
 const modsError = ref('')
 
+let modsState: any = null
+
 async function refreshLocalMods() {
   if (!modsPath.value) return
   const state = await modsService.watch(modsPath.value)
+  if (modsState !== state) {
+    modsState = state
+    state.subscribeAll(() => { localMods.value = [...(state.files ?? [])] })
+  }
   localMods.value = [...(state.files ?? [])]
+  // The watcher may still be parsing the folder on first access.
+  if (!localMods.value.length) {
+    setTimeout(() => { localMods.value = [...(state.files ?? [])] }, 800)
+  }
 }
 
 async function openMods(instancePath: string) {
@@ -332,11 +342,41 @@ async function installMod(projectId: string) {
   }
 }
 
+function modMetadata(mod: any) {
+  const metadata = mod?.metadata
+  if (!metadata || typeof metadata !== 'object') return {}
+  for (const key of ['fabric', 'forge', 'neoforge', 'quilt', 'liteloader']) {
+    const value = metadata[key]
+    if (Array.isArray(value) && value[0]) return value[0]
+    if (value && typeof value === 'object') return value
+  }
+  return Object.values(metadata).find((value) => value && typeof value === 'object' && !Array.isArray(value)) as any ?? {}
+}
+
+function modName(mod: any) {
+  const meta = modMetadata(mod)
+  return meta.name || meta.title || meta.modName || mod.fileName
+}
+
+function modId(mod: any) {
+  const meta = modMetadata(mod)
+  return meta.modid || meta.modId || meta.id || '—'
+}
+
+function modVersion(mod: any) {
+  const meta = modMetadata(mod)
+  return meta.version || '—'
+}
+
+function modEnabled(mod: any) {
+  return !String(mod.fileName || '').endsWith('.disabled')
+}
+
 async function toggleMod(mod: any) {
   modsBusy.value = true
   modsError.value = ''
   try {
-    if (mod.enabled) {
+    if (modEnabled(mod)) {
       await modsService.disable({ path: modsPath.value, files: [mod.path] })
     } else {
       await modsService.enable({ path: modsPath.value, files: [mod.path] })

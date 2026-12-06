@@ -8,7 +8,7 @@ import {
   parseLoginStart,
   ProtocolError,
   tryReadPacket,
-} from './protocol.ts'
+} from './protocol'
 
 /**
  * Login-name binding gateway.

@@ -91,6 +91,18 @@ export function createIdentity(dir: string, options: CreateIdentityOptions = {})
     privateKey: privateDer,
     createdAt: new Date().toISOString(),
   }
+  saveIdentity(dir, identity)
+  return identity
+}
+
+/** Persist an existing identity atomically with user-only permissions. */
+export function saveIdentity(dir: string, identity: IdentityFile) {
+  if (!isIdentityFile(identity)) throw new Error('identity_invalid')
+  publicKeyObject(identity.publicKey)
+  createPrivateKey({ key: Buffer.from(identity.privateKey, 'base64'), format: 'der', type: 'pkcs8' })
+  if (identity.offlineUuid !== offlineUuidFor(identity.gameName)) {
+    throw new Error('identity_uuid_mismatch')
+  }
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   try {
     chmodSync(dir, 0o700)
@@ -106,7 +118,6 @@ export function createIdentity(dir: string, options: CreateIdentityOptions = {})
   } catch {
     // Best effort.
   }
-  return identity
 }
 
 export function publicIdentity(identity: IdentityFile): PublicIdentity {

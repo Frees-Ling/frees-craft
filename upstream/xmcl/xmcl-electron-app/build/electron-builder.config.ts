@@ -13,16 +13,16 @@ const linuxPackageScripts = {
 }
 
 export const config = {
-  productName: 'XMCL',
-  appId: 'xmcl',
+  productName: 'Frees Craft',
+  appId: 'com.freescraft.launcher',
   directories: {
     output: 'build/output',
     buildResources: 'build',
     app: '.',
   },
   protocols: {
-    name: 'XMCL',
-    schemes: ['xmcl'],
+    name: 'Frees Craft',
+    schemes: ['freescraft'],
   },
   // assign publish for auto-updater
   // set this to your own repo!

@@ -1,10 +1,10 @@
 {
-    "name": "xmcl",
+    "name": "frees-craft",
     "private": true,
     "main": "./index.js",
     "version": "0.75.0",
     "author": "ci010 <cijhn@hotmail.com>",
-    "description": "XMCL - An open-source launcher for Minecraft",
+    "description": "Frees Craft - private P2P Minecraft launcher",
     "license": "MIT",
     "engines": {
         "node": ">=22.16.0"

@@ -1,4 +1,4 @@
-import type { AuthMode, RoomRules } from './room.ts'
+import type { AuthMode, RoomRules } from './room'
 
 /**
  * Map signed room rules to the server-side settings that enforce them.

@@ -1,0 +1,20 @@
+import { createRouter, createWebHashHistory } from 'vue-router'
+import { reportFatal } from './fatal'
+
+export const router = createRouter({
+  history: createWebHashHistory(),
+  routes: [
+    { path: '/', component: () => import('./pages/HomePage.vue'), meta: { title: '我的世界' } },
+    { path: '/room/:roomId', component: () => import('./pages/RoomPage.vue'), props: true, meta: { title: '房间' } },
+    { path: '/instances', component: () => import('./pages/InstancesPage.vue'), meta: { title: '游戏实例' } },
+    { path: '/packs', component: () => import('./pages/PacksPage.vue'), meta: { title: '整合包' } },
+    { path: '/sync', component: () => import('./pages/SyncPage.vue'), meta: { title: '同步与备份' } },
+    { path: '/diagnostics', component: () => import('./pages/DiagnosticsPage.vue'), meta: { title: '网络诊断' } },
+    { path: '/settings', component: () => import('./pages/SettingsPage.vue'), meta: { title: '设置' } },
+    { path: '/:pathMatch(.*)*', component: () => import('./pages/NotFoundPage.vue'), meta: { title: '页面不存在' } },
+  ],
+})
+
+router.onError((error) => {
+  reportFatal(error)
+})

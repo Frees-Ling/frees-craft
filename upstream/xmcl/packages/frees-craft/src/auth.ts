@@ -7,7 +7,7 @@ import {
   verifyWithPublicKey,
   type IdentityFile,
   type PublicIdentity,
-} from './identity.ts'
+} from './identity'
 
 /**
  * Device-key admission handshake for the D0 probe.
@@ -27,7 +27,7 @@ export const authDomain = 'frees-auth-v1'
 export const authProtocol = 'frees-auth'
 export const authChannelLabel = 'frees-auth'
 export const authTimeoutMs = 20_000
-const maxMessageBytes = 8 * 1024
+const maxMessageBytes = 128 * 1024
 
 type DeviceInfo = {
   deviceId: string
@@ -339,7 +339,7 @@ function validateProof(message: Record<string, unknown>) {
 function validateJoin(message: Record<string, unknown>): string | null {
   if (message.t !== 'join' || message.v !== 1) throw new AuthError('auth_bad_join')
   if (message.invite === null) return null
-  if (typeof message.invite !== 'string' || message.invite.length === 0 || message.invite.length > 4096) {
+  if (typeof message.invite !== 'string' || message.invite.length === 0 || message.invite.length > 131072) {
     throw new AuthError('auth_bad_invite')
   }
   return message.invite

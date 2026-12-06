@@ -40,6 +40,7 @@
         "@xmcl/discord-rpc": "workspace:*",
         "@xmcl/file-transfer": "workspace:*",
         "@xmcl/forge-site-parser": "workspace:*",
+        "@xmcl/frees-craft": "workspace:*",
         "@xmcl/game-data": "workspace:*",
         "@xmcl/gamesetting": "workspace:*",
         "@xmcl/installer": "workspace:*",

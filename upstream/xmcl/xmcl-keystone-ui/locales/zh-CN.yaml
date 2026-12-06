@@ -3086,3 +3086,6 @@ shareProfile:
   linkedInstanceLabel: '关联实例：{name}'
   overwriteWithCurrent: '用“{name}”覆盖更新'
   listFailed: '加载我的分享列表失败。'
+
+freesCraft:
+  title: Frees Craft

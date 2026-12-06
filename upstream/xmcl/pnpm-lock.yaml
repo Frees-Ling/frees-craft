@@ -380,6 +380,8 @@ importers:
         specifier: ^4.1.11
         version: 4.1.11(@opentelemetry/api@1.9.1)(@types/node@24.13.3)(@vitest/coverage-v8@4.1.11)(vite@8.2.4(@types/node@24.13.3)(esbuild@0.28.1)(jiti@2.7.0)(sass@1.99.0)(terser@5.20.0)(tsx@4.21.0)(yaml@2.9.0))
 
+  packages/frees-craft: {}
+
   packages/game-data:
     dependencies:
       '@xmcl/nbt':
@@ -1451,6 +1453,9 @@ importers:
       '@xmcl/forge-site-parser':
         specifier: workspace:*
         version: link:../packages/forge-site-parser
+      '@xmcl/frees-craft':
+        specifier: workspace:*
+        version: link:../packages/frees-craft
       '@xmcl/game-data':
         specifier: workspace:*
         version: link:../packages/game-data

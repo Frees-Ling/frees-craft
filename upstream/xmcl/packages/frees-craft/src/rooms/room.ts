@@ -6,7 +6,7 @@ import {
   verifyWithPublicKey,
   type IdentityFile,
   type PublicIdentity,
-} from '../identity.ts'
+} from '../identity'
 
 /**
  * Owner-signed room manifest and invite capabilities (D2 core).
@@ -36,6 +36,11 @@ export type MemberRole = 'owner' | 'admin' | 'member'
 export type Difficulty = 'peaceful' | 'easy' | 'normal' | 'hard'
 export type GameMode = 'survival' | 'creative' | 'adventure' | 'spectator'
 
+export interface RoomHostPolicy {
+  allowMemberHost: boolean
+  allowMemberBackup: boolean
+}
+
 export interface RoomRules {
   pvp: boolean
   allowCheats: boolean
@@ -61,12 +66,14 @@ export interface RoomMember {
 export interface RoomManifestPayload {
   schemaVersion: 1
   roomId: string
+  name: string
   revision: number
   previousHash: string | null
   ownerPublicKey: string
   authMode: AuthMode
   packDigest: string
   rules: RoomRules
+  hostPolicy: RoomHostPolicy
   members: RoomMember[]
   revokedDeviceIds: string[]
   revokedInviteIds: string[]
@@ -80,14 +87,18 @@ export interface SignedRoomManifest extends RoomManifestPayload {
 }
 
 export interface CreateRoomOptions {
+  name?: string
   authMode?: AuthMode
+  hostPolicy?: Partial<RoomHostPolicy>
   packDigest?: string
   rules?: Partial<RoomRules>
   now?: Date
 }
 
 export interface UpdateRoomOptions {
+  name?: string
   authMode?: AuthMode
+  hostPolicy?: Partial<RoomHostPolicy>
   packDigest?: string
   rules?: Partial<RoomRules>
   members?: RoomMember[]
@@ -111,12 +122,14 @@ export function createRoom(owner: IdentityFile, options: CreateRoomOptions = {})
   const payload: RoomManifestPayload = {
     schemaVersion: roomManifestVersion,
     roomId: randomBytes(16).toString('hex'),
+    name: options.name ?? '我的世界',
     revision: 1,
     previousHash: null,
     ownerPublicKey: owner.publicKey,
     authMode: options.authMode ?? 'offline-private',
     packDigest: options.packDigest ?? '0'.repeat(64),
     rules: normalizeRules(options.rules),
+    hostPolicy: normalizeHostPolicy(options.hostPolicy),
     members: [{
       deviceId: owner.deviceId,
       publicKey: owner.publicKey,
@@ -151,11 +164,13 @@ export function updateRoom(
   const removed = previous.members.filter((member) => !nextDeviceIds.has(member.deviceId))
   const payload: RoomManifestPayload = {
     ...withoutSignature(previous),
+    name: options.name ?? previous.name,
     revision: previous.revision + 1,
     previousHash: manifestHash(previous),
     authMode: options.authMode ?? previous.authMode,
     packDigest: options.packDigest ?? previous.packDigest,
     rules: normalizeRules({ ...previous.rules, ...options.rules }),
+    hostPolicy: normalizeHostPolicy({ ...previous.hostPolicy, ...options.hostPolicy }),
     members: nextMembers,
     // Revocations are append-only. A general update must never be able to
     // un-revoke a device or an invite; new invites are cheap, un-revocation is
@@ -223,6 +238,8 @@ export interface InviteOptions {
    * invite can be replayed by a fresh key until it is revoked or expires.
    */
   invitee?: { deviceId: string; publicKey: string }
+  /** Embed the current signed manifest in the invite (default true for UI joins). */
+  includeManifest?: boolean
   now?: Date
 }
 
@@ -237,6 +254,8 @@ export interface InvitePayload {
   canBackup: boolean
   inviteeDeviceId?: string
   inviteePublicKey?: string
+  /** Snapshot of the signed manifest so the invitee can join without a side channel. */
+  roomManifest?: SignedRoomManifest
   createdAt: string
   expiresAt: string | null
 }
@@ -267,11 +286,12 @@ export function createInvite(
     inviteId: randomBytes(16).toString('hex'),
     secret: randomBytes(32).toString('base64url'),
     role: options.role ?? 'member',
-    canHost: options.canHost ?? false,
-    canBackup: options.canBackup ?? false,
+    canHost: options.canHost ?? manifest.hostPolicy.allowMemberHost,
+    canBackup: options.canBackup ?? manifest.hostPolicy.allowMemberBackup,
     ...(options.invitee
       ? { inviteeDeviceId: options.invitee.deviceId, inviteePublicKey: options.invitee.publicKey }
       : {}),
+    ...(options.includeManifest === false ? {} : { roomManifest: manifest }),
     createdAt: now.toISOString(),
     expiresAt: options.expiresAt === null ? null : (options.expiresAt ?? new Date(now.getTime() + 24 * 60 * 60 * 1000)).toISOString(),
   }
@@ -290,6 +310,11 @@ export function verifyInvite(
   validateInviteStructure(invite)
   if (invite.roomId !== manifest.roomId) throw new Error('invite_room_mismatch')
   if (invite.ownerPublicKey !== manifest.ownerPublicKey) throw new Error('invite_owner_mismatch')
+  if (invite.roomManifest) {
+    verifyRoomManifest(invite.roomManifest)
+    if (invite.roomManifest.roomId !== manifest.roomId) throw new Error('invite_manifest_room_mismatch')
+    if (invite.roomManifest.ownerPublicKey !== manifest.ownerPublicKey) throw new Error('invite_manifest_owner_mismatch')
+  }
   if (!verifyWithPublicKey(invite.ownerPublicKey, inviteSigningBytes(withoutInviteSignature(invite)), invite.signature)) {
     throw new Error('invite_signature_invalid')
   }
@@ -385,12 +410,16 @@ function validatePayloadStructure(manifest: RoomManifestPayload) {
   if (!manifest || typeof manifest !== 'object') throw new Error('room_manifest_invalid')
   if (manifest.schemaVersion !== roomManifestVersion) throw new Error('room_schema_unsupported')
   if (typeof manifest.roomId !== 'string' || !roomIdPattern.test(manifest.roomId)) throw new Error('room_id_invalid')
+  if (typeof manifest.name !== 'string' || manifest.name.length < 1 || manifest.name.length > 40 || /[\u0000-\u001f]/.test(manifest.name)) {
+    throw new Error('room_name_invalid')
+  }
   if (!Number.isSafeInteger(manifest.revision) || manifest.revision < 1) throw new Error('room_revision_invalid')
   if (manifest.previousHash !== null && !hashPattern.test(manifest.previousHash)) throw new Error('room_previous_hash_invalid')
   if (typeof manifest.ownerPublicKey !== 'string' || manifest.ownerPublicKey.length === 0) throw new Error('room_owner_key_invalid')
   if (manifest.authMode !== 'offline-private' && manifest.authMode !== 'official-online') throw new Error('room_auth_mode_invalid')
   if (typeof manifest.packDigest !== 'string' || !hashPattern.test(manifest.packDigest)) throw new Error('room_pack_digest_invalid')
   validateRules(manifest.rules)
+  validateHostPolicy(manifest.hostPolicy)
   if (!Array.isArray(manifest.members) || manifest.members.length === 0) throw new Error('room_members_invalid')
   const deviceIds = new Set<string>()
   const names = new Set<string>()
@@ -440,6 +469,19 @@ function validateRules(rules: RoomRules) {
   if (!['peaceful', 'easy', 'normal', 'hard'].includes(rules.difficulty)) throw new Error('room_rules_difficulty_invalid')
   if (!['survival', 'creative', 'adventure', 'spectator'].includes(rules.gameMode)) throw new Error('room_rules_mode_invalid')
   if (!Number.isSafeInteger(rules.maxPlayers) || rules.maxPlayers < 1 || rules.maxPlayers > 64) throw new Error('room_rules_players_invalid')
+}
+
+function validateHostPolicy(policy: RoomHostPolicy) {
+  if (!policy || typeof policy !== 'object') throw new Error('room_host_policy_invalid')
+  if (typeof policy.allowMemberHost !== 'boolean' || typeof policy.allowMemberBackup !== 'boolean') {
+    throw new Error('room_host_policy_invalid')
+  }
+}
+
+function normalizeHostPolicy(policy: Partial<RoomHostPolicy> = {}): RoomHostPolicy {
+  const merged = { allowMemberHost: true, allowMemberBackup: true, ...policy }
+  validateHostPolicy(merged)
+  return merged
 }
 
 function normalizeRules(rules: Partial<RoomRules> = {}): RoomRules {

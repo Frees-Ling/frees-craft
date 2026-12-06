@@ -8,7 +8,7 @@ import {
   ProtocolError,
   tryReadPacket,
   type LoginSuccess,
-} from './protocol.ts'
+} from './protocol'
 
 /**
  * Headless login client used by the D1 checker.

@@ -2999,3 +2999,6 @@ shareProfile:
   linkedInstanceLabel: 'Linked to: {name}'
   overwriteWithCurrent: 'Update from "{name}"'
   listFailed: 'Failed to load your shared profiles.'
+
+freesCraft:
+  title: Frees Craft

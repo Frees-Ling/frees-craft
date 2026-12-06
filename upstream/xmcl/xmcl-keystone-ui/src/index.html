@@ -1,43 +1,31 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>X Minecraft Launcher</title>
-    <link rel="stylesheet" href="./assets/google.font.css">
-    <link rel="stylesheet" href="./assets/preload.css">
+    <meta name="color-scheme" content="light">
+    <title>Frees Craft</title>
     <script src="http://launcher/flights"></script>
     <style>
-        .unloaded {
-            background-color: rgb(18, 18, 18);
-            height: 100vh;
-            width: 100vw;
-            min-width: 100vw;
-            min-height: 100vh;
-            display: flex;
-            justify-content: center;
-            align-items: center;
-            animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
-            overflow: hidden;
+        html, body { margin: 0; height: 100%; background: #f4f6fa; overflow: hidden; }
+        body.unloaded { display: grid; place-items: center; }
+        body.unloaded #app { display: grid; place-items: center; gap: 14px; }
+        body.unloaded #app::after {
+            content: "Frees Craft";
+            color: #18263b;
+            font: 600 18px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", sans-serif;
+            letter-spacing: -0.02em;
         }
-        @keyframes pulse {
-            0%,
-            100% {
-                opacity: 1;
-            }
-            50% {
-                opacity: 0.5;
-            }
-        }
+        body.unloaded #app img { width: 56px; height: 56px; }
     </style>
 </head>
 
-<body class="overflow-hidden unloaded">
+<body class="unloaded">
     <div id="app">
-        <img src="./assets/logo.webp" alt="Logo">
+        <img src="./assets/frees-craft/logo.svg" alt="">
     </div>
-    <script type="module" src="./windows/main/index.ts"></script>
+    <script type="module" src="./frees/index.ts"></script>
 </body>
 
 </html>

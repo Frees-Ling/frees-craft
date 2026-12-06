@@ -332,12 +332,12 @@ export class LauncherApp extends EventEmitter {
     this.logger.log(`Boot from ${this.appDataPath}`)
 
     // register xmcl protocol
-    if (!this.host.isDefaultProtocolClient('xmcl')) {
-      const result = this.host.setAsDefaultProtocolClient('xmcl')
+    if (!this.host.isDefaultProtocolClient('freescraft')) {
+      const result = this.host.setAsDefaultProtocolClient('freescraft')
       if (result) {
-        this.logger.log('Successfully register the xmcl protocol')
+        this.logger.log('Successfully register the freescraft protocol')
       } else {
-        this.logger.log('Fail to register the xmcl protocol')
+        this.logger.log('Fail to register the freescraft protocol')
       }
     }
 
@@ -406,14 +406,14 @@ export class LauncherApp extends EventEmitter {
           }
         }
         this.logger.log('Didn\'t find --url options')
-        const protocolOption = process.argv.find(a => a.startsWith('xmcl://'))
+        const protocolOption = process.argv.find(a => a.startsWith('freescraft://'))
         if (protocolOption) {
           const u = new URL(protocolOption)
           if (u.host === 'launcher' && u.pathname === '/app' && u.searchParams.has('url')) {
             return u.searchParams.get('url') as string
           }
         }
-        this.logger.log('Didn\'t find xmcl:// protocol')
+        this.logger.log('Didn\'t find freescraft:// protocol')
       }
     }
     this.logger.log('Didn\'t find the start up url, try to load from config file.')

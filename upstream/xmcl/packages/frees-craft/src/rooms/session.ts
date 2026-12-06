@@ -1,12 +1,12 @@
-import type { AuthResult } from '../auth.ts'
-import { publicIdentity, type IdentityFile } from '../identity.ts'
+import type { AuthResult } from '../auth'
+import { publicIdentity, type IdentityFile } from '../identity'
 import {
   authorizeJoin,
   verifyRoomManifest,
   type JoinAuthorization,
   type RoomMember,
   type SignedRoomManifest,
-} from './room.ts'
+} from './room'
 
 /**
  * Composition of D0 device-key authentication with D2 room authorization.

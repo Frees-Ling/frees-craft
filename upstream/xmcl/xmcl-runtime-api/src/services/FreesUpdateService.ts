@@ -18,8 +18,18 @@ export interface FreesUpdateCheckResult {
   error?: string
 }
 
+export interface FreesUpdateDownloadResult {
+  path: string
+  name: string
+  bytes: number
+  sha256: string
+  version: string
+}
+
 export interface FreesUpdateService {
   checkUpdate(token?: string): Promise<FreesUpdateCheckResult>
+  /** Download a signed release asset to the user's Downloads folder and verify its SHA-256. */
+  downloadUpdate(assetName: string, token?: string): Promise<FreesUpdateDownloadResult>
   setUpdateToken(token: string): Promise<void>
   clearUpdateToken(): Promise<void>
   hasUpdateToken(): Promise<boolean>

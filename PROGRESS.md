@@ -5,7 +5,7 @@
 - 当前阶段：V1.4 极速批次 — P0 解除，真实 GUI 客户端进入真实服务端世界；服务端快照、主机移交、P2P 整合包同步、签名更新元数据、无证书打包与发布流水线已完成
 - 软件版本：`0.1.0-alpha.3`
 - 当前提交：本条批次（真实客户端进服、快照联动、移交、P2P 文件、更新与打包）
-- 测试：根 `pnpm test` 16 files / 64 tests（本批次新增 P2P 文件传输、移交令牌与签名更新清单用例）；`xmcl-runtime check`、`xmcl-keystone-ui check`、`xmcl-electron-app check` 通过
+- 测试：根 `pnpm test` 17 files / 66 tests（本批次新增 P2P 文件传输、移交令牌、签名更新清单与共享文件逃逸用例）；`xmcl-runtime check`、`xmcl-keystone-ui check`、`xmcl-electron-app check` 通过
 - 上游：`Voxelum/x-minecraft-launcher` @ `60df9b32e7197a94ac3c3ed3915da2e66bed8c05`，v0.75.0，MIT，vendored 于 `upstream/xmcl`
 - 远端：https://github.com/Frees-Ling/frees-craft（private）；仅推送该私有仓库
 - 当前提交：`d611d95`（D0 实现 `11dc1ea` + CI 修复 `d611d95`）
@@ -43,7 +43,7 @@
 - CI / 发布流水线实况：
   - 根 CI run `47696842464` → success（56s），commit `1a4c88f`
   - 手动触发 Release run `47696990428`：macOS 任务因私有仓库不能使用 arm64 大运行器立即失败（`macos-14-arm64-us-xl` 不支持），Windows/Linux 继续
-  - 已修正 `release.yml`：macOS 改用 `macos-13` 交叉产出 ARM64+x64；产物收集移到工作区根目录，避免 `upstream/xmcl/upstream/...` 路径错误
+  - 已修正 `release.yml`：macOS 改用 `macos-13` 交叉产出 ARM64+x64；产物收集移到工作区根目录；Electron 工具缓存移出 ESM 仓库（Linux 的 `icon-tool.js` 因根 `type: module` 被当作 ESM，报 `require is not defined`）
   - 重新触发需要新 commit；发布签名任务仍需仓库 Secret `FREES_UPDATE_SIGNING_KEY`
 - 未完成 / 外部依赖：
   - GitHub Actions 发布需要一个已配置的 `FREES_UPDATE_SIGNING_KEY` secret（本机私钥位于仓库外 `~/.frees-craft/update-signing-key.txt`；自动写入 secret 被权限策略拒绝，需用户授权后执行）

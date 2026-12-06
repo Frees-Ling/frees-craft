@@ -5,9 +5,16 @@ import {
 } from '@xmcl/runtime-api'
 import {
   compareVersions,
+  hashFile,
   verifyUpdateManifest,
   type SignedUpdateManifest,
+  type UpdatePayload,
 } from '@xmcl/frees-craft'
+import { randomBytes } from 'node:crypto'
+import { createWriteStream, mkdirSync, renameSync, rmSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { Inject, LauncherApp, LauncherAppKey } from '~/app'
 import { AbstractService, ExposeServiceKey } from '~/service'
 
@@ -35,11 +42,16 @@ interface GithubRelease {
 
 @ExposeServiceKey(FreesUpdateServiceKey)
 export class FreesUpdateService extends AbstractService implements IFreesUpdateService {
+  private lastCheck:
+    | { release: GithubRelease; payload: UpdatePayload; token: string }
+    | undefined
+
   constructor(@Inject(LauncherAppKey) app: LauncherApp) {
     super(app)
   }
 
   async checkUpdate(token?: string): Promise<FreesUpdateCheckResult> {
+    this.lastCheck = undefined
     const storedToken = await this.app.secretStorage.get(secretService, secretAccount).catch(() => undefined)
     const effectiveToken = (token?.trim() || storedToken?.trim() || '')
     const currentVersion = this.app.version === '0.0.0'
@@ -84,9 +96,49 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
       base.latestVersion = payload.version
       base.available = compareVersions(payload.version, currentVersion) > 0
       base.assets = payload.assets.map((asset) => ({ ...asset }))
+      this.lastCheck = { release: latest, payload, token: effectiveToken }
       return base
     } catch (error) {
       return { ...base, error: describeError(error, 'update_manifest_invalid') }
+    }
+  }
+
+  async downloadUpdate(assetName: string, token?: string) {
+    if (!this.lastCheck) {
+      const result = await this.checkUpdate(token)
+      if (result.error || !this.lastCheck) throw new Error(result.error ?? 'update_not_checked')
+    }
+    const { release, payload, token: checkedToken } = this.lastCheck
+    const meta = payload.assets.find((asset) => asset.name === assetName)
+    if (!meta) throw new Error('update_asset_unknown')
+    const asset = release.assets.find((candidate) => candidate.name === assetName)
+    if (!asset) throw new Error('update_asset_missing')
+    const storedToken = await this.app.secretStorage.get(secretService, secretAccount).catch(() => undefined)
+    const effectiveToken = token?.trim() || storedToken?.trim() || checkedToken
+    const directory = join(this.app.host.getPath('downloads'), 'Frees Craft Updates', payload.version)
+    mkdirSync(directory, { recursive: true, mode: 0o700 })
+    const target = join(directory, meta.name)
+    const temporary = `${target}.${randomBytes(6).toString('hex')}.part`
+    try {
+      const response = await fetch(asset.url, {
+        headers: {
+          accept: 'application/octet-stream',
+          ...(effectiveToken ? { authorization: `Bearer ${effectiveToken}` } : {}),
+        },
+      })
+      if (!response.ok || !response.body) throw new Error(`update_asset_http_${response.status}`)
+      await pipeline(
+        Readable.fromWeb(response.body as unknown as import('node:stream/web').ReadableStream),
+        createWriteStream(temporary, { mode: 0o600 }),
+      )
+      if (statSync(temporary).size !== meta.bytes || hashFile(temporary, 'sha256') !== meta.sha256) {
+        throw new Error('update_asset_verify_failed')
+      }
+      renameSync(temporary, target)
+      return { path: target, name: meta.name, bytes: meta.bytes, sha256: meta.sha256, version: payload.version }
+    } catch (error) {
+      rmSync(temporary, { force: true })
+      throw error
     }
   }
 

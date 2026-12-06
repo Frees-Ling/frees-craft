@@ -58,7 +58,27 @@
           <div>最近游玩<b>{{ formatTime(instance.lastPlayedDate) }}</b></div>
         </div>
         <p class="fc-mono fc-muted" style="margin: 0; overflow-wrap: anywhere">{{ instance.path }}</p>
+        <div style="display: flex; gap: 8px; margin-top: 12px">
+          <button class="fc-btn ghost" :disabled="logBusy" @click="openLog(instance.path)">
+            <FcIcon name="file" :size="16" />
+            {{ logBusy ? '读取中…' : '查看 latest.log' }}
+          </button>
+        </div>
       </article>
+    </div>
+
+    <div v-if="logOpen" class="fc-overlay" role="dialog" aria-modal="true" aria-labelledby="fc-log-title" @click.self="logOpen = false">
+      <div class="fc-modal" style="max-width: 900px">
+        <div class="fc-modal-head">
+          <div>
+            <h2 id="fc-log-title">游戏日志</h2>
+            <p class="fc-mono" style="font-size: 11px; overflow-wrap: anywhere">{{ logPath }}</p>
+          </div>
+          <button class="fc-icon-btn" aria-label="关闭" @click="logOpen = false"><FcIcon name="close" /></button>
+        </div>
+        <p v-if="logError" class="fc-error">{{ logError }}</p>
+        <pre v-else class="fc-log" style="max-height: 60vh">{{ logText || '日志为空。' }}</pre>
+      </div>
     </div>
 
     <div v-else-if="!isValidating" class="fc-empty">
@@ -75,7 +95,7 @@
 
 <script lang="ts" setup>
 import { computed, ref } from 'vue'
-import { FreesCraftServiceKey, InstanceServiceKey, InstanceState, JavaServiceKey, JavaState } from '@xmcl/runtime-api'
+import { FreesCraftServiceKey, InstanceLogServiceKey, InstanceServiceKey, InstanceState, JavaServiceKey, JavaState } from '@xmcl/runtime-api'
 import { useService } from '@/composables/service'
 import { useState } from '@/composables/syncableState'
 import FcIcon from '@/components/frees-craft/FcIcon.vue'
@@ -96,6 +116,27 @@ const loaderVersion = ref('')
 const creating = ref(false)
 const createError = ref('')
 const message = ref('')
+const logService = useService(InstanceLogServiceKey)
+const logOpen = ref(false)
+const logBusy = ref(false)
+const logError = ref('')
+const logText = ref('')
+const logPath = ref('')
+
+async function openLog(instancePath: string) {
+  logOpen.value = true
+  logBusy.value = true
+  logError.value = ''
+  logText.value = ''
+  logPath.value = `${instancePath}/logs/latest.log`
+  try {
+    logText.value = (await logService.getLogContent(instancePath, 'latest.log')).slice(-200_000)
+  } catch (e: any) {
+    logError.value = e?.message ?? String(e)
+  } finally {
+    logBusy.value = false
+  }
+}
 
 async function createInstance() {
   creating.value = true

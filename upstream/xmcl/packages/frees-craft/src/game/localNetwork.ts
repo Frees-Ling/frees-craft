@@ -5,7 +5,7 @@ import type {
   LocalNetwork,
   LocalServer,
   LocalSocket,
-} from '@xmcl/multiplayer-core/localNetwork'
+} from '../../../multiplayer-core/lib/localNetwork'
 
 /**
  * Minimal loopback-only LocalNetwork adapter for the D0 probe.

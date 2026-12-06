@@ -70,6 +70,8 @@ jobs:
       - name: Build installers
         working-directory: upstream/xmcl
         run: pnpm run --prefix xmcl-electron-app build
+      # No working-directory here: dist/ must land at the workflow root so the
+      # artifact upload and the publish job can find it.
       - name: Collect artifacts
         shell: bash
         run: |

@@ -399,6 +399,17 @@ export interface FreesCraftService {
   ): Promise<string>
   searchMods(query: string, instancePath: string, limit?: number): Promise<FreesCraftModHit[]>
   installMod(instancePath: string, projectId: string): Promise<string[]>
+  searchMarket(
+    projectType: 'mod' | 'resourcepack' | 'shader',
+    query: string,
+    instancePath: string,
+    limit?: number,
+  ): Promise<FreesCraftModHit[]>
+  installMarket(
+    projectType: 'mod' | 'resourcepack' | 'shader',
+    instancePath: string,
+    projectId: string,
+  ): Promise<string[]>
   importModpack(filePath: string): Promise<{ instancePath: string }>
   importLauncherDirectory(directoryPath: string): Promise<{ instances: number }>
   exportModpack(instancePath: string): Promise<{ path?: string; skipped: number }>

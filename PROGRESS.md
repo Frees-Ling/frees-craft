@@ -25,13 +25,14 @@
 - 整合包导出：`ModpackService.exportModpack` 生成 MRPACK 到下载目录，实测 `Frees Fabric Test-1.0.0.mrpack`，含 Sodium 与 `modrinth.index.json`（Fabric 0.16.14 / 1.20.1）。
 - 实例管理：搜索、打开目录、重命名、复制、安全删除（确认后删除文件）、每实例内存与 latest.log 查看。
 - 下载中心：新增独立页面轮询底层 `kTasks` 活动任务，显示类型、状态、真实进度/总量、当前 URL 与错误；无总量时明确显示不可用，不伪造百分比。
+- 资源中心：新增页面按实例管理资源包/光影本地文件，并通过 Modrinth 搜索与 `installFromMarket` 安装；带游戏版本筛选。实测资源包搜索返回 Faithful 64x/32x/Legacy。
 
 - 安全：无本地租约时 `startRoomServer` 不再自动建租约，必须显式 claim 或完成移交；P2P 包写入实际字节上限与父目录 canonicalize 修复（安全审计项）。
 - P2P 联机：主机在成员认证后建立独立登录网关并通过 LAN 元数据通告；成员 `TogetherPeer` 自动创建回环 TCP 代理，`launchClient` 仅使用同房间代理端口。单测用回环 TCP 验证 `echo:ping` 隧道通过；联机 UI 暴露主机/成员令牌四步。
 - 安全审计修复：整合包只能写入 `mods/config/defaultconfigs/kubejs/scripts/datapacks/structures` 白名单，复制前校验 SHA-256/大小，随后重写 `eula/server.properties`，签名包不能覆盖服务端管理文件。
 - 跨设备世界快照：复用同一 P2P 文件通道，共享签名快照与 `world-objects/` 内容对象；接收端校验房间/包摘要/签名主机/租约成员资格、逐对象大小与 SHA-256，全部通过后才写入本地快照库。实测主机共享快照 #2（25 对象，19,038,667 字节）。
 - CI：Windows x64 与 Linux 构建成功；macOS 私有仓库的 `macos-14` 不可用、`macos-13` 长时间排队，工作流改用 `macos-15-intel` 交叉构建（待下一次运行验证）。
-- 未完成：多成员并发会话（当前单 session 槽位）、资源中心（资源包/光影包）、统一任务/下载中心、整合包事务 staging 的完整化与回滚、NAT 跨网络真机验证；发布 Secret 仍待用户授权。
+- 未完成：多成员并发会话（当前单 session 槽位）、下载中心仅显示当前活动任务（无历史/暂停/限速）、整合包事务 staging 的完整化与回滚、NAT 跨网络真机验证；发布 Secret 仍待用户授权。
 
 ## V1.4 极速批次检查点（2026-12-07）
 

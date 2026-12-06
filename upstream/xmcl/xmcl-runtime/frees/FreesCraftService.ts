@@ -100,7 +100,7 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { generateArgumentsServer, MinecraftFolder } from '@xmcl/core'
 import { Inject, kGameDataPath, LauncherApp, LauncherAppKey, type PathResolver } from '~/app'
 import { kTasks } from '~/infra'
-import { InstanceModsService, InstanceService } from '~/instance'
+import { InstanceModsService, InstanceResourcePackService, InstanceService, InstanceShaderPacksService } from '~/instance'
 import { ModpackService } from '~/modpack'
 import { InstanceIOService, InstanceManifestService } from '~/instanceIO'
 import { ModrinthV2Client } from '@xmcl/modrinth'
@@ -581,11 +581,20 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
   }
 
   async searchMods(query: string, instancePath: string, limit = 10): Promise<FreesCraftModHit[]> {
+    return this.searchMarket('mod', query, instancePath, limit)
+  }
+
+  async searchMarket(
+    projectType: 'mod' | 'resourcepack' | 'shader',
+    query: string,
+    instancePath: string,
+    limit = 10,
+  ): Promise<FreesCraftModHit[]> {
     await this.initialize()
     const instance = await this.findInstance(instancePath)
     const modrinth = await this.app.registry.getOrCreate(ModrinthV2Client)
-    const loaders = this.loaderNames(instance.runtime)
-    const facets: string[][] = [['project_type:mod']]
+    const loaders = projectType === 'mod' ? this.loaderNames(instance.runtime) : []
+    const facets: string[][] = [[`project_type:${projectType}`]]
     if (instance.runtime.minecraft) facets.push([`versions:${instance.runtime.minecraft}`])
     for (const loader of loaders) facets.push([`categories:${loader}`])
     const result = await modrinth.searchProjects({
@@ -606,19 +615,32 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
   }
 
   async installMod(instancePath: string, projectId: string): Promise<string[]> {
+    return this.installMarket('mod', instancePath, projectId)
+  }
+
+  async installMarket(
+    projectType: 'mod' | 'resourcepack' | 'shader',
+    instancePath: string,
+    projectId: string,
+  ): Promise<string[]> {
     await this.initialize()
     const instance = await this.findInstance(instancePath)
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(projectId)) throw new Error('mod_project_invalid')
     const modrinth = await this.app.registry.getOrCreate(ModrinthV2Client)
     const versions = await modrinth.getProjectVersions(projectId, {
-      loaders: this.loaderNames(instance.runtime),
+      loaders: projectType === 'mod' ? this.loaderNames(instance.runtime) : undefined,
       gameVersions: instance.runtime.minecraft ? [instance.runtime.minecraft] : undefined,
     })
     const version = versions.find((candidate) => candidate.files?.length)
     if (!version) throw new Error('mod_version_unavailable')
     const file = version.files[0]
-    const modsService = await this.app.registry.getOrCreate(InstanceModsService)
-    return modsService.installFromMarket({
+    const target = projectType === 'mod'
+      ? InstanceModsService
+      : projectType === 'resourcepack'
+        ? InstanceResourcePackService
+        : InstanceShaderPacksService
+    const resourceService = await this.app.registry.getOrCreate(target)
+    return resourceService.installFromMarket({
       market: MarketType.Modrinth,
       instancePath: instance.path,
       version: { versionId: version.id, filename: file.filename },

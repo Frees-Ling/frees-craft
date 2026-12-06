@@ -64,7 +64,7 @@
 
 ## D2 检查点（2026-12-07，核心逻辑）
 
-- 时间 / 阶段 / commit：2026-12-07 / D2 ACTIVE（部分） / 待提交
+- 时间 / 阶段 / commit：2026-12-07 / D2 ACTIVE（部分） / `5dd7cb3`
 - 完成的代码与文档：
   - `tools/rooms/src/room.ts`：房主签名 manifest、canonical JSON、修订链、邀请码、`authorizeJoin`、设备/邀请撤销
   - `tools/rooms/src/session.ts`：`authorizePeer` / `authorizeHost` / `assertLocalHost` / `authorizeLocalGuest`

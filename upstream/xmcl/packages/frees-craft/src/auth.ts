@@ -198,7 +198,11 @@ export function startResponderAuth(
   channel: RTCDataChannel,
   local: IdentityFile,
   roomId: string,
-  options: { inviteCode?: string } = {},
+  options: {
+    inviteCode?: string
+    /** Must confirm the initiator is a signed, non-revoked canHost member. */
+    authorizeRemote?: (remote: PublicIdentity) => boolean
+  } = {},
 ): Promise<AuthResult> {
   return withTimeout(new Promise<AuthResult>((resolve, reject) => {
     let settled = false
@@ -260,6 +264,11 @@ export function startResponderAuth(
           )
           if (!verifyWithPublicKey(hello.device.publicKey, payload, proof)) {
             throw new AuthError('auth_initiator_proof_invalid')
+          }
+          // Never release the bearer invite to an unverified host. The caller
+          // checks the signed manifest before the secret leaves this device.
+          if (options.authorizeRemote && !options.authorizeRemote(hello.device)) {
+            throw new AuthError('auth_remote_not_authorized')
           }
           send(channel, { t: 'ok', v: 1, deviceId: local.deviceId } satisfies OkMessage)(fail)
           // The invite is sent by this authenticated device, not by the host.

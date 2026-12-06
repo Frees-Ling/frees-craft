@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isIP } from 'node:net'
 import type { AuthResult } from '../auth'
 import { authChannelLabel, authProtocol, startInitiatorAuth, startResponderAuth } from '../auth'
 import type { IdentityFile } from '../identity'
@@ -17,6 +18,8 @@ export interface ManualPeerOptions {
   icePort: number
   stun?: string
   inviteCode?: string
+  /** Guest-side check that the authenticated initiator is an authorized host. */
+  authorizeHost?: (remote: { deviceId: string; publicKey: string; gameName: string }) => boolean
   peerConnectionProvider?: PeerConnectionProvider
   logger?: MultiplayerLogger
 }
@@ -96,6 +99,10 @@ export function createManualPeer(options: ManualPeerOptions): ManualPeer {
     logger,
   }
   const peer = new TogetherPeer(peerOptions)
+  // Callers may close a session before consuming these promises. Keep the
+  // rejection observable to awaiters but prevent an unhandled rejection.
+  void auth.catch(() => {})
+  void localToken.catch(() => {})
 
   if (options.initiator) {
     const channel = peer.connection.createDataChannel(authChannelLabel, {
@@ -116,6 +123,7 @@ export function createManualPeer(options: ManualPeerOptions): ManualPeer {
       if (channel?.protocol !== authProtocol) return
       const pending = startResponderAuth(channel, options.identity, options.roomId, {
         inviteCode: options.inviteCode,
+        authorizeRemote: options.authorizeHost,
       })
       pending.then((result) => {
         authSettled = true
@@ -144,7 +152,7 @@ export function createManualPeer(options: ManualPeerOptions): ManualPeer {
       if (options.initiator) await peer.initiate()
     },
     async applyRemote(type, token) {
-      const description = await decodeDescription(token.trim())
+      const description = await decodeDescriptionBounded(token.trim())
       await peer.applyRemoteDescription({ type, sdp: description.sdp }, description.candidates)
     },
     close() {
@@ -154,3 +162,102 @@ export function createManualPeer(options: ManualPeerOptions): ManualPeer {
 }
 
 const noopLogger: MultiplayerLogger = { emit() {} }
+
+const maxTokenChars = 256 * 1024
+const maxDecodedBytes = 2 * 1024 * 1024
+const maxSdpChars = 256 * 1024
+const maxCandidates = 64
+const maxCandidateChars = 1024
+
+async function decodeDescriptionBounded(token: string) {
+  if (token.length === 0 || token.length > maxTokenChars) throw new Error('session_token_too_large')
+  if (!token.startsWith('m1.')) throw new Error('session_token_incompatible')
+  let compressed: Buffer
+  try {
+    compressed = Buffer.from(token.slice(3), 'base64')
+  } catch {
+    throw new Error('session_token_invalid')
+  }
+  const decoder = new DecompressionStream('gzip')
+  const writer = decoder.writable.getWriter()
+  const reader = decoder.readable.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  const writerDone = writer.write(Uint8Array.from(compressed)).then(() => writer.close())
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      total += value.byteLength
+      if (total > maxDecodedBytes) {
+        await reader.cancel().catch(() => {})
+        throw new Error('session_token_decompressed_too_large')
+      }
+      chunks.push(value)
+    }
+    await writerDone
+  } catch (error) {
+    await writerDone.catch(() => {})
+    throw error instanceof Error ? error : new Error('session_token_invalid')
+  }
+  let decoded: unknown
+  try {
+    decoded = JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)))
+  } catch {
+    throw new Error('session_token_invalid')
+  }
+  if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) throw new Error('session_token_invalid')
+  const record = decoded as Record<string, unknown>
+  if (typeof record.id !== 'string' || typeof record.session !== 'string' || typeof record.sdp !== 'string') {
+    throw new Error('session_token_invalid')
+  }
+  if (record.sdp.length > maxSdpChars || !record.sdp.startsWith('v=0') || record.sdp.includes('a=candidate:')) {
+    throw new Error('session_sdp_invalid')
+  }
+  if (!/a=ice-ufrag:[A-Za-z0-9+/]{4,256}/.test(record.sdp) || !/a=ice-pwd:[A-Za-z0-9+/]{8,256}/.test(record.sdp)) {
+    throw new Error('session_sdp_invalid')
+  }
+  if (!Array.isArray(record.candidates) || record.candidates.length > maxCandidates) {
+    throw new Error('session_candidates_invalid')
+  }
+  const candidates = record.candidates.map((candidate) => {
+    if (!candidate || typeof candidate !== 'object') throw new Error('session_candidate_invalid')
+    const entry = candidate as Record<string, unknown>
+    if (typeof entry.candidate !== 'string' || entry.candidate.length > maxCandidateChars) throw new Error('session_candidate_invalid')
+    if (typeof entry.mid !== 'string' || entry.mid.length > 16) throw new Error('session_candidate_invalid')
+    assertSafeIceCandidate(entry.candidate)
+    return { candidate: entry.candidate, mid: entry.mid }
+  })
+  return {
+    id: record.id,
+    session: record.session,
+    sdp: record.sdp,
+    candidates,
+  }
+}
+
+function assertSafeIceCandidate(candidate: string) {
+  const normalized = candidate.startsWith('a=') ? candidate.slice(2) : candidate
+  const fields = normalized.split(/\s+/)
+  if (fields.length < 8 || !fields[0].startsWith('candidate:') || fields[6] !== 'typ') {
+    throw new Error('session_candidate_invalid')
+  }
+  const address = fields[4]
+  const port = Number(fields[5])
+  const family = isIP(address)
+  if (!family || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error('session_candidate_invalid')
+  if (family === 4) {
+    const [a, b] = address.split('.').map(Number)
+    if (a === 0 || a === 127 || a === 255 || (a === 169 && b === 254) || (a >= 224 && a <= 239)) {
+      throw new Error('session_candidate_address_forbidden')
+    }
+  } else {
+    const lower = address.toLowerCase()
+    if (lower === '::' || lower === '::1' || lower.startsWith('fe80:') || lower.startsWith('ff')) {
+      throw new Error('session_candidate_address_forbidden')
+    }
+    if (lower.startsWith('::ffff:127.') || lower.startsWith('::ffff:0:')) {
+      throw new Error('session_candidate_address_forbidden')
+    }
+  }
+}

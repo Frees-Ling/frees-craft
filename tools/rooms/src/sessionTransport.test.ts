@@ -12,6 +12,8 @@ import {
   createIdentity,
 } from '../../../upstream/xmcl/packages/frees-craft/src/index.ts'
 
+import { encodeDescription } from '../../../upstream/xmcl/packages/multiplayer-core/lib/codec.ts'
+
 function tempDir() {
   return mkdtempSync(join(tmpdir(), 'frees-session-'))
 }
@@ -62,4 +64,29 @@ describe('manual SDP session library', () => {
       await guestNetwork.dispose()
     }
   }, 60_000)
+
+  it('rejects oversized tokens and loopback ICE candidates before applying them', async () => {
+    const owner = createIdentity(tempDir(), { gameName: 'FreesHost' })
+    const network = createProbeLocalNetwork()
+    const peer = createManualPeer({
+      identity: owner,
+      roomId: 'a'.repeat(32),
+      initiator: true,
+      localNetwork: network,
+      icePort: 35_703,
+    })
+    try {
+      await expect(peer.applyRemote('offer', 'x'.repeat(256 * 1024 + 1))).rejects.toThrow('session_token_too_large')
+      const token = await encodeDescription({
+        id: 'peer',
+        session: 's',
+        sdp: 'v=0\r\na=ice-ufrag:abcd\r\na=ice-pwd:abcdefgh\r\n',
+        candidates: [{ candidate: 'candidate:1 1 UDP 1 127.0.0.1 5000 typ host', mid: '0' }],
+      })
+      await expect(peer.applyRemote('offer', token)).rejects.toThrow('session_candidate_address_forbidden')
+    } finally {
+      peer.close()
+      await network.dispose()
+    }
+  }, 30_000)
 })

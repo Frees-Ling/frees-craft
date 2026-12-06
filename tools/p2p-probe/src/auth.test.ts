@@ -86,6 +86,18 @@ describe('device key admission handshake', () => {
     await expect(initiator).rejects.toThrow()
   })
 
+  it('does not release the invite to an unauthorized remote', async () => {
+    const { a, b } = pair()
+    const initiator = startInitiatorAuth(a as unknown as RTCDataChannel, identity('FreesHost'), 'room-3')
+    const responder = startResponderAuth(b as unknown as RTCDataChannel, identity('FreesGuest'), 'room-3', {
+      inviteCode: 'FR1.bearer-secret',
+      authorizeRemote: () => false,
+    })
+    a.open()
+    await expect(responder).rejects.toThrow('auth_remote_not_authorized')
+    await expect(initiator).rejects.toThrow()
+  })
+
   it('ignores binary and malformed messages', async () => {
     const channel = new FakeChannel()
     const responder = startResponderAuth(channel as unknown as RTCDataChannel, identity('FreesMalformed'), 'room-x')

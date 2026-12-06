@@ -260,6 +260,16 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       localNetwork: network,
       icePort: 35_566,
       inviteCode,
+      authorizeHost: (remote) => {
+        const member = room.manifest.members.find((candidate) => candidate.deviceId === remote.deviceId)
+        return Boolean(
+          member &&
+          member.canHost &&
+          member.publicKey === remote.publicKey &&
+          member.gameName === remote.gameName &&
+          !room.manifest.revokedDeviceIds.includes(remote.deviceId),
+        )
+      },
       logger: this.sessionLogger(),
     })
     this.session = { manual, network, roomId }

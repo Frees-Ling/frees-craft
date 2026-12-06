@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Pack manifest draft (unsigned payload)",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "roomId",
+    "revision",
+    "minecraft",
+    "loader",
+    "files"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "roomId": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "minecraft": {
+      "type": "string"
+    },
+    "loader": {
+      "type": "object",
+      "required": [
+        "name",
+        "version"
+      ],
+      "properties": {
+        "name": {
+          "enum": [
+            "vanilla",
+            "forge",
+            "fabric",
+            "neoforge"
+          ]
+        },
+        "version": {
+          "type": "string"
+        }
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "path",
+          "sha256",
+          "bytes",
+          "side",
+          "required",
+          "redistribution"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "side": {
+            "enum": [
+              "client",
+              "server",
+              "both"
+            ]
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "redistribution": {
+            "enum": [
+              "allowed",
+              "restricted",
+              "unknown"
+            ]
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uri"
+            }
+          }
+        }
+      }
+    }
+  }
+}

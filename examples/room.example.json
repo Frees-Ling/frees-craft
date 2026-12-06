@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "roomId": "EXAMPLE-ROOM-0001",
+  "revision": 1,
+  "ownerPublicKey": "EXAMPLE-NOT-A-REAL-KEY",
+  "authMode": "offline-private",
+  "packDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+  "rules": {
+    "pvp": false,
+    "allowCheats": false,
+    "difficulty": "normal",
+    "gameMode": "survival",
+    "maxPlayers": 8,
+    "keepInventory": true
+  },
+  "members": [
+    {
+      "deviceId": "EXAMPLE-DEVICE-A",
+      "publicKey": "EXAMPLE-NOT-A-REAL-KEY",
+      "gameName": "FreesExample",
+      "role": "owner",
+      "canHost": true,
+      "canBackup": true
+    }
+  ]
+}

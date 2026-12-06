@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Room manifest draft (unsigned payload)",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "roomId",
+    "revision",
+    "ownerPublicKey",
+    "authMode",
+    "packDigest",
+    "rules",
+    "members"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "roomId": {
+      "type": "string",
+      "minLength": 16
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "ownerPublicKey": {
+      "type": "string",
+      "minLength": 1
+    },
+    "authMode": {
+      "enum": [
+        "offline-private",
+        "official-online"
+      ]
+    },
+    "packDigest": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "rules": {
+      "type": "object",
+      "required": [
+        "pvp",
+        "allowCheats",
+        "difficulty",
+        "gameMode",
+        "maxPlayers"
+      ],
+      "properties": {
+        "pvp": {
+          "type": "boolean"
+        },
+        "allowCheats": {
+          "type": "boolean"
+        },
+        "difficulty": {
+          "enum": [
+            "peaceful",
+            "easy",
+            "normal",
+            "hard"
+          ]
+        },
+        "gameMode": {
+          "enum": [
+            "survival",
+            "creative",
+            "adventure",
+            "spectator"
+          ]
+        },
+        "maxPlayers": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "keepInventory": {
+          "type": "boolean"
+        }
+      }
+    },
+    "members": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "deviceId",
+          "publicKey",
+          "gameName",
+          "role",
+          "canHost",
+          "canBackup"
+        ],
+        "properties": {
+          "deviceId": {
+            "type": "string"
+          },
+          "publicKey": {
+            "type": "string"
+          },
+          "gameName": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_]{1,16}$"
+          },
+          "role": {
+            "enum": [
+              "owner",
+              "admin",
+              "member"
+            ]
+          },
+          "canHost": {
+            "type": "boolean"
+          },
+          "canBackup": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  }
+}

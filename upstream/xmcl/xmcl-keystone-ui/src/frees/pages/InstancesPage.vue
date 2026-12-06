@@ -51,6 +51,7 @@
           <FcIcon name="folder" :size="16" />
           导入启动器目录
         </button>
+        <input v-model="instanceQuery" class="fc-input" style="width: 150px" placeholder="搜索实例">
       </div>
     </div>
     <p v-if="message" class="fc-note info">{{ message }}</p>
@@ -66,7 +67,7 @@
     <div v-if="isValidating && !state" class="fc-loading">正在读取本机实例…</div>
 
     <div v-if="instances.length" class="fc-grid">
-      <article v-for="instance in instances" :key="instance.path" class="fc-card">
+      <article v-for="instance in filteredInstances" :key="instance.path" class="fc-card">
         <div class="fc-world-top">
           <div class="fc-world-thumb" style="background: #eaf1ff; display: grid; place-items: center">
             <FcIcon name="box" :size="28" style="color: var(--fc-primary)" />
@@ -112,6 +113,10 @@
             <FcIcon name="download" :size="16" />
             {{ exportingPath === instance.path ? '导出中…' : '导出 MRPACK' }}
           </button>
+          <button class="fc-btn ghost" @click="openInstanceDirectory(instance.path)">打开目录</button>
+          <button class="fc-btn ghost" @click="renameInstance(instance)">重命名</button>
+          <button class="fc-btn ghost" @click="duplicateInstance(instance.path)">复制</button>
+          <button class="fc-btn ghost" @click="deleteInstance(instance)">删除</button>
         </div>
       </article>
     </div>
@@ -197,6 +202,7 @@
 <script lang="ts" setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import {
+  BaseServiceKey,
   FreesCraftServiceKey,
   InstanceLogServiceKey,
   InstanceModsServiceKey,
@@ -215,6 +221,14 @@ const service = useService(InstanceServiceKey)
 const frees = useService(FreesCraftServiceKey)
 const { state, error, isValidating, revalidate } = useState(() => service.getSharedInstancesState(), InstanceState)
 const instances = computed(() => state.value?.instances ?? [])
+const instanceQuery = ref('')
+const filteredInstances = computed(() => {
+  const query = instanceQuery.value.trim().toLowerCase()
+  if (!query) return instances.value
+  return instances.value.filter((instance: any) =>
+    `${instance.name} ${instance.version} ${instance.path}`.toLowerCase().includes(query))
+})
+const baseService = useService(BaseServiceKey)
 const javaService = useService(JavaServiceKey)
 const { state: javaState } = useState(() => javaService.getJavaState(), JavaState)
 const java = computed(() => (javaState.value?.all ?? []).filter((record) => record.valid))
@@ -474,6 +488,43 @@ async function exportInstance(instancePath: string) {
     createError.value = e?.message ?? String(e)
   } finally {
     exportingPath.value = ''
+  }
+}
+
+async function openInstanceDirectory(instancePath: string) {
+  await baseService.openDirectory(instancePath).catch((e: any) => { createError.value = e?.message ?? String(e) })
+}
+
+async function renameInstance(instance: any) {
+  const name = window.prompt('新的实例名称', instance.name || '')
+  if (!name?.trim()) return
+  try {
+    await service.editInstance({ instancePath: instance.path, name: name.trim() })
+    await revalidate()
+    message.value = '实例已重命名。'
+  } catch (e: any) {
+    createError.value = e?.message ?? String(e)
+  }
+}
+
+async function duplicateInstance(instancePath: string) {
+  try {
+    const path = await service.duplicateInstance(instancePath)
+    message.value = `实例已复制：${path}`
+    await revalidate()
+  } catch (e: any) {
+    createError.value = e?.message ?? String(e)
+  }
+}
+
+async function deleteInstance(instance: any) {
+  if (!window.confirm(`删除实例 ${instance.name || instance.path} 及其文件？此操作不可撤销。`)) return
+  try {
+    await service.deleteInstance(instance.path, true)
+    await revalidate()
+    message.value = '实例已删除。'
+  } catch (e: any) {
+    createError.value = e?.message ?? String(e)
   }
 }
 

@@ -33,11 +33,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
-      # Keep tool caches outside the repository: the root package is ESM, so a
-      # CommonJS helper extracted under the workspace would be parsed as ESM
-      # and fail with "require is not defined".
-      ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
-      ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/electron-builder-cache
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       NODE_OPTIONS: --max-old-space-size=16384
       RELEASE: 'true'
@@ -66,12 +61,21 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libarchive-tools
       - name: Install upstream workspace
         working-directory: upstream/xmcl
+        env:
+          ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
+          ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/electron-builder-cache
         run: pnpm install --frozen-lockfile
       - name: Build renderer
         working-directory: upstream/xmcl
         run: pnpm run --prefix xmcl-keystone-ui build
+      # Keep tool caches outside the repository: the root package is ESM, so a
+      # CommonJS helper extracted under the workspace would be parsed as ESM
+      # and fail with "require is not defined".
       - name: Build installers
         working-directory: upstream/xmcl
+        env:
+          ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
+          ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/electron-builder-cache
         run: pnpm run --prefix xmcl-electron-app build
       # No working-directory here: dist/ must land at the workflow root so the
       # artifact upload and the publish job can find it.

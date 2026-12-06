@@ -78,6 +78,7 @@
   - `pnpm test` → 8 files / 30 tests passed（约 29s）
   - `pnpm d1:check ...` → EXIT 0；manifest 驱动网关通过真实服务端 UUID 与冒名拒绝；`server.properties` 按规则生成，启动后下发 Game Rule，查询到 `keepInventory=true`、`difficulty=Normal`
   - `pnpm exec tsc --noEmit` → EXIT 0
+  - GitHub Actions run `47682969475` → success
 - 未通过测试 / 实机缺口：
   - 无 UI；PVP/作弊权限未在游戏内实测；无两真实网络端到端；邀请单次使用/管理员代批/所有权转让未实现；未嵌入 XMCL runtime
 - 阻塞与处理决定：

@@ -14,8 +14,8 @@
     "types": ["node"],
     "baseUrl": ".",
     "paths": {
-      "@xmcl/runtime-api": ["./upstream/xmcl/xmcl-runtime-api/index.ts"]
+      "@xmcl/runtime-api": ["./types/xmcl-runtime-api.ts"]
     }
   },
-  "include": ["tools/**/*.ts", "vitest.config.ts"]
+  "include": ["tools/**/*.ts", "types/**/*.ts", "vitest.config.ts"]
 }

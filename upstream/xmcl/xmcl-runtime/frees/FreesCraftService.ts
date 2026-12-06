@@ -331,14 +331,31 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
         tempFile = join(temporaryDir, `${entry.sha256}.part`)
         rmSync(tempFile, { force: true })
         const stream = createWriteStream(tempFile, { mode: 0o600 })
+        const overflow = Promise.withResolvers<never>()
+        let received = 0
         const sink = {
-          write: (data: ArrayBuffer) => stream.write(Buffer.from(data)),
+          write: (data: ArrayBuffer) => {
+            received += data.byteLength
+            // Never trust the manifest size for the disk budget: a malicious
+            // host can send more bytes than it announced.
+            if (received > entry.bytes || doneBytes + received > 16 * 1024 * 1024 * 1024) {
+              overflow.reject(new Error('pack_received_too_large'))
+              return false
+            }
+            return stream.write(Buffer.from(data))
+          },
           end: () => stream.end(),
           destroy: (error: Error) => stream.destroy(error),
           onDrain: (listener: () => void) => { stream.once('drain', listener) },
         }
         this.state.packTransferSet({ packTransferFile: entry.path })
-        await session.manual.downloadShared(entry.path, sink as any)
+        try {
+          await Promise.race([session.manual.downloadShared(entry.path, sink as any), overflow.promise])
+        } catch (error) {
+          stream.destroy()
+          session.manual.close()
+          throw error
+        }
         await new Promise<void>((resolveDone, rejectDone) => {
           stream.once('finish', resolveDone)
           stream.once('error', rejectDone)
@@ -1004,7 +1021,15 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       throw new Error('pack_path_invalid')
     }
     const parts = relative.split('/')
-    if (parts.some((part) => !part || part === '.' || part === '..')) throw new Error('pack_path_invalid')
+    if (parts.some((part) =>
+      !part ||
+      part === '.' ||
+      part === '..' ||
+      /^\.+$/.test(part) ||
+      part !== part.trim() ||
+      part.endsWith('.'))) {
+      throw new Error('pack_path_invalid')
+    }
     let current = rootReal
     for (let index = 0; index < parts.length - 1; index++) {
       current = join(current, parts[index])
@@ -1018,6 +1043,12 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     const target = join(current, parts[parts.length - 1])
     if (existsSync(target) && lstatSync(target).isSymbolicLink()) throw new Error('pack_path_escape')
     if (!target.startsWith(rootReal + sep)) throw new Error('pack_path_escape')
+    // symlink swaps can happen between the lstat checks above and the rename;
+    // verify the canonical parent is still inside the instance root.
+    const realParent = realpathSync(dirname(target))
+    if (realParent !== rootReal && !realParent.startsWith(rootReal + sep)) {
+      throw new Error('pack_path_escape')
+    }
     return target
   }
 

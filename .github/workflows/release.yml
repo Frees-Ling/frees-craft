@@ -120,13 +120,18 @@ jobs:
             fi
           fi
           VERSION="${VERSION#v}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "invalid version: $VERSION" >&2
+            exit 1
+          fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
       - name: Sign update manifest
         env:
           FREES_UPDATE_SIGNING_KEY: ${{ secrets.FREES_UPDATE_SIGNING_KEY }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           test -n "$FREES_UPDATE_SIGNING_KEY" || { echo 'FREES_UPDATE_SIGNING_KEY secret is not configured'; exit 1; }
-          node tools/release/sign-update.mjs dist "${{ steps.version.outputs.version }}" dist/update-manifest.json
+          node tools/release/sign-update.mjs dist "$VERSION" dist/update-manifest.json
           node tools/release/verify-update.mjs dist/update-manifest.json
       - name: Write checksums
         shell: bash

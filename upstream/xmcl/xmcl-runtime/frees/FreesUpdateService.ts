@@ -117,6 +117,7 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
     const effectiveToken = token?.trim() || storedToken?.trim() || checkedToken
     const directory = join(this.app.host.getPath('downloads'), 'Frees Craft Updates', payload.version)
     mkdirSync(directory, { recursive: true, mode: 0o700 })
+    if (meta.bytes > 4 * 1024 * 1024 * 1024) throw new Error('update_asset_too_large')
     const target = join(directory, meta.name)
     const temporary = `${target}.${randomBytes(6).toString('hex')}.part`
     try {
@@ -127,6 +128,10 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
         },
       })
       if (!response.ok || !response.body) throw new Error(`update_asset_http_${response.status}`)
+      const length = Number(response.headers.get('content-length') ?? '')
+      if (Number.isFinite(length) && length > 0 && length !== meta.bytes) {
+        throw new Error('update_asset_size_mismatch')
+      }
       await pipeline(
         Readable.fromWeb(response.body as unknown as import('node:stream/web').ReadableStream),
         createWriteStream(temporary, { mode: 0o600 }),

@@ -99,6 +99,7 @@ import { createServer } from 'node:net'
 import { dirname, join, resolve, sep } from 'node:path'
 import { generateArgumentsServer, MinecraftFolder } from '@xmcl/core'
 import { Inject, kGameDataPath, LauncherApp, LauncherAppKey, type PathResolver } from '~/app'
+import { kTasks } from '~/infra'
 import { InstanceModsService, InstanceService } from '~/instance'
 import { ModpackService } from '~/modpack'
 import { InstanceIOService, InstanceManifestService } from '~/instanceIO'
@@ -657,6 +658,25 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     await instanceIO.importLauncherData(data)
     await this.reload()
     return { instances: data.instances.length }
+  }
+
+  async getActiveTask() {
+    const tasks = await this.app.registry.get(kTasks)
+    const task = tasks.getActiveTask()
+    if (!task) return null
+    const progress = task.progress && typeof task.progress === 'object'
+      ? task.progress
+      : undefined
+    const states = ['running', 'cancelled', 'succeeded', 'failed']
+    return {
+      id: task.id,
+      type: task.type,
+      state: states[task.state] ?? 'unknown',
+      progress: progress && typeof progress.progress === 'number' ? progress.progress : null,
+      total: progress && typeof progress.total === 'number' ? progress.total : 0,
+      file: progress && 'url' in progress ? String(progress.url) : '',
+      error: task.error ? String((task.error as any).message ?? task.error) : '',
+    }
   }
 
   async exportModpack(instancePath: string): Promise<{ path?: string; skipped: number }> {

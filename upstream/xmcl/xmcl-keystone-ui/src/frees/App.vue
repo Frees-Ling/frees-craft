@@ -100,6 +100,7 @@ const nav = [
   { path: '/instances', label: '游戏实例', icon: 'monitor' },
   { path: '/packs', label: '整合包', icon: 'box' },
   { path: '/sync', label: '同步与备份', icon: 'refresh' },
+  { path: '/downloads', label: '下载中心', icon: 'download' },
   { path: '/diagnostics', label: '网络诊断', icon: 'network' },
   { path: '/settings', label: '设置', icon: 'settings' },
 ]

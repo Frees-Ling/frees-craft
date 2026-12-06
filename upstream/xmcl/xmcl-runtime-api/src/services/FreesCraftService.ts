@@ -177,6 +177,16 @@ export interface FreesCraftSnapshotCreateResult {
   backup?: string
 }
 
+export interface FreesCraftTaskSummary {
+  id: string
+  type: string
+  state: string
+  progress: number | null
+  total: number
+  file: string
+  error: string
+}
+
 export interface FreesCraftModHit {
   projectId: string
   slug: string
@@ -392,6 +402,7 @@ export interface FreesCraftService {
   importModpack(filePath: string): Promise<{ instancePath: string }>
   importLauncherDirectory(directoryPath: string): Promise<{ instances: number }>
   exportModpack(instancePath: string): Promise<{ path?: string; skipped: number }>
+  getActiveTask(): Promise<FreesCraftTaskSummary | null>
   stopRoomServer(): Promise<void>
   createOffer(roomId: string): Promise<string>
   acceptOffer(roomId: string, offerToken: string, inviteCode?: string): Promise<string>

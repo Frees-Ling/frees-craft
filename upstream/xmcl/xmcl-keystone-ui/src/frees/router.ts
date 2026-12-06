@@ -9,6 +9,7 @@ export const router = createRouter({
     { path: '/instances', component: () => import('./pages/InstancesPage.vue'), meta: { title: '游戏实例' } },
     { path: '/packs', component: () => import('./pages/PacksPage.vue'), meta: { title: '整合包' } },
     { path: '/sync', component: () => import('./pages/SyncPage.vue'), meta: { title: '同步与备份' } },
+    { path: '/downloads', component: () => import('./pages/DownloadsPage.vue'), meta: { title: '下载中心' } },
     { path: '/diagnostics', component: () => import('./pages/DiagnosticsPage.vue'), meta: { title: '网络诊断' } },
     { path: '/settings', component: () => import('./pages/SettingsPage.vue'), meta: { title: '设置' } },
     { path: '/:pathMatch(.*)*', component: () => import('./pages/NotFoundPage.vue'), meta: { title: '页面不存在' } },

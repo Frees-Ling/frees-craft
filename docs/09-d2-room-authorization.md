@@ -60,7 +60,7 @@
 pnpm exec vitest run tools/rooms/src
 # 3 files / 21 tests passed
 pnpm test
-# 8 files / 35 tests passed（含 D0/D2 双端、D1 真实服务端）
+# 9 files / 38 tests passed（含 D0/D2 双端、授权门禁、D1 真实服务端）
 ```
 
 覆盖：创建/验签、规则与成员篡改拒绝、修订链 previousHash、错误 owner、重复 deviceId/gameName、邀请角色/能力绑定、过期/篡改/跨房间/撤销邀请、已列成员免邀请、名字冲突、设备撤销后旧邀请失效、owner 不可被撤销；安全回归：撤销列表不可清空、邀请绑定接收设备、设备撤销联动邀请与名字保留、同一邀请不能固化第二个设备。

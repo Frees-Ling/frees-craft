@@ -104,7 +104,8 @@ pnpm probe offer --exchange .local/probe-exchange --identity-dir .local/identity
 
 ```sh
 pnpm test
-# Test Files 3 passed (3), Tests 9 passed (9), Duration ~14s
+# pnpm exec vitest run tools/p2p-probe/src
+# Test Files 4 passed (4), Tests 12 passed (12)
 pnpm exec tsc --noEmit
 # EXIT:0
 ```

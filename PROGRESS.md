@@ -64,7 +64,7 @@
 
 ## D2 检查点（2026-12-07，核心逻辑）
 
-- 时间 / 阶段 / commit：2026-12-07 / D2 ACTIVE（部分） / `98ad94a`（含安全审查修复）
+- 时间 / 阶段 / commit：2026-12-07 / D2 ACTIVE（部分） / `53b1078`（含两轮安全审查修复）
 - 完成的代码与文档：
   - `tools/rooms/src/room.ts`：房主签名 manifest、canonical JSON、修订链、邀请码、`authorizeJoin`、设备/邀请撤销
   - `tools/rooms/src/session.ts`：`authorizePeer` / `authorizeHost` / `assertLocalHost` / `authorizeLocalGuest`
@@ -74,9 +74,9 @@
   - `docs/09-d2-room-authorization.md`
 - 执行命令及真实结果：
   - `pnpm exec vitest run tools/rooms/src` → 3 files / 21 tests passed（含安全回归）
-  - `pnpm exec vitest run tools/p2p-probe/src/probe.test.ts` → 1 passed（认证 + 邀请授权 + TCP 36 字节往返）
-  - `pnpm test` → 8 files / 35 tests passed（约 32s）
-  - 安全审查修复：撤销列表 append-only；邀请绑定接收设备；设备撤销联动 `inviteId` 与 `reservedGameNames`；已固化邀请不可重复使用；删除成员自动视为撤销
+  - `pnpm exec vitest run tools/p2p-probe/src` → 4 files / 12 tests passed（含授权门禁）
+  - `pnpm test` → 9 files / 38 tests passed（约 35s）
+  - 安全审查修复：撤销列表 append-only；邀请绑定接收设备；设备撤销联动 `inviteId` 与 `reservedGameNames`；已固化邀请不可重复使用；删除成员自动视为撤销；邀请由受方在认证通道内证明；代理/桥在授权前挂起；主机在公告 LAN 前启动登录名网关
   - `pnpm d1:check ...` → EXIT 0；manifest 驱动网关通过真实服务端 UUID 与冒名拒绝；`server.properties` 按规则生成，启动后下发 Game Rule，查询到 `keepInventory=true`、`difficulty=Normal`
   - `pnpm exec tsc --noEmit` → EXIT 0
   - GitHub Actions run `47682969475` → success；安全修复后 run `47683427194` → success

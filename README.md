@@ -1,16 +1,18 @@
 # Frees Craft — 工程启动包 v1.0
 
-状态：ACTIVE / D2 进行中（2026-12-07）——D0 上游固定与双端手动 SDP 探针已实测；D1 身份与登录名网关已通过真实 1.20.1 离线服务端；D2 房间签名 manifest/邀请/撤销核心逻辑完成。完整 GUI 客户端、正版在线、规则写入、双网络与 UI 尚未验证。证据见 `docs/00-d0-verification.md`、`docs/08-d1-identity-gateway.md`、`docs/09-d2-room-authorization.md` 与 `PROGRESS.md`。
+状态：ACTIVE / V1.1 独立桌面版（2026-12-07）——Frees Craft 已使用独立 renderer 入口、路由与 UI，旧 XMCL 主界面已删除；D0-D2 核心能力、D3 整合包发布/差异、D4 快照与 D5 租约核心已实现。双网络、真实游戏会话、D4/D5 runtime UI 与正版在线仍未验收。证据见 `PROGRESS.md` 与 `docs/`。
 
 面向可信好友的 Minecraft Java 跨平台启动器二次开发工程。以 XMCL 为母体，目标是无需自建公网服务器、无需 Radmin VPN、无需公开大厅的私密联机；玩家电脑按需运行游戏服务端，持久化房间、统一整合包、版本化存档与授权迁移均以本地优先和 P2P 为原则。
 
-## 使用方式
+## 开发与运行
 
-1. 解压整个目录；终端进入 `Frees-Craft`。这是设计与开发启动包，不包含 XMCL 源码或已经实现的启动器。
-2. 已安装 Claude Code 时，执行 `source scripts/deepseek-env.sh`，按提示输入自己的 DeepSeek API Key（不落盘）。然后执行 `claude`。
-3. 粘贴 `PROMPT.md` 的全文。Claude Code 默认读取根目录 `CLAUDE.md`，该文件要求阅读 `AGENTS.md` 及所有规范。
-4. 第一阶段由代理检查 Git、工具链、磁盘、XMCL 上游分支和许可证，然后将上游固定到明确 commit 并集成进当前仓库。不要覆盖本目录内已有规范。先验证网络关键路径，再继续开发。
-5. 后续会话直接运行 `claude` 并使用 PROMPT.md 的恢复指令；进度以 `PROGRESS.md` 为准，而不是聊天历史。
+- 上游 XMCL 已固定在 `upstream/xmcl`（commit 见 `upstream/XMCL_COMMIT`），不要重新克隆或覆盖。
+- 根目录：`pnpm install && pnpm test`（核心身份/房间/整合包/快照/租约测试）。
+- 桌面开发：`cd upstream/xmcl && pnpm install`，然后同时运行：
+  - `pnpm --prefix=xmcl-keystone-ui dev`
+  - `pnpm --prefix=xmcl-electron-app dev`
+- 独立 renderer 入口是 `upstream/xmcl/xmcl-keystone-ui/src/frees/index.ts`；旧的 XMCL 主界面路由与页面已删除。
+- 进度与恢复点以 `PROGRESS.md` 为准；私有仓库 `Frees-Ling/frees-craft`。
 
 ## 文件索引
 

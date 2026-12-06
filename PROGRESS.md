@@ -2,7 +2,8 @@
 
 - 目标：ACTIVE
 - 日期：2026-12-07
-- 当前阶段：D2 ACTIVE（房间 manifest/邀请/成员撤销核心逻辑完成并接入 D1 网关；传输、UI、规则写入与双网络未完成）；D0 PASS，D1 部分验收
+- 当前阶段：V1.1 独立 UI 与旧界面清理完成；D2 桌面房间管理已接入；D3 整合包核心+发布 UI 完成；D4/D5 核心模块已实现，runtime/会话/双网络未完成
+- 当前提交：`9fb7ef2`（独立 UI/清理）+ 本批次（D3-D5 核心）
 - 上游：`Voxelum/x-minecraft-launcher` @ `60df9b32e7197a94ac3c3ed3915da2e66bed8c05`，v0.75.0，MIT，vendored 于 `upstream/xmcl`
 - 远端：https://github.com/Frees-Ling/frees-craft（private）；仅推送该私有仓库
 - 当前提交：`d611d95`（D0 实现 `11dc1ea` + CI 修复 `d611d95`）
@@ -86,6 +87,16 @@
   - 无公共列表/发现接口，符合私密房间约束
   - 邀请为房主签名能力，默认 24h 过期；设备撤销优先于旧邀请
 - 下一项具体任务：session 层组合 `frees-auth` + `authorizeJoin` + 网关；规则映射；最小房间 UI；双网络实测。
+
+## D3-D5 核心批次（2026-12-07）
+
+- `pack.ts`：目录扫描（排除存档/设置/光影/日志、拒绝 symlink）、SHA-256、side/redistribution、签名 manifest、packDigest、复用/更新/缺失/多余差异
+- `world.ts`：停服内容寻址快照、签名、校验、列表、验证后 staging 原子恢复与回滚备份
+- `host.ts`：单写租约、任期、写入权限、双签名移交证书、目标签名的下一任期租约、持久化
+- runtime：`FreesCraftService.publishPack/diffPack/getPack`，只允许实例注册表中的路径
+- UI：房间整合包 tab 可扫描本机实例、签名发布、显示文件与差异
+- 测试：pack/world/host 共 12 个不变量用例；全量 54 tests
+- 未完成：快照/托管 runtime 服务与 UI、真实服务端停服流程、跨设备 P2P 传输
 
 ## 下一步（D2 剩余）
 

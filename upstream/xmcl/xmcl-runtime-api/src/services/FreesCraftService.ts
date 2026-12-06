@@ -105,6 +105,45 @@ export interface FreesCraftJoinResult {
   provisional: boolean
 }
 
+export interface FreesCraftPackFile {
+  path: string
+  sha256: string
+  bytes: number
+  side: 'client' | 'server' | 'both'
+  required: boolean
+  redistribution: 'allowed' | 'restricted' | 'unknown'
+}
+
+export interface FreesCraftPackSummary {
+  roomId: string
+  revision: number
+  digest: string
+  parentDigest: string | null
+  minecraft: string
+  loader: { name: 'vanilla' | 'forge' | 'fabric' | 'neoforge'; version: string }
+  files: FreesCraftPackFile[]
+  bytes: number
+  createdAt: string
+}
+
+export interface FreesCraftPackDiff {
+  ok: number
+  missing: number
+  reuse: number
+  update: number
+  missingBytes: number
+  reuseBytes: number
+  updateBytes: number
+  totalBytes: number
+  extra: string[]
+  entries: Array<{ path: string; action: 'ok' | 'reuse' | 'update' | 'missing'; reuseFrom?: string; bytes: number }>
+}
+
+export interface FreesCraftPackPublishResult {
+  pack: FreesCraftPackSummary
+  skipped: string[]
+}
+
 export class FreesCraftState {
   identity: FreesCraftIdentity | null = null
   rooms: FreesCraftRoomSummary[] = []
@@ -144,6 +183,14 @@ export interface FreesCraftService {
   updateRoomName(roomId: string, name: string): Promise<FreesCraftRoomSummary>
   addMember(roomId: string, member: FreesCraftMember): Promise<FreesCraftRoomSummary>
   revokeMember(roomId: string, deviceId: string): Promise<FreesCraftRoomSummary>
+  getPack(roomId: string): Promise<FreesCraftPackSummary | null>
+  publishPack(
+    roomId: string,
+    instancePath: string,
+    minecraft: string,
+    loader: FreesCraftPackSummary['loader'],
+  ): Promise<FreesCraftPackPublishResult>
+  diffPack(roomId: string, instancePath: string): Promise<FreesCraftPackDiff>
   joinWithInvite(code: string): Promise<FreesCraftJoinResult>
   leaveRoom(roomId: string): Promise<void>
 }

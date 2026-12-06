@@ -36,6 +36,14 @@ import {
   type SignedInvite,
   type SignedRoomManifest,
 } from './rooms/room'
+import {
+  createPackManifest,
+  packDigest,
+  verifyPack,
+  type PackFileInput,
+  type PackLoader,
+  type SignedPackManifest,
+} from './pack'
 
 /**
  * Local, file-backed room registry for the desktop app.
@@ -322,6 +330,54 @@ export class FreesCraftStore {
 
   listInvites(roomId: string): StoredInvite[] {
     return this.loadRoom(roomId).state.invites
+  }
+
+  listPacks(roomId: string): SignedPackManifest[] {
+    const dir = join(this.roomDir(roomId), 'packs')
+    if (!existsSync(dir)) return []
+    return readdirSync(dir)
+      .filter((name) => name.endsWith('.json'))
+      .map((name) => readJson<SignedPackManifest>(join(dir, name)))
+      .filter((manifest) => {
+        try {
+          verifyPack(manifest)
+          return manifest.roomId === roomId
+        } catch {
+          return false
+        }
+      })
+      .sort((a, b) => b.revision - a.revision)
+  }
+
+  latestPack(roomId: string): SignedPackManifest | undefined {
+    return this.listPacks(roomId)[0]
+  }
+
+  publishPack(
+    roomId: string,
+    input: { minecraft: string; loader: PackLoader },
+    files: PackFileInput[],
+  ): SignedPackManifest {
+    const room = this.loadRoom(roomId)
+    const identity = this.requireOwner(room)
+    const previous = this.latestPack(roomId)
+    const manifest = createPackManifest(identity, {
+      roomId,
+      revision: (previous?.revision ?? 0) + 1,
+      parentDigest: previous ? packDigest(previous) : null,
+      minecraft: input.minecraft,
+      loader: input.loader,
+      files,
+    })
+    const dir = join(this.roomDir(roomId), 'packs')
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    writeJsonAtomic(join(dir, `${String(manifest.revision).padStart(6, '0')}.json`), manifest)
+    const nextRoom: StoredRoom = {
+      manifest: updateRoom(room.manifest, identity, { packDigest: packDigest(manifest) }),
+      state: { ...room.state, updatedAt: new Date().toISOString() },
+    }
+    this.saveRoom(nextRoom)
+    return manifest
   }
 
   joinWithInvite(code: string): { room: StoredRoom; member: RoomMember; provisional: boolean } {

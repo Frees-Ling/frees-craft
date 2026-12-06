@@ -8,19 +8,30 @@ import {
   type FreesCraftInviteSummary,
   type FreesCraftJoinResult,
   type FreesCraftMember,
+  type FreesCraftPackDiff,
+  type FreesCraftPackPublishResult,
+  type FreesCraftPackSummary,
   type FreesCraftRoomDetail,
   type FreesCraftRoomSummary,
   type FreesCraftRules,
   type SharedState,
 } from '@xmcl/runtime-api'
 import {
+  diffPack as diffPackCore,
+  packDigest,
+  scanPackDirectory,
+  verifyPack,
   FreesCraftStore,
+  type PackLoader,
+  type SignedPackManifest,
   type RoomMember,
   type RoomSummary,
   type StoredInvite,
   type StoredRoom,
 } from '@xmcl/frees-craft'
+import { resolve } from 'node:path'
 import { Inject, LauncherApp, LauncherAppKey } from '~/app'
+import { InstanceService } from '~/instance'
 import { ExposeServiceKey, ServiceStateManager, StatefulService } from '~/service'
 
 @ExposeServiceKey(FreesCraftServiceKey)
@@ -30,6 +41,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
   constructor(
     @Inject(LauncherAppKey) app: LauncherApp,
     @Inject(ServiceStateManager) store: ServiceStateManager,
+    @Inject(InstanceService) private readonly instances: InstanceService,
   ) {
     super(
       app,
@@ -139,6 +151,53 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     return mapSummary(this.store.summarize(room))
   }
 
+  async getPack(roomId: string): Promise<FreesCraftPackSummary | null> {
+    await this.initialize()
+    const pack = this.store.latestPack(roomId)
+    return pack ? mapPack(pack) : null
+  }
+
+  async publishPack(
+    roomId: string,
+    instancePath: string,
+    minecraft: string,
+    loader: PackLoader,
+  ): Promise<FreesCraftPackPublishResult> {
+    await this.initialize()
+    await this.assertInstance(instancePath)
+    if (!/^[0-9A-Za-z._+-]{1,32}$/.test(minecraft)) throw new Error('pack_minecraft_invalid')
+    const scan = scanPackDirectory(instancePath)
+    const pack = this.store.publishPack(roomId, { minecraft, loader }, scan.files)
+    await this.reload()
+    return { pack: mapPack(pack), skipped: scan.skipped }
+  }
+
+  async diffPack(roomId: string, instancePath: string): Promise<FreesCraftPackDiff> {
+    await this.initialize()
+    await this.assertInstance(instancePath)
+    const pack = this.store.latestPack(roomId)
+    if (!pack) throw new Error('pack_not_published')
+    verifyPack(pack)
+    const diff = diffPackCore(pack, scanPackDirectory(instancePath))
+    return {
+      ok: diff.ok,
+      missing: diff.entries.filter((entry) => entry.action === 'missing').length,
+      reuse: diff.entries.filter((entry) => entry.action === 'reuse').length,
+      update: diff.entries.filter((entry) => entry.action === 'update').length,
+      missingBytes: diff.missingBytes,
+      reuseBytes: diff.reuseBytes,
+      updateBytes: diff.updateBytes,
+      totalBytes: diff.totalBytes,
+      extra: diff.extra,
+      entries: diff.entries.map((entry) => ({
+        path: entry.path,
+        action: entry.action,
+        reuseFrom: entry.reuseFrom,
+        bytes: entry.bytes,
+      })),
+    }
+  }
+
   async joinWithInvite(code: string): Promise<FreesCraftJoinResult> {
     await this.initialize()
     const joined = this.store.joinWithInvite(code.trim())
@@ -156,6 +215,14 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     await this.reload()
   }
 
+  private async assertInstance(instancePath: string) {
+    const resolved = resolve(instancePath)
+    const state = await this.instances.getSharedInstancesState()
+    if (!state.instances.some((instance) => resolve(instance.path) === resolved)) {
+      throw new Error('instance_not_found')
+    }
+  }
+
   private async reload() {
     const identity = mapIdentity(this.store.getPublicIdentity())
     const list = this.store.listRooms()
@@ -163,6 +230,27 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     this.state.roomsSet(list.rooms.map((room) => mapSummary(room)), list.invalid)
     this.state.initializedSet(true)
     this.state.needsSetupSet(this.store.needsSetup())
+  }
+}
+
+function mapPack(pack: SignedPackManifest): FreesCraftPackSummary {
+  return {
+    roomId: pack.roomId,
+    revision: pack.revision,
+    digest: packDigest(pack),
+    parentDigest: pack.parentDigest,
+    minecraft: pack.minecraft,
+    loader: pack.loader,
+    files: pack.files.map((file) => ({
+      path: file.path,
+      sha256: file.sha256,
+      bytes: file.bytes,
+      side: file.side,
+      required: file.required,
+      redistribution: file.redistribution,
+    })),
+    bytes: pack.files.reduce((sum, file) => sum + file.bytes, 0),
+    createdAt: pack.createdAt,
   }
 }
 

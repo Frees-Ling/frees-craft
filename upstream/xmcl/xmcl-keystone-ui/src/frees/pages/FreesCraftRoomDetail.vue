@@ -271,16 +271,83 @@
         </div>
       </div>
 
-      <div v-else-if="currentTab === 'pack'" class="fc-card">
-        <h2 class="fc-panel-title">整合包</h2>
-        <dl class="fc-kv">
-          <dt>当前发布摘要</dt>
-          <dd class="fc-mono">{{ detail.summary.packDigest === zeroDigest ? '尚未发布' : detail.summary.packDigest }}</dd>
-          <dt>绑定修订</dt>
-          <dd>r{{ detail.summary.revision }}</dd>
-        </dl>
-        <div class="fc-note info" style="margin-top: 16px">
-          整合包草稿、差异清单、合法来源下载与导出将在 D3 批次接入。当前不会上传或修改任何本地实例文件。
+      <div v-else-if="currentTab === 'pack'" class="fc-cols">
+        <div class="fc-card">
+          <div class="fc-toolbar">
+            <h2 class="fc-panel-title" style="margin: 0">整合包</h2>
+            <span class="fc-chip plain">{{ pack ? `r${pack.revision}` : '尚未发布' }}</span>
+            <div style="flex: 1" />
+            <span class="fc-muted" style="font-size: 12px">{{ pack ? formatBytes(pack.bytes) : '' }}</span>
+          </div>
+          <template v-if="pack">
+            <dl class="fc-kv" style="margin-bottom: 14px">
+              <dt>签名摘要</dt>
+              <dd class="fc-mono">{{ pack.digest }}</dd>
+              <dt>Minecraft</dt>
+              <dd>{{ pack.minecraft }} · {{ pack.loader.name }} {{ pack.loader.version }}</dd>
+              <dt>文件数</dt>
+              <dd>{{ pack.files.length }}</dd>
+              <dt>发布时间</dt>
+              <dd>{{ formatTime(pack.createdAt) }}</dd>
+            </dl>
+            <table class="fc-table">
+              <thead><tr><th>路径</th><th>范围</th><th>大小</th><th>SHA-256</th></tr></thead>
+              <tbody>
+                <tr v-for="file in pack.files.slice(0, 60)" :key="file.path">
+                  <td class="fc-mono">{{ file.path }}</td>
+                  <td>{{ file.side }}</td>
+                  <td>{{ formatBytes(file.bytes) }}</td>
+                  <td class="fc-mono" style="font-size: 11px">{{ file.sha256.slice(0, 12) }}…</td>
+                </tr>
+              </tbody>
+            </table>
+            <p v-if="pack.files.length > 60" class="fc-muted" style="font-size: 12px">仅展示前 60 个文件。</p>
+          </template>
+          <p v-else class="fc-muted">这个房间还没有已签名的整合包版本。</p>
+        </div>
+        <div class="fc-card">
+          <h3 class="fc-panel-title">发布与差异</h3>
+          <div class="fc-field">
+            <label for="fc-pack-instance">本机实例</label>
+            <select id="fc-pack-instance" v-model="selectedInstance" class="fc-select" :disabled="!isOwner || !instances.length">
+              <option v-for="instance in instances" :key="instance.path" :value="instance.path">
+                {{ instance.name || instance.path }} · {{ instance.version }}
+              </option>
+            </select>
+            <small>只扫描 mods/config 等共享内容；不会读取存档、设置、截图或光影。</small>
+          </div>
+          <p v-if="!instances.length" class="fc-note">还没有可用的游戏实例。</p>
+          <p v-if="packError" class="fc-error">{{ packError }}</p>
+          <div v-if="isOwner" style="display: flex; gap: 10px; flex-wrap: wrap">
+            <button class="fc-btn" :disabled="publishing || !selectedInstance" @click="publishPack">
+              <FcIcon name="upload" :size="16" />
+              {{ publishing ? '正在扫描并签名…' : '扫描并发布' }}
+            </button>
+            <button class="fc-btn secondary" :disabled="diffing || !selectedInstance || !pack" @click="runDiff">
+              <FcIcon name="file" :size="16" />
+              {{ diffing ? '正在比对…' : '检查本机差异' }}
+            </button>
+          </div>
+          <p v-else class="fc-muted">只有房主可以发布整合包版本。</p>
+          <template v-if="diff">
+            <div class="fc-divider" />
+            <div class="fc-summary-row">
+              <span class="fc-chip success">已就绪 {{ diff.ok }}</span>
+              <span class="fc-chip warning">缺失 {{ diff.missing }}</span>
+              <span class="fc-chip plain">可复用 {{ diff.reuse }}</span>
+              <span class="fc-chip danger">需更新 {{ diff.update }}</span>
+            </div>
+            <p class="fc-muted" style="font-size: 12px; line-height: 1.6">
+              需下载 {{ formatBytes(diff.missingBytes + diff.updateBytes) }} · 可复用 {{ formatBytes(diff.reuseBytes) }} ·
+              多余文件 {{ diff.extra.length }} 个（只隔离，不删除）。
+            </p>
+            <div v-if="diff.extra.length" class="fc-note" style="font-size: 12px">
+              多余文件示例：{{ diff.extra.slice(0, 6).join('、') }}
+            </div>
+          </template>
+          <div class="fc-note info" style="margin-top: 14px">
+            发布只创建签名清单与摘要，不会上传文件或删除本地资源。合法下载源与 P2P 传输在后续批次接入。
+          </div>
         </div>
       </div>
 
@@ -358,15 +425,26 @@ import {
   type FreesCraftHostPolicy,
   type FreesCraftInviteSummary,
   type FreesCraftMember,
+  type FreesCraftPackDiff,
+  type FreesCraftPackSummary,
   type FreesCraftRoomDetail,
   type FreesCraftRules,
+  InstanceServiceKey,
+  InstanceState,
 } from '@xmcl/runtime-api'
 import { useService } from '@/composables/service'
+import { useState } from '@/composables/syncableState'
 import FcIcon from '@/components/frees-craft/FcIcon.vue'
 
 const props = defineProps<{ roomId: string }>()
 const emit = defineEmits<{ back: []; changed: [] }>()
 const service = useService(FreesCraftServiceKey)
+const instanceService = useService(InstanceServiceKey)
+const { state: instanceState } = useState(
+  () => instanceService.getSharedInstancesState(),
+  InstanceState,
+)
+const instances = computed(() => instanceState.value?.instances ?? [])
 
 const detail = ref<FreesCraftRoomDetail | null>(null)
 const loading = ref(false)
@@ -397,6 +475,16 @@ const inviteExpiry = ref<'24h' | '7d' | 'never'>('24h')
 const creatingInvite = ref(false)
 const inviteError = ref('')
 const generatedCode = ref('')
+const pack = ref<FreesCraftPackSummary | null>(null)
+const selectedInstance = ref('')
+const publishing = ref(false)
+const diffing = ref(false)
+const packError = ref('')
+const diff = ref<FreesCraftPackDiff | null>(null)
+
+watch(instances, (list) => {
+  if (!selectedInstance.value && list[0]) selectedInstance.value = list[0].path
+}, { immediate: true })
 
 async function load() {
   loading.value = true
@@ -405,6 +493,7 @@ async function load() {
     detail.value = await service.getRoom(props.roomId)
     Object.assign(rules, detail.value.rules)
     Object.assign(hostPolicy, detail.value.hostPolicy)
+    pack.value = await service.getPack(props.roomId)
   } catch (e: any) {
     error.value = e?.message ?? String(e)
   } finally {
@@ -492,6 +581,55 @@ async function copyText(text: string) {
   } catch {
     windowController.writeClipboard(text)
   }
+}
+
+async function publishPack() {
+  const instance = instances.value.find((candidate: any) => candidate.path === selectedInstance.value)
+  if (!instance) return
+  publishing.value = true
+  packError.value = ''
+  try {
+    const result = await service.publishPack(
+      props.roomId,
+      instance.path,
+      (instance as any).version || '1.20.1',
+      loaderFor(instance),
+    )
+    pack.value = result.pack
+    diff.value = null
+    await load()
+    emit('changed')
+  } catch (e: any) {
+    packError.value = e?.message ?? String(e)
+  } finally {
+    publishing.value = false
+  }
+}
+
+async function runDiff() {
+  diffing.value = true
+  packError.value = ''
+  try {
+    diff.value = await service.diffPack(props.roomId, selectedInstance.value)
+  } catch (e: any) {
+    packError.value = e?.message ?? String(e)
+  } finally {
+    diffing.value = false
+  }
+}
+
+function loaderFor(instance: any): { name: 'vanilla' | 'forge' | 'fabric' | 'neoforge'; version: string } {
+  if (instance.forge) return { name: 'forge', version: instance.forge }
+  if (instance.neoForged) return { name: 'neoforge', version: instance.neoForged }
+  if (instance.fabricLoader) return { name: 'fabric', version: instance.fabricLoader }
+  return { name: 'vanilla', version: instance.version || '' }
+}
+
+function formatBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
 }
 
 const zeroDigest = '0'.repeat(64)

@@ -40,6 +40,11 @@
     - `frees-craft-0.1.0-alpha.3-darwin-arm64.zip` `cb49158159c8dbaa0a5bb6338c80ad659c1c3b9e3e181590a63b4560716f4551`
     - `frees-craft-0.1.0-alpha.3-darwin-x64.zip` `cb68313d02d6fd1a420f58d308f940c74be2f7eae74d631b6bd4b8ae8a3f816a`
   - 首次 x64 打包因开发进程并发重建 `dist` 导致 `index.js` 缺失；停止开发进程后重跑两架构均成功，CI 无此竞争
+- CI / 发布流水线实况：
+  - 根 CI run `47696842464` → success（56s），commit `1a4c88f`
+  - 手动触发 Release run `47696990428`：macOS 任务因私有仓库不能使用 arm64 大运行器立即失败（`macos-14-arm64-us-xl` 不支持），Windows/Linux 继续
+  - 已修正 `release.yml`：macOS 改用 `macos-13` 交叉产出 ARM64+x64；产物收集移到工作区根目录，避免 `upstream/xmcl/upstream/...` 路径错误
+  - 重新触发需要新 commit；发布签名任务仍需仓库 Secret `FREES_UPDATE_SIGNING_KEY`
 - 未完成 / 外部依赖：
   - GitHub Actions 发布需要一个已配置的 `FREES_UPDATE_SIGNING_KEY` secret（本机私钥位于仓库外 `~/.frees-craft/update-signing-key.txt`；自动写入 secret 被权限策略拒绝，需用户授权后执行）
   - 私有仓库 release 下载仍需用户提供 GitHub 令牌；未嵌入任何令牌

@@ -1,6 +1,6 @@
 # Frees Craft — 工程启动包 v1.0
 
-状态：ACTIVE / D1 进行中（2026-12-07）——D0 上游固定与双端手动 SDP 探针已实测；D1 身份与登录名网关已通过真实 1.20.1 离线服务端；完整 GUI 客户端、正版在线与跨公网尚未验证。证据见 `docs/00-d0-verification.md`、`docs/08-d1-identity-gateway.md` 与 `PROGRESS.md`。
+状态：ACTIVE / D2 进行中（2026-12-07）——D0 上游固定与双端手动 SDP 探针已实测；D1 身份与登录名网关已通过真实 1.20.1 离线服务端；D2 房间签名 manifest/邀请/撤销核心逻辑完成。完整 GUI 客户端、正版在线、规则写入、双网络与 UI 尚未验证。证据见 `docs/00-d0-verification.md`、`docs/08-d1-identity-gateway.md`、`docs/09-d2-room-authorization.md` 与 `PROGRESS.md`。
 
 面向可信好友的 Minecraft Java 跨平台启动器二次开发工程。以 XMCL 为母体，目标是无需自建公网服务器、无需 Radmin VPN、无需公开大厅的私密联机；玩家电脑按需运行游戏服务端，持久化房间、统一整合包、版本化存档与授权迁移均以本地优先和 P2P 为原则。
 

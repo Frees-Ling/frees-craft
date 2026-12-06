@@ -4,6 +4,7 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { loadOrCreateIdentity, publicIdentity } from '../../p2p-probe/src/identity.ts'
+import { createRoom, manifestHash, verifyRoomManifest } from '../../rooms/src/room.ts'
 import { headlessLogin } from './headlessClient.ts'
 import { startLoginGateway } from './gateway.ts'
 
@@ -44,6 +45,13 @@ export interface D1CheckResult {
   gatewayImpersonationRejected: boolean
   gatewayDecisions: unknown[]
   serverLogTail: string[]
+  room: {
+    roomId: string
+    revision: number
+    authMode: string
+    gameName: string
+    manifestHash: string
+  }
 }
 
 export async function runD1Check(options: D1CheckOptions): Promise<D1CheckResult> {
@@ -51,6 +59,9 @@ export async function runD1Check(options: D1CheckOptions): Promise<D1CheckResult
   const timeoutMs = options.timeoutMs ?? 180_000
   const java = options.java ?? 'java'
   const identity = loadOrCreateIdentity(options.identityDir)
+  const manifest = createRoom(identity)
+  verifyRoomManifest(manifest)
+  const expectedGameName = manifest.members[0].gameName
   const workDir = options.workDir ?? mkdtempSync(join(tmpdir(), 'frees-d1-'))
   mkdirSync(workDir, { recursive: true })
   const keepWorkDir = options.keepWorkDir ?? Boolean(options.workDir)
@@ -72,7 +83,7 @@ export async function runD1Check(options: D1CheckOptions): Promise<D1CheckResult
   server.stderr?.on('data', collect)
 
   const gateway = await startLoginGateway({
-    expectedGameName: identity.gameName,
+    expectedGameName,
     upstreamPort: port,
     listenPort: 0,
   })
@@ -127,6 +138,13 @@ export async function runD1Check(options: D1CheckOptions): Promise<D1CheckResult
       gatewayImpersonationRejected,
       gatewayDecisions: gateway.decisions,
       serverLogTail: log.slice(-40),
+      room: {
+        roomId: manifest.roomId,
+        revision: manifest.revision,
+        authMode: manifest.authMode,
+        gameName: expectedGameName,
+        manifestHash: manifestHash(manifest),
+      },
     }
     return result
   } finally {

@@ -2,7 +2,7 @@
 
 - 目标：ACTIVE
 - 日期：2026-12-07
-- 当前阶段：D1 ACTIVE（身份 + 登录名网关 + 真实 1.20.1 离线服务端已通过；完整 Java GUI 客户端与正版在线模式未测）；D0 PASS
+- 当前阶段：D2 ACTIVE（房间 manifest/邀请/成员撤销核心逻辑完成并接入 D1 网关；传输、UI、规则写入与双网络未完成）；D0 PASS，D1 部分验收
 - 上游：`Voxelum/x-minecraft-launcher` @ `60df9b32e7197a94ac3c3ed3915da2e66bed8c05`，v0.75.0，MIT，vendored 于 `upstream/xmcl`
 - 远端：https://github.com/Frees-Ling/frees-craft（private）；仅推送该私有仓库
 - 当前提交：`d611d95`（D0 实现 `11dc1ea` + CI 修复 `d611d95`）
@@ -62,12 +62,33 @@
   - 保留正版开关，不伪造令牌；离线模式不视为游戏授权
 - 下一项具体任务：D2 房间 manifest + 邀请/授权 + 将认证结果传入网关；两真实网络端到端。
 
-## 下一步（D2）
+## D2 检查点（2026-12-07，核心逻辑）
 
-1. 实现房间 manifest（房主签名、revision、成员 deviceId/gameName/角色、authMode、packDigest、规则）。
-2. 邀请码高熵凭据与成员授权/撤销；手动 SDP token 与邀请绑定。
-3. 设备认证完成后把 remote gameName 传给网关，拒绝未授权/已撤销设备。
-4. 房主规则写入 `server.properties`/Game Rules；两真实网络设备完整流程测试。
+- 时间 / 阶段 / commit：2026-12-07 / D2 ACTIVE（部分） / 待提交
+- 完成的代码与文档：
+  - `tools/rooms/src/room.ts`：房主签名 manifest、canonical JSON、修订链、邀请码、`authorizeJoin`、设备/邀请撤销
+  - `tools/rooms/src/room.test.ts`：8 个安全/授权用例
+  - D1 `d1Check` 改为从签名 manifest 读取期望 gameName，并记录 roomId/revision/manifestHash
+  - `docs/09-d2-room-authorization.md`
+- 执行命令及真实结果：
+  - `pnpm exec vitest run tools/rooms/src/room.test.ts` → 8 passed
+  - `pnpm test` → 6 files / 22 tests passed（约 28s）
+  - `pnpm d1:check ...` → EXIT 0；manifest 驱动的网关仍通过真实服务端 UUID 与冒名拒绝
+  - `pnpm exec tsc --noEmit` → EXIT 0
+  - GitHub Actions run `47682175247` → success
+- 未通过测试 / 实机缺口：
+  - 邀请/manifest 尚未绑定 P2P 会话；无 UI；规则未写入 server.properties；无两真实网络端到端；邀请单次使用/管理员代批/所有权转让未实现
+- 阻塞与处理决定：
+  - 无公共列表/发现接口，符合私密房间约束
+  - 邀请为房主签名能力，默认 24h 过期；设备撤销优先于旧邀请
+- 下一项具体任务：session 层组合 `frees-auth` + `authorizeJoin` + 网关；规则映射；最小房间 UI；双网络实测。
+
+## 下一步（D2 剩余）
+
+1. 设备认证后校验 `roomId` + manifest/invite，把远端固定 gameName 交给网关；未授权/撤销即断开。
+2. 房间规则映射 `server.properties`/Game Rules，签名发布后停服重启。
+3. 最小 UI：创建房间、邀请码、加入、成员与撤销。
+4. 两台真实网络设备（无额外 VPN）完整流程与失败诊断。
 
 ## 检查点模板
 

@@ -27,6 +27,9 @@ describe('D1 real vanilla server check', () => {
       expect(result.ok, result.serverLogTail.join('\n')).toBe(true)
       expect(result.loginThroughGateway.name).toBe(result.identity.gameName)
       expect(result.loginThroughGateway.uuid).toBe(result.identity.offlineUuid)
+      expect(result.room.gameName).toBe(result.identity.gameName)
+      expect(result.room.roomId).toMatch(/^[a-f0-9]{32}$/)
+      expect(result.room.revision).toBe(1)
       expect(result.directImpersonationAccepted).toBe(true)
       expect(result.gatewayImpersonationRejected).toBe(true)
       expect(result.gatewayDecisions).toContainEqual(expect.objectContaining({

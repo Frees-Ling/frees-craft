@@ -6,7 +6,7 @@ import {
   verifyWithPublicKey,
   type IdentityFile,
   type PublicIdentity,
-} from '../../p2p-probe/src/identity.ts'
+} from '../identity.ts'
 
 /**
  * Owner-signed room manifest and invite capabilities (D2 core).

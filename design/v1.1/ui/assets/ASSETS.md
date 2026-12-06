@@ -1,0 +1,42 @@
+# 自绘 SVG 资产
+
+本目录的 logo、线性图标和三幅世界插画均为本次原创矢量几何设计，无外部图标库或网络图片。图标统一 24×24、stroke=currentColor、1.65px 线宽；使用 SVG 组件或构建时 sprite，避免将外部 SVG 当可执行 HTML 注入。装饰性图标 aria-hidden，按钮保留文本或 aria-label。房间封面是风格示例，不是游戏实景。
+
+- `icons/home.svg`
+- `icons/world.svg`
+- `icons/box.svg`
+- `icons/users.svg`
+- `icons/settings.svg`
+- `icons/plus.svg`
+- `icons/join.svg`
+- `icons/play.svg`
+- `icons/chevron.svg`
+- `icons/down.svg`
+- `icons/more.svg`
+- `icons/lock.svg`
+- `icons/network.svg`
+- `icons/monitor.svg`
+- `icons/archive.svg`
+- `icons/refresh.svg`
+- `icons/check.svg`
+- `icons/download.svg`
+- `icons/upload.svg`
+- `icons/copy.svg`
+- `icons/folder.svg`
+- `icons/shield.svg`
+- `icons/clock.svg`
+- `icons/terminal.svg`
+- `icons/file.svg`
+- `icons/warning.svg`
+- `icons/close.svg`
+- `icons/search.svg`
+- `icons/user.svg`
+- `icons/link.svg`
+- `icons/moon.svg`
+- `icons/edit.svg`
+- `icons/stop.svg`
+- `icons/info.svg`
+- `icons/back.svg`
+- `icons/minus.svg`
+- `icons/trash.svg`
+- `icons/sun.svg`

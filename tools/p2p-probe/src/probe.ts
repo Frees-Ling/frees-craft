@@ -15,14 +15,14 @@ import {
 } from '../../../upstream/xmcl/packages/multiplayer-core/lib/peer.ts'
 import type { MultiplayerLogger } from '../../../upstream/xmcl/packages/multiplayer-core/lib/logger.ts'
 import type { LocalLanServer } from '../../../upstream/xmcl/packages/multiplayer-core/lib/localNetwork.ts'
-import { authChannelLabel, authProtocol, startInitiatorAuth, startResponderAuth, type AuthResult } from './auth.ts'
+import { authChannelLabel, authProtocol, startInitiatorAuth, startResponderAuth, type AuthResult } from '../../../upstream/xmcl/packages/frees-craft/src/auth.ts'
 import {
   loadOrCreateIdentity,
   publicIdentity,
   readIdentity,
   type IdentityFile,
   type PublicIdentity,
-} from './identity.ts'
+} from '../../../upstream/xmcl/packages/frees-craft/src/identity.ts'
 import { createProbeLocalNetwork, type ProbeLocalNetwork } from './localNetwork.ts'
 import { createProbePeerConnectionProvider } from './provider.ts'
 import {
@@ -30,10 +30,10 @@ import {
   authorizeHost,
   authorizeLocalGuest,
   authorizePeer,
-} from '../../rooms/src/session.ts'
-import { verifyRoomManifest, type SignedRoomManifest } from '../../rooms/src/room.ts'
-import { startLoginGateway, type LoginGateway } from '../../game-gateway/src/gateway.ts'
-import { buildLoginAttempt } from '../../game-gateway/src/gateway.ts'
+} from '../../../upstream/xmcl/packages/frees-craft/src/rooms/session.ts'
+import { verifyRoomManifest, type SignedRoomManifest } from '../../../upstream/xmcl/packages/frees-craft/src/rooms/room.ts'
+import { startLoginGateway, type LoginGateway } from '../../../upstream/xmcl/packages/frees-craft/src/game/gateway.ts'
+import { buildLoginAttempt } from '../../../upstream/xmcl/packages/frees-craft/src/game/gateway.ts'
 
 /**
  * D0 two-end connectivity probe.

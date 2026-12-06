@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { defaultRules } from './room.ts'
-import { mergeServerProperties, roomToServerConfig } from './serverProperties.ts'
+import { defaultRules } from '../../../upstream/xmcl/packages/frees-craft/src/rooms/room.ts'
+import { mergeServerProperties, roomToServerConfig } from '../../../upstream/xmcl/packages/frees-craft/src/rooms/serverProperties.ts'
 
 describe('room rules -> server settings', () => {
   it('maps offline/online mode and game rules without granting OP', () => {

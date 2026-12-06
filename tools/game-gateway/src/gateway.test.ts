@@ -1,8 +1,8 @@
 import { createServer, type Server } from 'node:net'
 import { connect } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
-import { buildLoginAttempt, startLoginGateway, type LoginGateway } from './gateway.ts'
-import { buildHandshake } from './protocol.ts'
+import { buildLoginAttempt, startLoginGateway, type LoginGateway } from '../../../upstream/xmcl/packages/frees-craft/src/game/gateway.ts'
+import { buildHandshake } from '../../../upstream/xmcl/packages/frees-craft/src/game/protocol.ts'
 
 let gateway: LoginGateway | undefined
 let upstream: Server | undefined

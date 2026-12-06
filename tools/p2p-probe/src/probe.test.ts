@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, describe, expect, it } from 'vitest'
-import { createIdentity } from './identity.ts'
-import { createInvite, createRoom } from '../../rooms/src/room.ts'
+import { createIdentity } from '../../../upstream/xmcl/packages/frees-craft/src/identity.ts'
+import { createInvite, createRoom } from '../../../upstream/xmcl/packages/frees-craft/src/rooms/room.ts'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
 const script = join(root, 'tools/p2p-probe/src/probe.ts')

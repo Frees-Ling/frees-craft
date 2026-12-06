@@ -11,3 +11,6 @@ node_modules/
 *.log
 .local/
 worlds/
+
+# V1.1 source package (copied to design/v1.1)
+Frees-Craft-V1.1/

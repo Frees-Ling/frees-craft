@@ -2,8 +2,8 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { startInitiatorAuth, startResponderAuth } from './auth.ts'
-import { createIdentity } from './identity.ts'
+import { startInitiatorAuth, startResponderAuth } from '../../../upstream/xmcl/packages/frees-craft/src/auth.ts'
+import { createIdentity } from '../../../upstream/xmcl/packages/frees-craft/src/identity.ts'
 
 class FakeChannel {
   label = 'frees-auth'

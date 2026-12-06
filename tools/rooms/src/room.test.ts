@@ -2,7 +2,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { createIdentity, publicIdentity, type IdentityFile } from '../../p2p-probe/src/identity.ts'
+import { createIdentity, publicIdentity, type IdentityFile } from '../../../upstream/xmcl/packages/frees-craft/src/identity.ts'
 import {
   authorizeJoin,
   createInvite,
@@ -13,7 +13,7 @@ import {
   verifyInvite,
   verifyRoomManifest,
   type SignedRoomManifest,
-} from './room.ts'
+} from '../../../upstream/xmcl/packages/frees-craft/src/rooms/room.ts'
 
 function identity(name: string): IdentityFile {
   return createIdentity(mkdtempSync(join(tmpdir(), 'frees-room-')), { gameName: name })

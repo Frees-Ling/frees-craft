@@ -10,7 +10,7 @@ import {
   readIdentity,
   signWithIdentity,
   verifyWithPublicKey,
-} from './identity.ts'
+} from '../../../upstream/xmcl/packages/frees-craft/src/identity.ts'
 
 function tempDir() {
   return mkdtempSync(join(tmpdir(), 'frees-identity-'))

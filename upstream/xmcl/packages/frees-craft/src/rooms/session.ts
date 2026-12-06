@@ -1,5 +1,5 @@
-import type { AuthResult } from '../../p2p-probe/src/auth.ts'
-import { publicIdentity, type IdentityFile } from '../../p2p-probe/src/identity.ts'
+import type { AuthResult } from '../auth.ts'
+import { publicIdentity, type IdentityFile } from '../identity.ts'
 import {
   authorizeJoin,
   verifyRoomManifest,

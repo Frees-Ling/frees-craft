@@ -3,11 +3,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { loadOrCreateIdentity, publicIdentity } from '../../p2p-probe/src/identity.ts'
-import { createRoom, manifestHash, verifyRoomManifest } from '../../rooms/src/room.ts'
-import { mergeServerProperties, roomToServerConfig } from '../../rooms/src/serverProperties.ts'
-import { headlessLogin } from './headlessClient.ts'
-import { startLoginGateway } from './gateway.ts'
+import { loadOrCreateIdentity, publicIdentity } from '../../../upstream/xmcl/packages/frees-craft/src/identity.ts'
+import { createRoom, manifestHash, verifyRoomManifest } from '../../../upstream/xmcl/packages/frees-craft/src/rooms/room.ts'
+import { mergeServerProperties, roomToServerConfig } from '../../../upstream/xmcl/packages/frees-craft/src/rooms/serverProperties.ts'
+import { headlessLogin } from '../../../upstream/xmcl/packages/frees-craft/src/game/headlessClient.ts'
+import { startLoginGateway } from '../../../upstream/xmcl/packages/frees-craft/src/game/gateway.ts'
 
 /**
  * D1 real-server check.

@@ -67,6 +67,7 @@ type OkMessage = {
 }
 
 export interface AuthResult {
+  roomId: string
   remote: PublicIdentity
   initiatorId: string
   responderId: string
@@ -143,6 +144,7 @@ export function startInitiatorAuth(
           if (!responder) throw new AuthError('auth_unexpected_ok')
           if (ok.deviceId !== responder.deviceId) throw new AuthError('auth_ok_device_mismatch')
           succeed({
+            roomId,
             remote: responder,
             initiatorId: local.deviceId,
             responderId: responder.deviceId,
@@ -225,6 +227,7 @@ export function startResponderAuth(
           }
           send(channel, { t: 'ok', v: 1, deviceId: local.deviceId } satisfies OkMessage)(fail)
           succeed({
+            roomId,
             remote: hello.device,
             initiatorId: hello.device.deviceId,
             responderId: local.deviceId,

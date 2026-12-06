@@ -1,11 +1,13 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createSocket } from 'node:dgram'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, describe, expect, it } from 'vitest'
+import { createIdentity } from './identity.ts'
+import { createInvite, createRoom } from '../../rooms/src/room.ts'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
 const script = join(root, 'tools/p2p-probe/src/probe.ts')
@@ -102,6 +104,13 @@ describe('two-end manual SDP probe', () => {
     const exchange = join(temp, 'exchange')
     const identityA = join(temp, 'identity-a')
     const identityB = join(temp, 'identity-b')
+    mkdirSync(exchange, { recursive: true })
+    const owner = createIdentity(identityA, { gameName: 'FreesHost' })
+    createIdentity(identityB, { gameName: 'FreesGuest' })
+    const manifest = createRoom(owner)
+    const { code: inviteCode } = createInvite(manifest, owner)
+    const manifestFile = join(exchange, 'manifest.json')
+    writeFileSync(manifestFile, JSON.stringify(manifest, null, 2))
     const gamePort = await freeTcpPortOnBothLoopbacks()
     let icePortA = await freeUdpPort()
     let icePortB = await freeUdpPort()
@@ -113,6 +122,8 @@ describe('two-end manual SDP probe', () => {
       '--identity-dir', identityB,
       '--name', 'FreesGuest',
       '--local-test',
+      '--manifest', manifestFile,
+      '--invite', inviteCode,
       '--port', String(gamePort),
       '--ice-port', String(icePortB),
       '--timeout', '60000',
@@ -124,6 +135,8 @@ describe('two-end manual SDP probe', () => {
       '--identity-dir', identityA,
       '--name', 'FreesHost',
       '--local-test',
+      '--manifest', manifestFile,
+      '--invite', inviteCode,
       '--port', String(gamePort),
       '--ice-port', String(icePortA),
       '--timeout', '60000',
@@ -149,6 +162,9 @@ describe('two-end manual SDP probe', () => {
     expect(answerResult.remote.gameName).toBe('FreesHost')
     expect(offerResult.remote.deviceId).toBe(answerResult.identity.deviceId)
     expect(answerResult.remote.deviceId).toBe(offerResult.identity.deviceId)
+    expect(offerResult.authorization.remote).toMatchObject({ gameName: 'FreesGuest', role: 'member' })
+    expect(answerResult.authorization.local).toMatchObject({ gameName: 'FreesGuest', provisional: true })
+    expect(answerResult.authorization.remote).toMatchObject({ gameName: 'FreesHost', role: 'owner', canHost: true })
     expect(offerResult.bridgeOutboundConnections).toBeGreaterThanOrEqual(1)
     expect(answerResult.selectedCandidate).not.toBeNull()
     expect(offerResult.tokenBytes.local).toBeGreaterThan(100)

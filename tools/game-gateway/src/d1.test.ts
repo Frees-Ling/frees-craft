@@ -32,6 +32,8 @@ describe('D1 real vanilla server check', () => {
       expect(result.room.revision).toBe(1)
       expect(result.directImpersonationAccepted).toBe(true)
       expect(result.gatewayImpersonationRejected).toBe(true)
+      expect(result.observedGameRules.keepInventory).toBe('true')
+      expect(result.observedGameRules.difficulty?.toLowerCase()).toBe('normal')
       expect(result.gatewayDecisions).toContainEqual(expect.objectContaining({
         result: 'rejected',
         reason: 'game_name_mismatch',

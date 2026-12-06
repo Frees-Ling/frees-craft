@@ -31,13 +31,30 @@
   - 不在成员表 → 必须提供未过期、未撤销、同房间、房主签名的邀请；gameName 不得与其他成员冲突；返回 `provisional: true` 的成员记录，供房主在下一次修订中固化。
   - 已撤销设备一律拒绝。
 
-## 3. 已实测
+## 3. 会话组合与规则映射
+
+`tools/rooms/src/session.ts` 把 D0 设备认证结果与 D2 授权组合：
+
+- `authorizePeer(manifest, auth, { inviteCode })`：主机侧校验认证绑定的 roomId 与 manifest 一致，再按成员表/邀请授权远端，返回 `expectedGameName`。
+- `authorizeHost(manifest, auth)`：客机侧校验所选主机是成员、公钥/名字一致且 `canHost=true`。
+- `assertLocalHost` / `authorizeLocalGuest`：连接建立前先检查本机资格，避免无谓建连。
+- D0 探针已支持 `--manifest <file>`、`--invite <code>`：认证通过后双方执行上述检查，结果写入 `authorization.local/remote`。集成测试证明“设备认证 + 房间授权 + TCP 桥”在同一条路径上工作。
+
+`tools/rooms/src/serverProperties.ts` 将签名规则映射到服务端：
+
+- `authMode=official-online → online-mode=true`；`offline-private → false`
+- pvp / difficulty / gamemode / max-players 合并进 `server.properties`，保留注释与无关键，拒绝换行注入
+- `keepInventory` 输出为 Game Rule；`allowCheats` 不自动授予 OP（命令权限由 ops 明确管理）
+- D1 真实服务端检查用该映射生成 `server.properties`，并在服务端就绪后通过控制台执行 `gamerule keepInventory <value>`，再查询确认
+- 实测查询结果：`keepInventory=true`、`difficulty=Normal`（与签名规则一致）；若不下发 Game Rule，真实服务端保持默认 `false`，检查会失败
+
+## 4. 已实测
 
 ```sh
-pnpm exec vitest run tools/rooms/src/room.test.ts
-# 8 passed
+pnpm exec vitest run tools/rooms/src
+# 3 files / 15 tests passed
 pnpm test
-# 6 files / 22 tests passed（含 D0 双端、D1 真实服务端）
+# 8 files / 30 tests passed（含 D0/D2 双端、D1 真实服务端）
 ```
 
 覆盖：创建/验签、规则与成员篡改拒绝、修订链 previousHash、错误 owner、重复 deviceId/gameName、邀请角色/能力绑定、过期/篡改/跨房间/撤销邀请、已列成员免邀请、名字冲突、设备撤销后旧邀请失效、owner 不可被撤销。
@@ -49,18 +66,18 @@ D1 真实服务端检查已改为：
 3. 真实 1.20.1 服务端签发 UUID 与身份一致；冒名仍被网关拒绝；
 4. 结果记录 `roomId/revision/authMode/manifestHash`。
 
-## 4. 未完成（D2 验收缺口）
+## 5. 未完成（D2 验收缺口）
 
-- 邀请/成员表尚未绑定到 P2P 连接：D0 的 `frees-auth` 结果需要与 `authorizeJoin` 组合，连接只在双方 roomId、成员授权一致时建立。
 - 无 UI：房间创建/邀请/成员管理/撤销/规则编辑未实现。
-- 房间规则尚未写入 `server.properties` 与 Game Rules；PVP/难度/作弊的真实游戏内验证未做。
+- `server.properties` 与 Game Rules 已映射并在真实服务端启动时应用/查询；尚未在游戏内验证 PVP 战斗与作弊权限的实际效果。
 - 无两台真实网络电脑的端到端测试；仍只有本机回环。
 - 邀请单次使用、频率限制、房主离线时管理员审批、所有权双签名转让未实现。
+- 网关与房间会话尚未嵌入 XMCL runtime；当前由探针/CLI 驱动。
 - 公共大厅被明确排除：本模块没有任何房间发现/列表接口。
 
-## 5. 下一步
+## 6. 下一步
 
-1. `session` 层：设备认证通过后校验 `roomId` + manifest/invite，把远端 gameName 交给网关；未授权/已撤销立即断开。
-2. 房间规则 → `server.properties` 映射与签名发布；停服改规则后再启动。
-3. 最小 UI：创建房间、生成邀请码、粘贴邀请加入、成员/撤销列表。
-4. 两台真实网络设备（无额外 VPN）完成完整流程；失败时显示 ICE/不可达诊断。
+1. 最小 UI：创建房间、生成邀请码、粘贴邀请加入、成员/撤销、规则编辑。
+2. 规则写入后停服重启与 Game Rules 下发；真实游戏内 PVP/难度验证。
+3. 两台真实网络设备（无额外 VPN）完成完整流程；失败时显示 ICE/不可达诊断。
+4. 将 session/gateway 嵌入 XMCL runtime 与受限 IPC，替换 CLI 驱动。

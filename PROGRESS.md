@@ -67,17 +67,19 @@
 - 时间 / 阶段 / commit：2026-12-07 / D2 ACTIVE（部分） / 待提交
 - 完成的代码与文档：
   - `tools/rooms/src/room.ts`：房主签名 manifest、canonical JSON、修订链、邀请码、`authorizeJoin`、设备/邀请撤销
-  - `tools/rooms/src/room.test.ts`：8 个安全/授权用例
-  - D1 `d1Check` 改为从签名 manifest 读取期望 gameName，并记录 roomId/revision/manifestHash
+  - `tools/rooms/src/session.ts`：`authorizePeer` / `authorizeHost` / `assertLocalHost` / `authorizeLocalGuest`
+  - `tools/rooms/src/serverProperties.ts`：规则 → `online-mode`/pvp/难度/模式/人数 + keepInventory Game Rule
+  - D0 探针支持 `--manifest`/`--invite`，认证后执行房间授权并记录 `authorization`
+  - D1 `d1Check` 从签名 manifest 读取期望 gameName，并用规则映射生成 `server.properties`
   - `docs/09-d2-room-authorization.md`
 - 执行命令及真实结果：
-  - `pnpm exec vitest run tools/rooms/src/room.test.ts` → 8 passed
-  - `pnpm test` → 6 files / 22 tests passed（约 28s）
-  - `pnpm d1:check ...` → EXIT 0；manifest 驱动的网关仍通过真实服务端 UUID 与冒名拒绝
+  - `pnpm exec vitest run tools/rooms/src` → 3 files / 15 tests passed
+  - `pnpm exec vitest run tools/p2p-probe/src/probe.test.ts` → 1 passed（认证 + 邀请授权 + TCP 36 字节往返）
+  - `pnpm test` → 8 files / 30 tests passed（约 29s）
+  - `pnpm d1:check ...` → EXIT 0；manifest 驱动网关通过真实服务端 UUID 与冒名拒绝；`server.properties` 按规则生成，启动后下发 Game Rule，查询到 `keepInventory=true`、`difficulty=Normal`
   - `pnpm exec tsc --noEmit` → EXIT 0
-  - GitHub Actions run `47682175247` → success
 - 未通过测试 / 实机缺口：
-  - 邀请/manifest 尚未绑定 P2P 会话；无 UI；规则未写入 server.properties；无两真实网络端到端；邀请单次使用/管理员代批/所有权转让未实现
+  - 无 UI；PVP/作弊权限未在游戏内实测；无两真实网络端到端；邀请单次使用/管理员代批/所有权转让未实现；未嵌入 XMCL runtime
 - 阻塞与处理决定：
   - 无公共列表/发现接口，符合私密房间约束
   - 邀请为房主签名能力，默认 24h 过期；设备撤销优先于旧邀请

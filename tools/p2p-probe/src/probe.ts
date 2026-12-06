@@ -25,6 +25,13 @@ import {
 } from './identity.ts'
 import { createProbeLocalNetwork, type ProbeLocalNetwork } from './localNetwork.ts'
 import { createProbePeerConnectionProvider } from './provider.ts'
+import {
+  assertLocalHost,
+  authorizeHost,
+  authorizeLocalGuest,
+  authorizePeer,
+} from '../../rooms/src/session.ts'
+import { verifyRoomManifest, type SignedRoomManifest } from '../../rooms/src/room.ts'
 
 /**
  * D0 two-end connectivity probe.
@@ -61,6 +68,10 @@ interface ProbeResult {
   bridgeOutboundConnections: number
   selectedCandidate: unknown
   tokenBytes: { local: number; remote: number }
+  authorization?: {
+    local?: { deviceId: string; gameName: string; role: string; provisional?: boolean }
+    remote?: { deviceId: string; gameName: string; role: string; canHost?: boolean }
+  }
   elapsedMs: number
   timestamp: string
 }
@@ -89,7 +100,10 @@ function runIdentity(args: Args) {
 async function runOffer(args: Args) {
   const exchange = prepareExchange(args, 'offer')
   const identity = loadIdentityForRun(args)
-  const roomId = stringFlag(args, 'room', defaultRoomId)
+  const manifest = loadRoomManifest(args)
+  const roomId = manifest ? manifest.roomId : stringFlag(args, 'room', defaultRoomId)
+  const inviteCode = optionalString(args, 'invite')
+  const localAuthorization = manifest ? assertLocalHost(manifest, identity) : undefined
   const port = portFlag(args, 'port', defaultPort)
   const localTest = booleanFlag(args, 'local-test')
   const timeout = numberFlag(args, 'timeout', 60_000)
@@ -151,10 +165,18 @@ async function runOffer(args: Args) {
 
     const authResult = await withTimeout(auth, timeout, 'auth_timeout')
     await withTimeout(metadataOpen, timeout, 'metadata_timeout')
+    const peerAuthorization = manifest
+      ? authorizePeer(manifest, authResult, { inviteCode })
+      : undefined
     logger.emit({
       level: 'info',
       event: 'probe.authenticated',
-      data: { remoteDeviceId: authResult.remote.deviceId, remoteGameName: authResult.remote.gameName },
+      data: {
+        remoteDeviceId: authResult.remote.deviceId,
+        remoteGameName: authResult.remote.gameName,
+        authorized: Boolean(peerAuthorization),
+        provisional: peerAuthorization?.provisional,
+      },
     })
 
     peer.sendLan(port, 'Frees Craft D0 Probe')
@@ -175,6 +197,21 @@ async function runOffer(args: Args) {
       bridgeOutboundConnections: localNetwork.outboundConnections,
       selectedCandidate: selectedCandidate ?? null,
       tokenBytes: { local: offerToken.length, remote: answerToken.trim().length },
+      authorization: manifest
+        ? {
+            local: localAuthorization
+              ? { deviceId: localAuthorization.deviceId, gameName: localAuthorization.gameName, role: localAuthorization.role }
+              : undefined,
+            remote: peerAuthorization
+              ? {
+                  deviceId: peerAuthorization.member.deviceId,
+                  gameName: peerAuthorization.member.gameName,
+                  role: peerAuthorization.member.role,
+                  canHost: peerAuthorization.member.canHost,
+                }
+              : undefined,
+          }
+        : undefined,
       elapsedMs: Date.now() - startedAt,
       timestamp: new Date().toISOString(),
     })
@@ -188,7 +225,10 @@ async function runOffer(args: Args) {
 async function runAnswer(args: Args) {
   const exchange = prepareExchange(args, 'answer')
   const identity = loadIdentityForRun(args)
-  const roomId = stringFlag(args, 'room', defaultRoomId)
+  const manifest = loadRoomManifest(args)
+  const roomId = manifest ? manifest.roomId : stringFlag(args, 'room', defaultRoomId)
+  const inviteCode = optionalString(args, 'invite')
+  const localAuthorization = manifest ? authorizeLocalGuest(manifest, identity, inviteCode) : undefined
   const port = portFlag(args, 'port', defaultPort)
   const localTest = booleanFlag(args, 'local-test')
   const timeout = numberFlag(args, 'timeout', 60_000)
@@ -260,6 +300,16 @@ async function runAnswer(args: Args) {
 
     const authResult = await withTimeout(authReady, timeout, 'auth_timeout')
     await withTimeout(metadataOpen, timeout, 'metadata_timeout')
+    const hostAuthorization = manifest ? authorizeHost(manifest, authResult) : undefined
+    logger.emit({
+      level: 'info',
+      event: 'probe.authorized',
+      data: {
+        hostDeviceId: hostAuthorization?.deviceId,
+        hostGameName: hostAuthorization?.gameName,
+        hostCanHost: hostAuthorization?.canHost,
+      },
+    })
 
     const lan = await withTimeout(lanReceived, timeout, 'lan_timeout')
     logger.emit({ level: 'info', event: 'probe.lan_received', data: { port: lan.port, motd: lan.motd } })
@@ -290,6 +340,26 @@ async function runAnswer(args: Args) {
       bridgeOutboundConnections: localNetwork.outboundConnections,
       selectedCandidate: selectedCandidate ?? null,
       tokenBytes: { local: answerToken.length, remote: offerToken.trim().length },
+      authorization: manifest
+        ? {
+            local: localAuthorization
+              ? {
+                  deviceId: localAuthorization.member.deviceId,
+                  gameName: localAuthorization.member.gameName,
+                  role: localAuthorization.member.role,
+                  provisional: localAuthorization.provisional,
+                }
+              : undefined,
+            remote: hostAuthorization
+              ? {
+                  deviceId: hostAuthorization.deviceId,
+                  gameName: hostAuthorization.gameName,
+                  role: hostAuthorization.role,
+                  canHost: hostAuthorization.canHost,
+                }
+              : undefined,
+          }
+        : undefined,
       elapsedMs: Date.now() - startedAt,
       timestamp: new Date().toISOString(),
     })
@@ -404,6 +474,14 @@ async function roundTrip(host: string, port: number, payload: Buffer, timeout: n
       reject(error)
     })
   })
+}
+
+function loadRoomManifest(args: Args): SignedRoomManifest | undefined {
+  const path = optionalString(args, 'manifest')
+  if (!path) return undefined
+  const parsed = JSON.parse(readFileSync(resolve(path), 'utf8')) as SignedRoomManifest
+  verifyRoomManifest(parsed)
+  return parsed
 }
 
 function loadIdentityForRun(args: Args): IdentityFile {
@@ -551,6 +629,9 @@ Usage:
 
 Options:
   --room <id>        Shared room binding (default: ${defaultRoomId})
+  --manifest <file>  Owner-signed room manifest; overrides --room and enables
+                     D2 member/invite authorization after device authentication
+  --invite <code>    FR1 invite code presented to the manifest owner
   --port <n>         Minecraft LAN port to bridge (default: ${defaultPort})
   --ice-port <n>     Single UDP mux port, must differ per process (offer 35565, answer 35566)
   --stun <url>       Optional STUN URL, e.g. stun:stun.l.google.com:19302

@@ -27,7 +27,9 @@ jobs:
           - name: windows-x64
             os: windows-latest
           - name: macos-arm64-x64
-            os: macos-13
+            # Private repos cannot use the arm64 macOS label; the Intel image
+            # cross-builds both DMG/ZIP architectures.
+            os: macos-15-intel
           - name: linux-x64-arm64
             os: ubuntu-latest
     runs-on: ${{ matrix.os }}

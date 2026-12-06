@@ -431,6 +431,10 @@ export interface FreesCraftService {
     worldName: string,
     confirmRestore: boolean,
   ): Promise<{ backup?: string }>
+  /** Advertise the newest signed world snapshot over the authenticated peer. */
+  shareWorldSnapshot(roomId: string): Promise<FreesCraftSnapshotSummary>
+  /** Download and verify the host's advertised world snapshot into the local store. */
+  syncWorldSnapshot(roomId: string): Promise<FreesCraftSnapshotSummary>
   /** Snapshot the world owned by this room's real server, which must be stopped. */
   createServerSnapshot(
     roomId: string,

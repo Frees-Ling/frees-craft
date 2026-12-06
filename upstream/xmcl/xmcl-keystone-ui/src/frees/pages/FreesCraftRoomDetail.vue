@@ -512,6 +512,16 @@
             新主机必须已持有最终快照，否则拒绝接受。
           </div>
           <div class="fc-divider" />
+          <h3 class="fc-panel-title">跨设备世界快照</h3>
+          <p class="fc-muted" style="font-size: 12px">
+            复用同一个已认证 P2P 文件通道，按内容哈希传输世界对象；全部对象校验通过后才写入本地快照库。
+          </p>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap">
+            <button class="fc-btn secondary" :disabled="snapshotBusy" @click="shareWorldSnapshot">共享最新快照</button>
+            <button class="fc-btn" :disabled="snapshotBusy || !isSessionReady" @click="syncWorldSnapshot">从主机同步世界快照</button>
+          </div>
+          <p v-if="snapshotInfo" class="fc-muted" style="margin-top: 8px">{{ snapshotInfo }}</p>
+          <div class="fc-divider" />
           <h3 class="fc-panel-title">房间服务端</h3>
           <div class="fc-summary-row">
             <span class="fc-chip" :class="serverStatusClass">{{ serverStatusLabel }}</span>
@@ -746,6 +756,7 @@ const confirmedStopped = ref(false)
 const serverSnapshotConfirmed = ref(false)
 const snapshotBusy = ref(false)
 const snapshotError = ref('')
+const snapshotInfo = ref('')
 const hostStatus = ref<FreesCraftHostStatus | null>(null)
 const handoffTarget = ref('')
 const handoffToken = ref('')
@@ -1003,6 +1014,35 @@ async function createSnapshot() {
     snapshotNote.value = ''
     snapshots.value = await service.listSnapshots(props.roomId)
     emit('changed')
+  } catch (e: any) {
+    snapshotError.value = e?.message ?? String(e)
+  } finally {
+    snapshotBusy.value = false
+  }
+}
+
+async function shareWorldSnapshot() {
+  snapshotBusy.value = true
+  snapshotError.value = ''
+  snapshotInfo.value = ''
+  try {
+    const snapshot = await service.shareWorldSnapshot(props.roomId)
+    snapshotInfo.value = `已共享快照 #${snapshot.sequence}（${snapshot.files} 个对象，${formatBytes(snapshot.bytes)}）。`
+  } catch (e: any) {
+    snapshotError.value = e?.message ?? String(e)
+  } finally {
+    snapshotBusy.value = false
+  }
+}
+
+async function syncWorldSnapshot() {
+  snapshotBusy.value = true
+  snapshotError.value = ''
+  snapshotInfo.value = ''
+  try {
+    const snapshot = await service.syncWorldSnapshot(props.roomId)
+    snapshotInfo.value = `已同步并校验快照 #${snapshot.sequence}（${snapshot.files} 个对象，${formatBytes(snapshot.bytes)}）。`
+    snapshots.value = await service.listSnapshots(props.roomId)
   } catch (e: any) {
     snapshotError.value = e?.message ?? String(e)
   } finally {

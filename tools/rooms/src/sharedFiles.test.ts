@@ -30,6 +30,24 @@ describe('peer shared files', () => {
     await expect(shared.open('mods/missing.jar')).rejects.toThrow('share_file_missing')
   })
 
+  it('serves additional roots under an explicit virtual prefix', async () => {
+    const root = tempDir()
+    const world = tempDir()
+    mkdirSync(join(world, 'ab'), { recursive: true })
+    writeFileSync(join(world, 'ab', 'hash'), 'object')
+    const shared = createNodeSharedFiles(root, [{ prefix: 'world-objects/', root: world }])
+    const readable = await shared.open('world-objects/ab/hash')
+    const chunks: Buffer[] = []
+    await new Promise<void>((resolve, reject) => {
+      readable.onData((data) => chunks.push(Buffer.from(data)))
+      readable.onClose(resolve)
+      readable.onError(reject)
+      readable.resume()
+    })
+    expect(Buffer.concat(chunks).toString()).toBe('object')
+    await expect(shared.open('world-objects/../../secret')).rejects.toThrow()
+  })
+
   it('rejects a symlink that escapes the instance root', async () => {
     const root = tempDir()
     const outside = tempDir()

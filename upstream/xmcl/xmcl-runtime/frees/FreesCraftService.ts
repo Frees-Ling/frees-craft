@@ -31,6 +31,10 @@ import {
   createWorldSnapshot,
   listSnapshots as listWorldSnapshots,
   restoreWorldSnapshot,
+  verifySnapshot,
+  verifySnapshotManifest,
+  readSnapshot,
+  snapshotDigest,
   createHostLease,
   updateCommittedSnapshot,
   createHandoffProposal,
@@ -88,6 +92,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from 'node:fs'
 import { totalmem } from 'node:os'
 import { createServer } from 'node:net'
@@ -108,6 +113,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
   private readonly store: FreesCraftStore
   private session: { manual: ManualPeer; network: ProbeLocalNetwork; roomId: string } | undefined
   private packShare: { roomId: string; instancePath: string; pack: SignedPackManifest } | undefined
+  private worldShare: { roomId: string; snapshot: SignedWorldSnapshot; digest: string } | undefined
   private serverRuntime: {
     roomId: string
     process: ServerProcess
@@ -794,6 +800,11 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     await this.closeSessionInternal()
     const network = createProbeLocalNetwork({ bindAddress: '127.0.0.1', connectAddress: '127.0.0.1' })
     const share = this.packShare?.roomId === roomId ? this.packShare : undefined
+    const world = this.worldShare?.roomId === roomId ? this.worldShare : undefined
+    const worldRoots = world
+      ? [{ prefix: 'world-objects/', root: join(this.worldStore(roomId), 'objects') }]
+      : []
+    const shareRoot = share?.instancePath ?? this.getAppDataPath('worlds', roomId)
     const manual = createManualPeer({
       identity: this.store.getIdentity(),
       roomId,
@@ -801,7 +812,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       localNetwork: network,
       icePort: 35_565,
       logger: this.sessionLogger(),
-      sharedFiles: share ? createNodeSharedFiles(share.instancePath) : undefined,
+      sharedFiles: share || world ? createNodeSharedFiles(shareRoot, worldRoots) : undefined,
       getSharedManifest: () => this.sharedManifest(roomId),
     })
     this.session = { manual, network, roomId }
@@ -1086,6 +1097,110 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     return { snapshot: this.mapSnapshot(created.snapshot, created.digest) }
   }
 
+  async shareWorldSnapshot(roomId: string): Promise<FreesCraftSnapshotSummary> {
+    await this.initialize()
+    const room = this.store.getRoom(roomId)
+    const summary = this.store.summarize(room)
+    if (!summary.canHost && summary.localRole !== 'owner') throw new Error('host_not_authorized')
+    const latest = listWorldSnapshots(this.worldStore(roomId))[0]
+    if (!latest) throw new Error('snapshot_not_found')
+    const snapshot = readSnapshot(latest.file)
+    verifySnapshot(this.worldStore(roomId), snapshot, true)
+    this.worldShare = { roomId, snapshot, digest: latest.digest }
+    if (this.session?.roomId === roomId) {
+      const manifest = this.sharedManifest(roomId)
+      if (manifest) this.session.manual.share(manifest)
+    }
+    return this.mapSnapshot(snapshot, latest.digest)
+  }
+
+  async syncWorldSnapshot(roomId: string): Promise<FreesCraftSnapshotSummary> {
+    await this.initialize()
+    const session = this.session
+    if (!session || session.roomId !== roomId) throw new Error('session_not_started')
+    const room = this.store.getRoom(roomId)
+    await withTimeout(session.manual.auth, 30_000, 'session_not_authenticated')
+    const shared = await withTimeout(session.manual.fetchShare(), 30_000, 'pack_share_timeout') as any
+    const world = shared?.freesWorld as { digest?: string; snapshot?: SignedWorldSnapshot } | undefined
+    const snapshot = world?.snapshot
+    if (!snapshot) throw new Error('world_share_missing')
+    verifySnapshotManifest(snapshot)
+    const digest = snapshotDigest(snapshot)
+    if (world?.digest && world.digest !== digest) throw new Error('world_digest_mismatch')
+    if (snapshot.roomId !== roomId) throw new Error('world_room_mismatch')
+    if (snapshot.packDigest !== room.manifest.packDigest) throw new Error('world_pack_mismatch')
+    const authorized = room.manifest.members.some((member) =>
+      member.publicKey === snapshot.hostPublicKey &&
+      member.canHost &&
+      !room.manifest.revokedDeviceIds.includes(member.deviceId))
+    if (!authorized) throw new Error('world_host_not_authorized')
+    const store = this.worldStore(roomId)
+    const objects = join(store, 'objects')
+    mkdirSync(objects, { recursive: true, mode: 0o700 })
+    const tempDir = join(store, '.transfer')
+    mkdirSync(tempDir, { recursive: true, mode: 0o700 })
+    let tempFile = ''
+    try {
+      for (const file of snapshot.files) {
+        if (!/^[a-f0-9]{64}$/.test(file.sha256) || file.bytes < 0 || file.bytes > 2 * 1024 * 1024 * 1024) {
+          throw new Error('world_object_invalid')
+        }
+        const target = join(objects, file.sha256.slice(0, 2), file.sha256)
+        if (existsSync(target) && statSync(target).size === file.bytes && hashFile(target, 'sha256') === file.sha256) continue
+        mkdirSync(join(objects, file.sha256.slice(0, 2)), { recursive: true, mode: 0o700 })
+        tempFile = join(tempDir, `${file.sha256}.part`)
+        rmSync(tempFile, { force: true })
+        const stream = createWriteStream(tempFile, { mode: 0o600 })
+        const overflow = Promise.withResolvers<never>()
+        let received = 0
+        const sink = {
+          write: (data: ArrayBuffer) => {
+            received += data.byteLength
+            if (received > file.bytes) {
+              overflow.reject(new Error('world_object_too_large'))
+              return false
+            }
+            return stream.write(Buffer.from(data))
+          },
+          end: () => stream.end(),
+          destroy: (error: Error) => stream.destroy(error),
+          onDrain: (listener: () => void) => { stream.once('drain', listener) },
+        }
+        try {
+          await Promise.race([
+            session.manual.downloadShared(`world-objects/${file.sha256.slice(0, 2)}/${file.sha256}`, sink as any),
+            overflow.promise,
+          ])
+        } catch (error) {
+          stream.destroy()
+          session.manual.close()
+          throw error
+        }
+        await new Promise<void>((resolveDone, rejectDone) => {
+          stream.once('finish', resolveDone)
+          stream.once('error', rejectDone)
+        })
+        if (statSync(tempFile).size !== file.bytes || hashFile(tempFile, 'sha256') !== file.sha256) {
+          throw new Error(`world_object_verify_failed:${file.sha256}`)
+        }
+        renameSync(tempFile, target)
+        tempFile = ''
+      }
+      verifySnapshot(store, snapshot, true)
+      const snapshotDir = join(store, 'snapshots')
+      mkdirSync(snapshotDir, { recursive: true, mode: 0o700 })
+      const snapshotFile = join(snapshotDir, `${String(snapshot.sequence).padStart(8, '0')}-${digest.slice(0, 16)}.json`)
+      if (!existsSync(snapshotFile)) {
+        writeFileSync(snapshotFile, `${JSON.stringify(snapshot, null, 2)}\n`, { mode: 0o600 })
+      }
+      rmSync(tempDir, { recursive: true, force: true })
+      return this.mapSnapshot(snapshot, digest)
+    } catch (error) {
+      if (tempFile) rmSync(tempFile, { force: true })
+      throw error
+    }
+  }
+
   async createServerSnapshot(
     roomId: string,
     note: string,
@@ -1241,17 +1356,30 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
   }
 
   private sharedManifest(roomId: string) {
-    const share = this.packShare
-    if (!share || share.roomId !== roomId) return undefined
+    const share = this.packShare?.roomId === roomId ? this.packShare : undefined
+    const world = this.worldShare?.roomId === roomId ? this.worldShare : undefined
+    if (!share && !world) return undefined
+    const files: Array<{ path: string; size: number; hashes: { sha256: string } }> = []
+    if (share) {
+      for (const file of share.pack.files) {
+        files.push({ path: file.path, size: file.bytes, hashes: { sha256: file.sha256 } })
+      }
+    }
+    if (world) {
+      for (const file of world.snapshot.files) {
+        files.push({
+          path: `world-objects/${file.sha256.slice(0, 2)}/${file.sha256}`,
+          size: file.bytes,
+          hashes: { sha256: file.sha256 },
+        })
+      }
+    }
     return {
-      runtime: { minecraft: share.pack.minecraft },
-      files: share.pack.files.map((file) => ({
-        path: file.path,
-        size: file.bytes,
-        hashes: { sha256: file.sha256 },
-      })),
-      fingerprint: packDigest(share.pack),
-      freesPack: share.pack,
+      runtime: { minecraft: share?.pack.minecraft ?? '1.20.1' },
+      files,
+      fingerprint: share ? packDigest(share.pack) : world?.digest,
+      ...(share ? { freesPack: share.pack } : {}),
+      ...(world ? { freesWorld: { digest: world.digest, snapshot: world.snapshot } } : {}),
     } as any
   }
 

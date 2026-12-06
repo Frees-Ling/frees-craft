@@ -58,6 +58,20 @@
           <div>最近游玩<b>{{ formatTime(instance.lastPlayedDate) }}</b></div>
         </div>
         <p class="fc-mono fc-muted" style="margin: 0; overflow-wrap: anywhere">{{ instance.path }}</p>
+        <div class="fc-field" style="margin-top: 12px">
+          <label :for="`fc-mem-${instance.path}`">最大内存（MB）</label>
+          <input
+            :id="`fc-mem-${instance.path}`"
+            class="fc-input"
+            type="number"
+            min="512"
+            max="65536"
+            step="256"
+            :value="instance.maxMemory ?? 2048"
+            :disabled="savingMemory === instance.path"
+            @change="saveMemory(instance, $event)"
+          >
+        </div>
         <div style="display: flex; gap: 8px; margin-top: 12px">
           <button class="fc-btn ghost" :disabled="logBusy" @click="openLog(instance.path)">
             <FcIcon name="file" :size="16" />
@@ -122,6 +136,24 @@ const logBusy = ref(false)
 const logError = ref('')
 const logText = ref('')
 const logPath = ref('')
+const savingMemory = ref('')
+
+async function saveMemory(instance: any, event: Event) {
+  const input = event.target as HTMLInputElement
+  const value = Math.max(512, Math.min(65536, Math.floor(Number(input.value) || 2048)))
+  input.value = String(value)
+  savingMemory.value = instance.path
+  createError.value = ''
+  try {
+    await service.editInstance({ instancePath: instance.path, maxMemory: value })
+    await revalidate()
+    message.value = `已将 ${instance.name || instance.path} 的最大内存设为 ${value} MB。`
+  } catch (e: any) {
+    createError.value = e?.message ?? String(e)
+  } finally {
+    savingMemory.value = ''
+  }
+}
 
 async function openLog(instancePath: string) {
   logOpen.value = true

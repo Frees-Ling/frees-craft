@@ -544,8 +544,8 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
           : undefined,
         launcherName: 'Frees Craft',
         launcherBrand: 'Frees Craft',
-        minMemory: 512,
-        maxMemory: 2048,
+        minMemory: instance.minMemory ?? 512,
+        maxMemory: instance.maxMemory ?? 2048,
       })
       if (!pid) throw new Error('game_launch_failed')
       this.state.clientSet(pid)

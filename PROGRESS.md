@@ -45,6 +45,9 @@
   - 手动触发 Release run `47696990428`：macOS 任务因私有仓库不能使用 arm64 大运行器立即失败（`macos-14-arm64-us-xl` 不支持），Windows/Linux 继续
   - 已修正 `release.yml`：macOS 改用 `macos-13` 交叉产出 ARM64+x64；产物收集移到工作区根目录；Electron 工具缓存移出 ESM 仓库（Linux 的 `icon-tool.js` 因根 `type: module` 被当作 ESM，报 `require is not defined`）
   - 重新触发需要新 commit；发布签名任务仍需仓库 Secret `FREES_UPDATE_SIGNING_KEY`
+  - 第二次 Release run `47696990428`：Windows x64 job success（NSIS + portable 完成），Linux 因 ESM/CommonJS 缓存路径失败，macOS 运行器取消
+  - 安全审计发现并修复：P2P 包写入父目录 canonicalize、实际接收字节上限与恶意主机断链；发布版本严格 semver 校验并经环境变量传入签名步骤
+  - 第三次 Release run `47697691206`（修复缓存与 runner 上下文后）已排队执行
 - 未完成 / 外部依赖：
   - GitHub Actions 发布需要一个已配置的 `FREES_UPDATE_SIGNING_KEY` secret（本机私钥位于仓库外 `~/.frees-craft/update-signing-key.txt`；自动写入 secret 被权限策略拒绝，需用户授权后执行）
   - 私有仓库 release 下载仍需用户提供 GitHub 令牌；未嵌入任何令牌

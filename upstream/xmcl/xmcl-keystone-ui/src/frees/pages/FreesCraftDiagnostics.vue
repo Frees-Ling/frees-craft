@@ -60,9 +60,15 @@
             <div class="fc-list-icon"><FcIcon name="network" :size="18" /></div>
             <div class="fc-grow">
               <strong>P2P 会话</strong>
-              <span>手动 SDP + 设备认证运行时批处理尚未接入桌面会话</span>
+              <span v-if="session && session.status !== 'idle'">
+                {{ session.role === 'host' ? '主机' : '成员' }} · {{ session.remoteGameName || '等待认证' }}
+                <template v-if="session.joinPort"> · 代理端口 {{ session.joinPort }}</template>
+              </span>
+              <span v-else>手动 SDP + 设备认证；主机为每个成员建立独立网关与 TCP 代理</span>
             </div>
-            <span class="fc-chip plain">未连接</span>
+            <span class="fc-chip" :class="session?.status === 'authorized' ? 'success' : session && session.status !== 'idle' ? 'warning' : 'plain'">
+              {{ session && session.status !== 'idle' ? session.status : '未连接' }}
+            </span>
           </div>
           <div class="fc-list-item">
             <div class="fc-list-icon"><FcIcon name="clock" :size="18" /></div>

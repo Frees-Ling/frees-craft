@@ -3,6 +3,21 @@
 All notable changes to the Frees Craft launcher are recorded here. Development
 specification versions (V1.x) are not application versions.
 
+## 0.1.0-alpha.5 — 2026-12-07
+
+- Per-member P2P gateways and TCP proxies: an authenticated guest joins the
+  host world through a loopback proxy bound to that member's game name.
+- Signed world snapshot exchange over the same peer file channel, with object
+  size/hash checks and verification before the snapshot enters the local store.
+- Modpack export to MRPACK, launcher-directory import (PCL/HMCL/MultiMC/Prism),
+  and instance search/open/rename/duplicate/delete with confirmation.
+- Resource center for resource packs and shaders with Modrinth search/install.
+- Download Center showing the active runtime task with real progress.
+- Repair resolves the actual loader version (e.g. 1.20.1-fabric0.16.14) after
+  refreshing local version metadata.
+- Server packs can only write allowlisted content directories, sources are
+  hash-checked, and eula/server.properties are rewritten afterwards.
+
 ## 0.1.0-alpha.4 — 2026-12-07
 
 - Dynamic Minecraft and loader version lists from VersionMetadataService

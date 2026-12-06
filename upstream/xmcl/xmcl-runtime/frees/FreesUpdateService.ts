@@ -55,7 +55,7 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
     const storedToken = await this.app.secretStorage.get(secretService, secretAccount).catch(() => undefined)
     const effectiveToken = (token?.trim() || storedToken?.trim() || '')
     const currentVersion = this.app.version === '0.0.0'
-      ? (process.env.FREES_CRAFT_VERSION ?? '0.1.0-alpha.4')
+      ? (process.env.FREES_CRAFT_VERSION ?? '0.1.0-alpha.5')
       : this.app.version
     const base: FreesUpdateCheckResult = {
       currentVersion,

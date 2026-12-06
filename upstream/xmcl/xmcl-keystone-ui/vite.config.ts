@@ -1,5 +1,5 @@
 import vue from '@vitejs/plugin-vue'
-import { readdirSync } from 'fs'
+import { readdirSync, readFileSync } from 'fs'
 import type { LengthValue } from 'lightningcss'
 import { join, resolve } from 'path'
 import AutoImport from 'unplugin-auto-import/vite'
@@ -23,6 +23,9 @@ export default defineConfig({
   },
   root: join(rootDir, './src'),
   base: '', // has to set to empty string so the html assets path will be relative
+  define: {
+    __FREES_VERSION__: JSON.stringify(readFileSync(resolve(rootDir, '../../../VERSION'), 'utf8').trim()),
+  },
   build: {
     // Vite 8 treats `rollupOptions` as an alias of `rolldownOptions` and,
     // when both are set, the latter wins and silently drops the former's

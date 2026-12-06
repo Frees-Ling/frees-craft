@@ -1,455 +1,377 @@
 <template>
   <div>
-    <div class="fc-page-head">
+    <div class="ui-page-head">
       <div>
-        <h1>游戏实例</h1>
-        <p>复用启动器底层实例、版本与 Java 能力；实例本身仍由本机管理。</p>
+        <h1>游戏库</h1>
+        <p>{{ instances.length }} 个游戏实例</p>
       </div>
-      <div class="fc-head-actions">
-        <input v-model="newName" class="fc-input" style="width: 180px" maxlength="60" placeholder="实例名称">
-        <select v-model="versionType" class="fc-select" style="width: 96px">
-          <option value="release">正式版</option>
-          <option value="snapshot">快照</option>
-          <option value="all">全部</option>
-        </select>
-        <input v-model="versionQuery" class="fc-input" style="width: 110px" placeholder="搜索版本">
-        <select v-model="newVersion" class="fc-select" style="width: 130px">
-          <option v-for="version in filteredVersions" :key="version.id" :value="version.id">{{ version.id }}</option>
-        </select>
-        <select v-model="newLoader" class="fc-select" style="width: 118px">
-          <option value="vanilla">原版</option>
-          <option value="fabric">Fabric</option>
-          <option value="forge">Forge</option>
-          <option value="neoforge">NeoForge</option>
-        </select>
-        <select
-          v-if="newLoader !== 'vanilla' && loaderVersions.length"
-          v-model="loaderVersion"
-          class="fc-select"
-          style="width: 170px"
-        >
-          <option v-for="version in loaderVersions" :key="version" :value="version">{{ version }}</option>
-        </select>
-        <input
-          v-else-if="newLoader !== 'vanilla'"
-          v-model="loaderVersion"
-          class="fc-input"
-          style="width: 160px"
-          maxlength="64"
-          :placeholder="loaderLoading ? '读取加载器版本…' : loaderError || '加载器版本'"
-        >
-        <button class="fc-btn" :disabled="creating || !newVersion || !newName.trim() || (newLoader !== 'vanilla' && !loaderVersion.trim())" @click="createInstance">
-          <FcIcon name="download" :size="16" />
-          {{ creating ? '正在下载并安装…' : '创建实例' }}
-        </button>
-        <label class="fc-btn secondary" style="cursor: pointer">
-          <FcIcon name="upload" :size="16" />
-          导入整合包
+      <div class="ui-page-actions">
+        <button class="ui-btn secondary" @click="launcherDialog = true"><FcIcon name="folder" :size="15" />导入</button>
+        <label class="ui-btn secondary" style="cursor: pointer">
+          <FcIcon name="upload" :size="15" />导入整合包
           <input type="file" accept=".zip,.mrpack" hidden @change="importModpackFile">
         </label>
-        <button class="fc-btn secondary" :disabled="creating" @click="importLauncherDirectory">
-          <FcIcon name="folder" :size="16" />
-          导入启动器目录
-        </button>
-        <input v-model="instanceQuery" class="fc-input" style="width: 150px" placeholder="搜索实例">
+        <button class="ui-btn primary" @click="showWizard = true"><FcIcon name="plus" :size="15" />安装游戏</button>
       </div>
     </div>
-    <p v-if="message" class="fc-note info">{{ message }}</p>
-    <p v-if="createError" class="fc-error">{{ createError }}</p>
-    <p v-if="java.length" class="fc-muted" style="font-size: 12px">
-      本机 Java：{{ java.map((record) => `${record.majorVersion ?? '?'} · ${record.path}`).join('；') }}
-    </p>
-    <p v-else class="fc-muted" style="font-size: 12px">
-      尚未检测到可用 Java；启动游戏前需要 Java 17+，可在实例安装过程中由底层 Java 服务下载。
-    </p>
 
-    <p v-if="error" class="fc-error">{{ error.message }}</p>
-    <div v-if="isValidating && !state" class="fc-loading">正在读取本机实例…</div>
+    <div class="library-toolbar">
+      <div class="ui-search">
+        <FcIcon name="search" :size="15" />
+        <input v-model="query" class="ui-input" placeholder="搜索游戏">
+      </div>
+      <select v-model="sort" class="ui-select" style="width: 130px">
+        <option value="recent">最近游玩</option>
+        <option value="name">名称</option>
+        <option value="created">安装时间</option>
+      </select>
+      <span style="flex: 1" />
+      <button class="ui-icon-btn" :class="{ active: view === 'grid' }" title="网格视图" @click="view = 'grid'"><FcIcon name="box" :size="16" /></button>
+      <button class="ui-icon-btn" :class="{ active: view === 'list' }" title="列表视图" @click="view = 'list'"><FcIcon name="file" :size="16" /></button>
+    </div>
 
-    <div v-if="instances.length" class="fc-grid">
-      <article v-for="instance in filteredInstances" :key="instance.path" class="fc-card">
-        <div class="fc-world-top">
-          <div class="fc-world-thumb" style="background: #eaf1ff; display: grid; place-items: center">
-            <FcIcon name="box" :size="28" style="color: var(--fc-primary)" />
+    <p v-if="message" class="ui-note info" style="margin-bottom: 12px">{{ message }}</p>
+    <p v-if="error" class="ui-note danger" style="margin-bottom: 12px">{{ error }}</p>
+
+    <div v-if="filtered.length && view === 'grid'" class="game-grid">
+      <article v-for="instance in filtered" :key="instance.path" class="game-card" @click="openDetail(instance)">
+        <div class="game-cover">
+          <img :src="coverFor(instance)" alt="">
+          <span class="ui-chip" :class="loaderChipClass(instance)">{{ loaderName(instance) }}</span>
+          <button class="ui-btn primary play-fab" :disabled="busyPath === instance.path" :title="'启动游戏'" @click.stop="launch(instance)">
+            <FcIcon name="play" :size="17" />
+          </button>
+        </div>
+        <div class="game-meta">
+          <div class="game-name">
+            <strong>{{ instance.name || '未命名游戏' }}</strong>
+            <span>{{ instance.version || instance.runtime?.minecraft || '未知版本' }}</span>
           </div>
-          <div class="fc-world-title">
-            <h3>{{ instance.name || '未命名实例' }}</h3>
-            <p>{{ instance.version || '未知版本' }} · {{ loaderName(instance) }}</p>
+          <div class="game-more">
+            <button class="ui-icon-btn" aria-label="更多操作" @click.stop="menuPath = menuPath === instance.path ? '' : instance.path">
+              <FcIcon name="more" :size="16" />
+            </button>
+            <div v-if="menuPath === instance.path" class="ui-menu right" @click.stop>
+              <button @click="openRename(instance)"><FcIcon name="edit" :size="14" />重命名</button>
+              <button @click="openMemory(instance)"><FcIcon name="settings" :size="14" />内存与设置</button>
+              <button @click="duplicate(instance)"><FcIcon name="copy" :size="14" />复制实例</button>
+              <button @click="openDirectory(instance)"><FcIcon name="folder" :size="14" />打开目录</button>
+              <hr>
+              <button @click="repair(instance)"><FcIcon name="check" :size="14" />校验修复</button>
+              <button @click="exportPack(instance)"><FcIcon name="download" :size="14" />导出整合包</button>
+              <hr>
+              <button class="danger" @click="askDelete(instance)"><FcIcon name="trash" :size="14" />删除</button>
+            </div>
           </div>
         </div>
-        <div class="fc-world-meta">
-          <div>实例类型<b>{{ instance.edition === 'bedrock' ? '基岩版' : 'Java 版' }}</b></div>
-          <div>最近游玩<b>{{ formatTime(instance.lastPlayedDate) }}</b></div>
+        <div class="game-status">
+          <span class="ui-chip" :class="instance.lastPlayedDate ? 'plain' : 'brand'">{{ instance.lastPlayedDate ? relativeTime(instance.lastPlayedDate) : '尚未游玩' }}</span>
+          <span class="ui-dim">{{ instance.maxMemory ? `${instance.maxMemory} MB` : '自动内存' }}</span>
         </div>
-        <p class="fc-mono fc-muted" style="margin: 0; overflow-wrap: anywhere">{{ instance.path }}</p>
-        <div class="fc-field" style="margin-top: 12px">
-          <label :for="`fc-mem-${instance.path}`">最大内存（MB）</label>
-          <input
-            :id="`fc-mem-${instance.path}`"
-            class="fc-input"
-            type="number"
-            min="512"
-            max="65536"
-            step="256"
-            :value="instance.maxMemory ?? 2048"
-            :disabled="savingMemory === instance.path"
-            @change="saveMemory(instance, $event)"
-          >
-        </div>
-        <div style="display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap">
-          <button class="fc-btn" :disabled="launchingPath === instance.path" @click="launchGame(instance.path)">
-            <FcIcon name="play" :size="16" />
-            {{ launchingPath === instance.path ? '启动中…' : '启动游戏' }}
-          </button>
-          <button class="fc-btn ghost" :disabled="logBusy" @click="openLog(instance.path)">
-            <FcIcon name="file" :size="16" />
-            {{ logBusy ? '读取中…' : '查看 latest.log' }}
-          </button>
-          <button class="fc-btn ghost" @click="openMods(instance.path)">
-            <FcIcon name="box" :size="16" />
-            模组
-          </button>
-          <button class="fc-btn ghost" :disabled="exportingPath === instance.path" @click="exportInstance(instance.path)">
-            <FcIcon name="download" :size="16" />
-            {{ exportingPath === instance.path ? '导出中…' : '导出 MRPACK' }}
-          </button>
-          <button class="fc-btn ghost" :disabled="repairingPath === instance.path" @click="repairInstance(instance)">
-            {{ repairingPath === instance.path ? '校验中…' : '校验修复' }}
-          </button>
-          <button class="fc-btn ghost" @click="openInstanceDirectory(instance.path)">打开目录</button>
-          <button class="fc-btn ghost" @click="renameInstance(instance)">重命名</button>
-          <button class="fc-btn ghost" @click="duplicateInstance(instance.path)">复制</button>
-          <button class="fc-btn ghost" @click="deleteInstance(instance)">删除</button>
-        </div>
+        <button class="ui-btn secondary full" :disabled="busyPath === instance.path" @click.stop="launch(instance)">
+          <FcIcon name="play" :size="15" />{{ busyPath === instance.path ? '正在启动…' : '启动游戏' }}
+        </button>
       </article>
     </div>
 
-    <div v-else-if="!isValidating" class="fc-empty">
-      <img :src="empty" alt="">
-      <h3>还没有游戏实例</h3>
-      <p>使用上方动态版本列表创建原版或加载器实例；安装、Java 与版本服务来自启动器底层。</p>
-    </div>
-
-    <div v-if="logOpen" class="fc-overlay" role="dialog" aria-modal="true" aria-labelledby="fc-log-title" @click.self="logOpen = false">
-      <div class="fc-modal" style="max-width: 900px">
-        <div class="fc-modal-head">
-          <div>
-            <h2 id="fc-log-title">游戏日志</h2>
-            <p class="fc-mono" style="font-size: 11px; overflow-wrap: anywhere">{{ logPath }}</p>
+    <div v-else-if="filtered.length" class="ui-card" style="overflow: hidden">
+      <div class="ui-list">
+        <div v-for="instance in filtered" :key="instance.path" class="ui-list-row" style="cursor: pointer" @click="openDetail(instance)">
+          <img :src="coverFor(instance)" alt="" class="list-cover">
+          <div class="ui-grow" style="min-width: 0">
+            <strong style="display: block; font-size: 13px">{{ instance.name || '未命名游戏' }}</strong>
+            <span class="ui-dim" style="font-size: 11.5px">{{ instance.version || '未知版本' }} · {{ loaderName(instance) }}</span>
           </div>
-          <button class="fc-icon-btn" aria-label="关闭" @click="logOpen = false"><FcIcon name="close" /></button>
+          <span class="ui-chip">{{ instance.lastPlayedDate ? relativeTime(instance.lastPlayedDate) : '尚未游玩' }}</span>
+          <button class="ui-btn primary" :disabled="busyPath === instance.path" @click.stop="launch(instance)">
+            <FcIcon name="play" :size="15" />启动
+          </button>
+          <button class="ui-icon-btn" aria-label="更多操作" @click.stop="menuPath = menuPath === instance.path ? '' : instance.path"><FcIcon name="more" :size="16" /></button>
+          <div v-if="menuPath === instance.path" class="ui-menu right" style="top: 44px" @click.stop>
+            <button @click="openRename(instance)">重命名</button>
+            <button @click="openMemory(instance)">内存与设置</button>
+            <button @click="duplicate(instance)">复制实例</button>
+            <button @click="openDirectory(instance)">打开目录</button>
+            <button @click="repair(instance)">校验修复</button>
+            <button @click="exportPack(instance)">导出整合包</button>
+            <button class="danger" @click="askDelete(instance)">删除</button>
+          </div>
         </div>
-        <p v-if="logError" class="fc-error">{{ logError }}</p>
-        <pre v-else class="fc-log" style="max-height: 60vh">{{ logText || '日志为空。' }}</pre>
       </div>
     </div>
 
-    <div v-if="modsOpen" class="fc-overlay" role="dialog" aria-modal="true" aria-labelledby="fc-mods-title" @click.self="modsOpen = false">
-      <div class="fc-modal" style="max-width: 960px">
-        <div class="fc-modal-head">
-          <div>
-            <h2 id="fc-mods-title">模组管理</h2>
-            <p class="fc-mono" style="font-size: 11px; overflow-wrap: anywhere">{{ modsPath }}</p>
-          </div>
-          <button class="fc-icon-btn" aria-label="关闭" @click="modsOpen = false"><FcIcon name="close" /></button>
+    <div v-else class="ui-empty">
+      <img :src="emptyImage" alt="">
+      <h3>{{ instances.length ? '没有匹配的游戏' : '游戏库是空的' }}</h3>
+      <p>{{ instances.length ? '换个关键词试试。' : '安装原版 Minecraft，或创建带 Fabric、Forge、NeoForge 的实例。' }}</p>
+      <button v-if="!instances.length" class="ui-btn primary" style="margin-top: 8px" @click="showWizard = true">安装游戏</button>
+    </div>
+
+    <div v-if="menuPath" class="menu-scrim" @click="menuPath = ''" />
+
+    <InstanceInstallWizard v-if="showWizard" @close="showWizard = false" @created="onInstalled" />
+
+    <div v-if="launcherDialog" class="ui-overlay" @click.self="launcherDialog = false">
+      <div class="ui-dialog" role="dialog" aria-modal="true">
+        <div class="ui-dialog-head">
+          <div><h2>导入已有启动器</h2><p>支持 PCL、HMCL、MultiMC、Prism 的游戏目录。</p></div>
+          <button class="ui-icon-btn" aria-label="关闭" @click="launcherDialog = false"><FcIcon name="close" /></button>
         </div>
-        <div style="display: flex; gap: 8px; align-items: center">
-          <input v-model="modsQuery" class="fc-input" placeholder="搜索 Modrinth 模组" @keyup.enter="searchMods">
-          <button class="fc-btn" :disabled="modsBusy || !modsQuery.trim()" @click="searchMods">
-            <FcIcon name="search" :size="16" />
-            {{ modsBusy ? '搜索中…' : '搜索' }}
+        <div class="ui-dialog-body">
+          <div class="ui-field">
+            <label for="launcher-path">启动器目录</label>
+            <input id="launcher-path" v-model="launcherPath" class="ui-input" placeholder="/path/to/.minecraft 或实例目录">
+          </div>
+          <p v-if="importError" class="ui-error">{{ importError }}</p>
+        </div>
+        <div class="ui-dialog-actions">
+          <button class="ui-btn secondary" @click="launcherDialog = false">取消</button>
+          <button class="ui-btn primary" :disabled="!launcherPath.trim() || importing" @click="importLauncherDirectory">
+            {{ importing ? '正在导入…' : '导入' }}
           </button>
         </div>
-        <p v-if="modsError" class="fc-error">{{ modsError }}</p>
-        <div v-if="modsResults.length" class="fc-list" style="max-height: 240px; overflow: auto; margin-top: 10px">
-          <div v-for="hit in modsResults" :key="hit.projectId" class="fc-list-item">
-            <div class="fc-grow">
-              <strong>{{ hit.title }}</strong>
-              <span>{{ hit.description }} · {{ hit.author }} · {{ hit.downloads }} 次下载</span>
-            </div>
-            <button class="fc-btn ghost" :disabled="modsBusy" @click="installMod(hit.projectId)">安装</button>
-          </div>
-        </div>
-        <div class="fc-divider" />
-        <div class="fc-toolbar">
-          <h3 class="fc-panel-title" style="margin: 0">已安装模组</h3>
-          <span class="fc-chip plain">{{ localMods.length }} 个</span>
-        </div>
-        <p v-if="!localMods.length" class="fc-muted">这个实例还没有本地模组。</p>
-        <table v-else class="fc-table">
-          <thead><tr><th>名称</th><th>ID</th><th>版本</th><th>状态</th><th /></tr></thead>
-          <tbody>
-            <tr v-for="mod in localMods" :key="mod.path">
-              <td>{{ modName(mod) }}</td>
-              <td class="fc-mono" style="font-size: 11px">{{ modId(mod) }}</td>
-              <td>{{ modVersion(mod) }}</td>
-              <td>{{ modEnabled(mod) ? '启用' : '禁用' }}</td>
-              <td>
-                <div style="display: flex; gap: 6px">
-                  <button class="fc-btn ghost" :disabled="modsBusy" @click="toggleMod(mod)">{{ modEnabled(mod) ? '禁用' : '启用' }}</button>
-                  <button class="fc-btn ghost" :disabled="modsBusy" @click="removeMod(mod)">删除</button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
       </div>
     </div>
 
-    <div class="fc-note info" style="margin-top: 16px">
-      创建实例会从 Mojang 下载 Minecraft 1.20.1、依赖库与资源，并写入本机实例目录。首次安装可能耗时数分钟。
+    <div v-if="renameTarget" class="ui-overlay" @click.self="renameTarget = null">
+      <div class="ui-dialog" role="dialog" aria-modal="true">
+        <div class="ui-dialog-head"><div><h2>重命名实例</h2></div></div>
+        <div class="ui-dialog-body">
+          <input v-model="renameValue" class="ui-input" maxlength="60" @keyup.enter="applyRename">
+        </div>
+        <div class="ui-dialog-actions">
+          <button class="ui-btn secondary" @click="renameTarget = null">取消</button>
+          <button class="ui-btn primary" :disabled="!renameValue.trim()" @click="applyRename">保存</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="memoryTarget" class="ui-overlay" @click.self="memoryTarget = null">
+      <div class="ui-dialog" role="dialog" aria-modal="true">
+        <div class="ui-dialog-head">
+          <div><h2>内存与设置</h2><p>{{ memoryTarget.name }}</p></div>
+        </div>
+        <div class="ui-dialog-body">
+          <div class="ui-field">
+            <label for="memory-value">最大内存（MB）</label>
+            <input id="memory-value" v-model.number="memoryValue" class="ui-input" type="number" min="512" max="65536" step="256">
+            <small>留空使用启动器根据设备内存自动分配。</small>
+          </div>
+        </div>
+        <div class="ui-dialog-actions">
+          <button class="ui-btn secondary" @click="memoryTarget = null">取消</button>
+          <button class="ui-btn primary" @click="applyMemory">保存</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="deleteTarget" class="ui-overlay" @click.self="deleteTarget = null">
+      <div class="ui-dialog" role="dialog" aria-modal="true">
+        <div class="ui-dialog-head">
+          <div><h2>删除实例</h2><p>将删除 {{ deleteTarget.name }} 及其游戏文件，此操作无法撤销。</p></div>
+        </div>
+        <div class="ui-dialog-actions">
+          <button class="ui-btn secondary" @click="deleteTarget = null">取消</button>
+          <button class="ui-btn danger" style="border-color: var(--danger)" @click="confirmDelete">删除实例</button>
+        </div>
+      </div>
     </div>
   </div>
 </template>
 
 <script lang="ts" setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import {
   BaseServiceKey,
   FreesCraftServiceKey,
-  InstanceLogServiceKey,
-  InstanceModsServiceKey,
   InstanceServiceKey,
   InstanceState,
-  JavaServiceKey,
-  JavaState,
-  VersionMetadataServiceKey,
 } from '@xmcl/runtime-api'
 import { useService } from '@/composables/service'
 import { useState } from '@/composables/syncableState'
 import FcIcon from '@/components/frees-craft/FcIcon.vue'
-import empty from '@/assets/frees-craft/illustrations/empty-world.svg'
+import InstanceInstallWizard from './InstanceInstallWizard.vue'
+import emptyImage from '@/assets/frees-craft/illustrations/empty-world.svg'
+import mountain from '@/assets/frees-craft/illustrations/mountain-world.svg'
+import forest from '@/assets/frees-craft/illustrations/forest-world.svg'
 
-const service = useService(InstanceServiceKey)
+const router = useRouter()
 const frees = useService(FreesCraftServiceKey)
-const { state, error, isValidating, revalidate } = useState(() => service.getSharedInstancesState(), InstanceState)
-const instances = computed(() => state.value?.instances ?? [])
-const instanceQuery = ref('')
-const filteredInstances = computed(() => {
-  const query = instanceQuery.value.trim().toLowerCase()
-  if (!query) return instances.value
-  return instances.value.filter((instance: any) =>
-    `${instance.name} ${instance.version} ${instance.path}`.toLowerCase().includes(query))
-})
+const instancesService = useService(InstanceServiceKey)
 const baseService = useService(BaseServiceKey)
-const javaService = useService(JavaServiceKey)
-const { state: javaState } = useState(() => javaService.getJavaState(), JavaState)
-const java = computed(() => (javaState.value?.all ?? []).filter((record) => record.valid))
-const metadata = useService(VersionMetadataServiceKey)
-const mcVersions = ref<Array<{ id: string; type: string }>>([])
-const versionQuery = ref('')
-const versionType = ref<'release' | 'snapshot' | 'all'>('release')
-const newName = ref('')
-const newVersion = ref('')
-const newLoader = ref<'vanilla' | 'fabric' | 'forge' | 'neoforge'>('vanilla')
-const loaderVersion = ref('')
-const loaderVersions = ref<string[]>([])
-const loaderLoading = ref(false)
-const loaderError = ref('')
-const filteredVersions = computed(() => {
-  const query = versionQuery.value.trim().toLowerCase()
-  return mcVersions.value
-    .filter((version) => versionType.value === 'all' ? true : version.type === versionType.value)
-    .filter((version) => !query || version.id.toLowerCase().includes(query))
-    .slice(0, 300)
-})
-async function loadMinecraftVersions() {
-  try {
-    const data = await metadata.getMinecraftVersions()
-    mcVersions.value = (data.versions ?? []).map((version) => ({ id: version.id, type: version.type }))
-    if (!newVersion.value || !mcVersions.value.some((version) => version.id === newVersion.value)) {
-      newVersion.value = data.latest?.release ?? mcVersions.value[0]?.id ?? ''
-    }
-    if (!newName.value && newVersion.value) newName.value = `Frees ${newVersion.value}`
-  } catch (e: any) {
-    createError.value = `无法读取 Minecraft 版本列表：${e?.message ?? e}`
-  }
-}
-
-async function loadLoaderVersions() {
-  loaderError.value = ''
-  loaderVersions.value = []
-  if (newLoader.value === 'vanilla' || !newVersion.value) return
-  loaderLoading.value = true
-  try {
-    if (newLoader.value === 'fabric') {
-      const result = await metadata.getFabricVersions()
-      loaderVersions.value = result.loaderVersions
-        .filter((version) => !version.gameVersion || version.gameVersion === newVersion.value)
-        .map((version) => version.version)
-      loaderVersion.value = loaderVersion.value || loaderVersions.value[0] || ''
-    } else if (newLoader.value === 'forge') {
-      const result = await metadata.getForgeVersions(newVersion.value)
-      loaderVersions.value = result.map((version) => version.version)
-      loaderVersion.value = loaderVersion.value || loaderVersions.value[0] || ''
-    } else {
-      loaderVersions.value = await metadata.getNeoForgedVersions(newVersion.value)
-      loaderVersion.value = loaderVersion.value || loaderVersions.value[0] || ''
-    }
-  } catch (e: any) {
-    loaderError.value = e?.message ?? String(e)
-  } finally {
-    loaderLoading.value = false
-  }
-}
-
-watch([newVersion, newLoader], () => void loadLoaderVersions())
-onMounted(() => { void loadMinecraftVersions(); void loadLoaderVersions() })
-const creating = ref(false)
-const createError = ref('')
+const { state } = useState(() => instancesService.getSharedInstancesState(), InstanceState)
+const instances = computed(() => state.value?.instances ?? [])
+const query = ref('')
+const sort = ref<'recent' | 'name' | 'created'>('recent')
+const view = ref<'grid' | 'list'>('grid')
+const showWizard = ref(false)
+const menuPath = ref('')
+const busyPath = ref('')
 const message = ref('')
-const logService = useService(InstanceLogServiceKey)
-const modsService = useService(InstanceModsServiceKey)
-const modsOpen = ref(false)
-const modsPath = ref('')
-const modsQuery = ref('')
-const modsResults = ref<Array<any>>([])
-const localMods = ref<Array<any>>([])
-const modsBusy = ref(false)
-const modsError = ref('')
+const error = ref('')
+const launcherDialog = ref(false)
+const launcherPath = ref('')
+const importing = ref(false)
+const importError = ref('')
+const renameTarget = ref<any>(null)
+const renameValue = ref('')
+const memoryTarget = ref<any>(null)
+const memoryValue = ref<number | undefined>(undefined)
+const deleteTarget = ref<any>(null)
 
-let modsState: any = null
+const covers = [mountain, forest]
+const coverFor = (instance: any) => covers[Math.abs(hash(instance.path || instance.name || '')) % covers.length]
+function hash(value: string) {
+  let h = 0
+  for (let i = 0; i < value.length; i++) h = ((h << 5) - h + value.charCodeAt(i)) | 0
+  return h
+}
+const filtered = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  const list = instances.value.filter((instance: any) =>
+    !q || `${instance.name} ${instance.version} ${instance.path}`.toLowerCase().includes(q))
+  return [...list].sort((a: any, b: any) => {
+    if (sort.value === 'name') return String(a.name || '').localeCompare(String(b.name || ''))
+    if (sort.value === 'created') return (b.creationDate || 0) - (a.creationDate || 0)
+    return (b.lastPlayedDate || 0) - (a.lastPlayedDate || 0)
+  })
+})
 
-async function refreshLocalMods() {
-  if (!modsPath.value) return
-  const state = await modsService.watch(modsPath.value)
-  if (modsState !== state) {
-    modsState = state
-    state.subscribeAll(() => { localMods.value = [...(state.files ?? [])] })
-  }
-  localMods.value = [...(state.files ?? [])]
-  // The watcher may still be parsing the folder on first access.
-  if (!localMods.value.length) {
-    setTimeout(() => { localMods.value = [...(state.files ?? [])] }, 800)
-  }
+function loaderName(instance: any) {
+  const runtime = instance.runtime ?? instance
+  if (runtime.forge) return `Forge ${runtime.forge}`
+  if (runtime.neoForged) return `NeoForge ${runtime.neoForged}`
+  if (runtime.fabricLoader) return `Fabric ${runtime.fabricLoader}`
+  if (runtime.quiltLoader) return `Quilt ${runtime.quiltLoader}`
+  return '原版'
+}
+function loaderChipClass(instance: any) {
+  return instance.runtime?.forge || instance.runtime?.fabricLoader || instance.runtime?.neoForged ? 'brand' : 'plain'
+}
+function openDetail(instance: any) {
+  menuPath.value = ''
+  void router.push(`/instance/${encodeURIComponent(instance.path)}`)
 }
 
-async function openMods(instancePath: string) {
-  modsOpen.value = true
-  modsPath.value = instancePath
-  modsQuery.value = ''
-  modsResults.value = []
-  modsError.value = ''
-  modsBusy.value = true
-  try {
-    await refreshLocalMods()
-  } catch (e: any) {
-    modsError.value = e?.message ?? String(e)
-  } finally {
-    modsBusy.value = false
-  }
+function relativeTime(value: number) {
+  const delta = Date.now() - value
+  if (delta < 60_000) return '刚刚'
+  if (delta < 3_600_000) return `${Math.floor(delta / 60_000)} 分钟前`
+  if (delta < 86_400_000) return `${Math.floor(delta / 3_600_000)} 小时前`
+  return `${Math.floor(delta / 86_400_000)} 天前`
 }
 
-async function searchMods() {
-  modsBusy.value = true
-  modsError.value = ''
-  try {
-    modsResults.value = await frees.searchMods(modsQuery.value.trim(), modsPath.value, 10)
-  } catch (e: any) {
-    modsError.value = e?.message ?? String(e)
-  } finally {
-    modsBusy.value = false
-  }
+async function refresh() {
+  await instancesService.getSharedInstancesState()
 }
 
-async function installMod(projectId: string) {
-  modsBusy.value = true
-  modsError.value = ''
-  try {
-    const files = await frees.installMod(modsPath.value, projectId)
-    message.value = `已安装 ${files.length} 个模组文件。`
-    await refreshLocalMods()
-    await revalidate()
-  } catch (e: any) {
-    modsError.value = e?.message ?? String(e)
-  } finally {
-    modsBusy.value = false
-  }
-}
-
-function modMetadata(mod: any) {
-  const metadata = mod?.metadata
-  if (!metadata || typeof metadata !== 'object') return {}
-  for (const key of ['fabric', 'forge', 'neoforge', 'quilt', 'liteloader']) {
-    const value = metadata[key]
-    if (Array.isArray(value) && value[0]) return value[0]
-    if (value && typeof value === 'object') return value
-  }
-  return Object.values(metadata).find((value) => value && typeof value === 'object' && !Array.isArray(value)) as any ?? {}
-}
-
-function modName(mod: any) {
-  const meta = modMetadata(mod)
-  return meta.name || meta.title || meta.modName || mod.fileName
-}
-
-function modId(mod: any) {
-  const meta = modMetadata(mod)
-  return meta.modid || meta.modId || meta.id || '—'
-}
-
-function modVersion(mod: any) {
-  const meta = modMetadata(mod)
-  return meta.version || '—'
-}
-
-function modEnabled(mod: any) {
-  return !String(mod.fileName || '').endsWith('.disabled')
-}
-
-async function toggleMod(mod: any) {
-  modsBusy.value = true
-  modsError.value = ''
-  try {
-    if (modEnabled(mod)) {
-      await modsService.disable({ path: modsPath.value, files: [mod.path] })
-    } else {
-      await modsService.enable({ path: modsPath.value, files: [mod.path] })
-    }
-    await refreshLocalMods()
-  } catch (e: any) {
-    modsError.value = e?.message ?? String(e)
-  } finally {
-    modsBusy.value = false
-  }
-}
-
-async function removeMod(mod: any) {
-  if (!window.confirm(`删除模组 ${mod.metadata?.name || mod.fileName}？`)) return
-  modsBusy.value = true
-  modsError.value = ''
-  try {
-    await modsService.uninstall({ path: modsPath.value, files: [mod.path] })
-    await refreshLocalMods()
-    await revalidate()
-  } catch (e: any) {
-    modsError.value = e?.message ?? String(e)
-  } finally {
-    modsBusy.value = false
-  }
-}
-const logOpen = ref(false)
-const logBusy = ref(false)
-const logError = ref('')
-const logText = ref('')
-const logPath = ref('')
-const savingMemory = ref('')
-const launchingPath = ref('')
-const exportingPath = ref('')
-const repairingPath = ref('')
-
-async function repairInstance(instance: any) {
-  repairingPath.value = instance.path
-  createError.value = ''
+async function launch(instance: any) {
+  if (busyPath.value) return
+  busyPath.value = instance.path
+  error.value = ''
   message.value = ''
   try {
-    await frees.repairInstance(instance.path)
-    message.value = '实例文件校验完成。'
-    await revalidate()
+    await frees.launchInstance(instance.path)
+    message.value = `${instance.name || '游戏'} 已启动。`
   } catch (e: any) {
-    createError.value = e?.message ?? String(e)
+    error.value = e?.message ?? String(e)
   } finally {
-    repairingPath.value = ''
+    busyPath.value = ''
+  }
+}
+
+function openRename(instance: any) {
+  menuPath.value = ''
+  renameTarget.value = instance
+  renameValue.value = instance.name || ''
+}
+async function applyRename() {
+  const target = renameTarget.value
+  if (!target) return
+  try {
+    await instancesService.editInstance({ instancePath: target.path, name: renameValue.value.trim() })
+    renameTarget.value = null
+    await refresh()
+    message.value = '实例已重命名。'
+  } catch (e: any) {
+    error.value = e?.message ?? String(e)
+  }
+}
+
+function openMemory(instance: any) {
+  menuPath.value = ''
+  memoryTarget.value = instance
+  memoryValue.value = instance.maxMemory ?? undefined
+}
+async function applyMemory() {
+  const target = memoryTarget.value
+  if (!target) return
+  const value = Number(memoryValue.value)
+  try {
+    await instancesService.editInstance({
+      instancePath: target.path,
+      maxMemory: Number.isFinite(value) && value > 0 ? Math.max(512, Math.min(65536, Math.floor(value))) : undefined,
+    })
+    memoryTarget.value = null
+    await refresh()
+    message.value = '内存设置已保存。'
+  } catch (e: any) {
+    error.value = e?.message ?? String(e)
+  }
+}
+
+async function openDirectory(instance: any) {
+  menuPath.value = ''
+  await baseService.openDirectory(instance.path).catch((e: any) => { error.value = e?.message ?? String(e) })
+}
+async function duplicate(instance: any) {
+  menuPath.value = ''
+  try {
+    await instancesService.duplicateInstance(instance.path)
+    await refresh()
+    message.value = '实例已复制。'
+  } catch (e: any) {
+    error.value = e?.message ?? String(e)
+  }
+}
+async function repair(instance: any) {
+  menuPath.value = ''
+  busyPath.value = instance.path
+  error.value = ''
+  try {
+    await frees.repairInstance(instance.path)
+    await refresh()
+    message.value = '实例文件校验完成。'
+  } catch (e: any) {
+    error.value = e?.message ?? String(e)
+  } finally {
+    busyPath.value = ''
+  }
+}
+async function exportPack(instance: any) {
+  menuPath.value = ''
+  try {
+    const result = await frees.exportModpack(instance.path)
+    message.value = result.path ? `已导出整合包：${result.path}` : '没有可导出的文件。'
+  } catch (e: any) {
+    error.value = e?.message ?? String(e)
+  }
+}
+function askDelete(instance: any) {
+  menuPath.value = ''
+  deleteTarget.value = instance
+}
+async function confirmDelete() {
+  const target = deleteTarget.value
+  if (!target) return
+  try {
+    await instancesService.deleteInstance(target.path, true)
+    deleteTarget.value = null
+    await refresh()
+    message.value = '实例已删除。'
+  } catch (e: any) {
+    error.value = e?.message ?? String(e)
   }
 }
 
@@ -458,165 +380,67 @@ async function importModpackFile(event: Event) {
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
-  const filePath = (window as any).windowController?.getPathForFile?.(file)
+  const filePath = (windowController as any).getPathForFile?.(file)
   if (!filePath) {
-    createError.value = '无法读取所选文件的本地路径。'
+    error.value = '无法读取所选文件路径。'
     return
   }
-  creating.value = true
-  createError.value = ''
-  message.value = ''
+  importing.value = true
+  error.value = ''
   try {
     const result = await frees.importModpack(filePath)
+    await refresh()
     message.value = `整合包已导入：${result.instancePath}`
-    await revalidate()
   } catch (e: any) {
-    createError.value = e?.message ?? String(e)
+    error.value = e?.message ?? String(e)
   } finally {
-    creating.value = false
+    importing.value = false
   }
 }
 
 async function importLauncherDirectory() {
-  const path = window.prompt('输入 PCL / HMCL / MultiMC / Prism 的游戏根目录或实例目录')
-  if (!path?.trim()) return
-  creating.value = true
-  createError.value = ''
-  message.value = ''
+  importing.value = true
+  importError.value = ''
   try {
-    const result = await frees.importLauncherDirectory(path.trim())
-    message.value = `已从目录导入 ${result.instances} 个实例。`
-    await revalidate()
+    const result = await frees.importLauncherDirectory(launcherPath.value.trim())
+    await refresh()
+    launcherDialog.value = false
+    launcherPath.value = ''
+    message.value = `已导入 ${result.instances} 个实例。`
   } catch (e: any) {
-    createError.value = e?.message ?? String(e)
+    importError.value = e?.message ?? String(e)
   } finally {
-    creating.value = false
+    importing.value = false
   }
 }
 
-async function exportInstance(instancePath: string) {
-  exportingPath.value = instancePath
-  createError.value = ''
-  message.value = ''
-  try {
-    const result = await frees.exportModpack(instancePath)
-    message.value = result.path
-      ? `已导出 Modrinth 整合包：${result.path}${result.skipped ? `（跳过 ${result.skipped} 个文件）` : ''}`
-      : '没有可导出的文件。'
-  } catch (e: any) {
-    createError.value = e?.message ?? String(e)
-  } finally {
-    exportingPath.value = ''
-  }
+function onInstalled(path: string) {
+  showWizard.value = false
+  void refresh()
+  message.value = `游戏已安装：${path}`
 }
-
-async function openInstanceDirectory(instancePath: string) {
-  await baseService.openDirectory(instancePath).catch((e: any) => { createError.value = e?.message ?? String(e) })
-}
-
-async function renameInstance(instance: any) {
-  const name = window.prompt('新的实例名称', instance.name || '')
-  if (!name?.trim()) return
-  try {
-    await service.editInstance({ instancePath: instance.path, name: name.trim() })
-    await revalidate()
-    message.value = '实例已重命名。'
-  } catch (e: any) {
-    createError.value = e?.message ?? String(e)
-  }
-}
-
-async function duplicateInstance(instancePath: string) {
-  try {
-    const path = await service.duplicateInstance(instancePath)
-    message.value = `实例已复制：${path}`
-    await revalidate()
-  } catch (e: any) {
-    createError.value = e?.message ?? String(e)
-  }
-}
-
-async function deleteInstance(instance: any) {
-  if (!window.confirm(`删除实例 ${instance.name || instance.path} 及其文件？此操作不可撤销。`)) return
-  try {
-    await service.deleteInstance(instance.path, true)
-    await revalidate()
-    message.value = '实例已删除。'
-  } catch (e: any) {
-    createError.value = e?.message ?? String(e)
-  }
-}
-
-async function launchGame(instancePath: string) {
-  launchingPath.value = instancePath
-  createError.value = ''
-  message.value = ''
-  try {
-    const pid = await frees.launchInstance(instancePath)
-    message.value = `游戏已启动，PID ${pid}。`
-  } catch (e: any) {
-    createError.value = e?.message ?? String(e)
-  } finally {
-    launchingPath.value = ''
-  }
-}
-
-async function saveMemory(instance: any, event: Event) {
-  const input = event.target as HTMLInputElement
-  const value = Math.max(512, Math.min(65536, Math.floor(Number(input.value) || 2048)))
-  input.value = String(value)
-  savingMemory.value = instance.path
-  createError.value = ''
-  try {
-    await service.editInstance({ instancePath: instance.path, maxMemory: value })
-    await revalidate()
-    message.value = `已将 ${instance.name || instance.path} 的最大内存设为 ${value} MB。`
-  } catch (e: any) {
-    createError.value = e?.message ?? String(e)
-  } finally {
-    savingMemory.value = ''
-  }
-}
-
-async function openLog(instancePath: string) {
-  logOpen.value = true
-  logBusy.value = true
-  logError.value = ''
-  logText.value = ''
-  logPath.value = `${instancePath}/logs/latest.log`
-  try {
-    logText.value = (await logService.getLogContent(instancePath, 'latest.log')).slice(-200_000)
-  } catch (e: any) {
-    logError.value = e?.message ?? String(e)
-  } finally {
-    logBusy.value = false
-  }
-}
-
-async function createInstance() {
-  creating.value = true
-  createError.value = ''
-  message.value = ''
-  try {
-    const path = await frees.createInstance(newName.value.trim(), newVersion.value, {
-      name: newLoader.value,
-      version: newLoader.value === 'vanilla' ? undefined : loaderVersion.value.trim(),
-    })
-    message.value = `实例已创建：${path}${newLoader.value === 'vanilla' ? '' : `（${newLoader.value} ${loaderVersion.value.trim()}）`}`
-    await revalidate()
-  } catch (e: any) {
-    createError.value = e?.message ?? String(e)
-  } finally {
-    creating.value = false
-  }
-}
-
-const loaderName = (instance: any) => {
-  if (instance.forge) return `Forge ${instance.forge}`
-  if (instance.neoForged) return `NeoForge ${instance.neoForged}`
-  if (instance.fabricLoader) return `Fabric ${instance.fabricLoader}`
-  if (instance.quiltLoader) return `Quilt ${instance.quiltLoader}`
-  return '原版'
-}
-const formatTime = (value: number) => value ? new Date(value).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit' }) : '从未'
+onMounted(() => { void refresh() })
 </script>
+
+<style scoped>
+.library-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; }
+.library-toolbar .ui-icon-btn.active { background: var(--bg-control); color: var(--text); }
+.game-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
+.game-card { position: relative; display: flex; flex-direction: column; border: 1px solid var(--border-soft); border-radius: var(--radius-lg); background: var(--bg-surface); overflow: hidden; transition: border-color 0.14s ease; }
+.game-card:hover { border-color: var(--border); }
+.game-cover { position: relative; aspect-ratio: 16 / 9; background: var(--bg-surface-2); overflow: hidden; }
+.game-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.game-cover > .ui-chip { position: absolute; top: 9px; left: 9px; }
+.play-fab { position: absolute; right: 9px; bottom: 9px; width: 36px; height: 36px; padding: 0; border-radius: 50%; }
+.game-meta { display: flex; align-items: flex-start; gap: 8px; padding: 12px 12px 4px; }
+.game-name { flex: 1; min-width: 0; }
+.game-name strong { display: block; font-size: 13.5px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.game-name span { display: block; color: var(--text-3); font-size: 11px; margin-top: 2px; }
+.game-more { position: relative; }
+.game-status { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; font-size: 10.5px; }
+.game-card > .full { margin: 8px 12px 12px; }
+.menu-scrim { position: fixed; inset: 0; z-index: 55; }
+.ui-menu { z-index: 70; }
+.list-cover { width: 64px; height: 40px; flex: none; border-radius: var(--radius-sm); object-fit: cover; background: var(--bg-surface-2); }
+.ui-list-row { position: relative; }
+</style>

@@ -1,8 +1,8 @@
 <template>
-  <div class="fc-shell">
-    <div class="fc-titlebar" :class="{ mac: isMac }">
-      <span class="fc-titlebar-name">{{ route.meta.title ?? 'Frees Craft' }}</span>
-      <div v-if="!isMac" class="fc-window-controls">
+  <div class="ui-app">
+    <div class="ui-titlebar" :class="{ mac: isMac }">
+      <span class="ui-titlebar-name">FREES CRAFT</span>
+      <div v-if="!isMac" class="ui-window-controls">
         <button aria-label="最小化" @click="controller.minimize()">–</button>
         <button aria-label="最大化" @click="controller.maximize()">□</button>
         <button aria-label="关闭" class="close" @click="controller.close()">×</button>
@@ -11,75 +11,126 @@
 
     <SetupPage v-if="needsSetup && initialized" @done="onSetupDone" />
 
-    <div v-else-if="!initialized && !fatal" class="fc-loading-screen">
+    <div v-else-if="!initialized && !fatal" class="ui-loading-screen">
       <img :src="logo" alt="">
-      <div class="fc-skeleton" style="width: 180px; height: 14px" />
-      <div class="fc-skeleton" style="width: 260px; height: 10px" />
-      <p class="fc-muted" style="margin: 12px 0 0">正在初始化本机身份与房间…</p>
+      <div class="ui-skeleton" style="width: 180px; height: 12px; margin-top: 8px" />
+      <div class="ui-skeleton" style="width: 250px; height: 9px" />
+      <p class="ui-muted" style="margin: 10px 0 0; font-size: 12px">正在准备本机游戏环境…</p>
     </div>
 
-    <div v-else-if="fatal" class="fc-loading-screen">
-      <div class="fc-fatal-icon"><FcIcon name="warning" :size="30" /></div>
-      <h1 style="margin: 12px 0 6px; font-size: 22px">Frees Craft 初始化失败</h1>
-      <p class="fc-muted" style="max-width: 52ch; text-align: center; line-height: 1.6">{{ fatal }}</p>
-      <div style="display: flex; gap: 10px; margin-top: 16px">
-        <button class="fc-btn" @click="retry">重试初始化</button>
-        <button class="fc-btn secondary" @click="router.push('/diagnostics')">打开诊断</button>
+    <div v-else-if="fatal" class="ui-loading-screen">
+      <div class="ui-fatal-mark"><FcIcon name="warning" :size="26" /></div>
+      <h1 style="margin: 10px 0 4px; font-size: 19px">启动失败</h1>
+      <p class="ui-muted" style="max-width: 56ch; text-align: center; line-height: 1.65; font-size: 12.5px">{{ fatal }}</p>
+      <div style="display: flex; gap: 8px; margin-top: 10px">
+        <button class="ui-btn primary" @click="retry">重试</button>
+        <button class="ui-btn secondary" @click="router.push('/diagnostics')">打开诊断</button>
       </div>
     </div>
 
-    <div v-else class="fc-app">
-      <aside class="fc-sidebar">
-        <div class="fc-brand">
+    <div v-else class="ui-shell" :class="{ collapsed: collapsed }">
+      <aside class="ui-sidebar">
+        <div class="ui-sidebar-head">
           <img :src="logo" alt="">
-          <div>
+          <div class="brand-text">
             <strong>Frees Craft</strong>
             <span>PRIVATE PLAY</span>
           </div>
-        </div>
-
-        <div class="fc-nav-label">工作空间</div>
-        <nav class="fc-nav" aria-label="Frees Craft 导航">
-          <button v-for="item in nav" :key="item.path" :class="{ active: isActive(item.path) }" @click="router.push(item.path)">
-            <FcIcon :name="item.icon" :size="19" />
-            {{ item.label }}
+          <button
+            class="ui-icon-btn"
+            style="margin-left: auto"
+            :aria-label="collapsed ? '展开侧边栏' : '收起侧边栏'"
+            @click="toggleSidebar"
+          >
+            <FcIcon name="chevron" :size="15" :style="{ transform: collapsed ? 'rotate(180deg)' : '' }" />
           </button>
-        </nav>
-
-        <div class="fc-spacer" />
-        <div style="padding: 0 10px; color: var(--fc-muted); font-size: 11px; line-height: 1.6">
-          <div style="color: var(--fc-success); display: flex; align-items: center; gap: 6px; margin-bottom: 4px">
-            <span style="width: 7px; height: 7px; border-radius: 50%; background: currentColor" />
-            本地优先 · 私密联机
-          </div>
-          UI V1.1 · 状态来自本机真实服务
         </div>
-        <button class="fc-identity" style="border: 0; background: transparent; text-align: left" @click="router.push('/settings')">
-          <span class="fc-avatar">{{ initials }}</span>
-          <span class="fc-identity-text">
-            <strong>{{ identity?.displayName || identity?.gameName || '本机身份' }}</strong>
-            <span>{{ identity?.gameName ?? '—' }} · 本机固定身份</span>
-          </span>
-          <FcIcon name="lock" :size="16" />
-        </button>
+
+        <div v-for="group in navGroups" :key="group.label" class="ui-nav-group">
+          <div class="ui-nav-label">{{ group.label }}</div>
+          <button
+            v-for="item in group.items"
+            :key="item.path"
+            class="ui-nav-item"
+            :class="{ active: isActive(item.path) }"
+            :title="item.label"
+            @click="router.push(item.path)"
+          >
+            <FcIcon :name="item.icon" :size="17" />
+            <span>{{ item.label }}</span>
+          </button>
+        </div>
+
+        <div class="ui-sidebar-spacer" />
+
+        <div class="ui-sidebar-foot">
+          <button class="ui-profile" @click="router.push('/settings')">
+            <span class="ui-avatar">{{ initials }}</span>
+            <span class="ui-profile-text">
+              <strong>{{ identity?.displayName || identity?.gameName || '本机玩家' }}</strong>
+              <span>{{ connectionStatus }}</span>
+            </span>
+          </button>
+          <div class="ui-version">Frees Craft {{ version }}</div>
+        </div>
       </aside>
 
-      <main class="fc-main">
-        <div v-if="stateError" class="fc-note danger" style="margin-bottom: 16px">
-          无法读取本机房间状态：{{ stateError.message }}
-          <button class="fc-btn ghost" style="margin-left: auto" @click="retry">重试</button>
+      <main class="ui-main">
+        <header class="ui-topbar">
+          <div class="ui-topbar-left">
+            <button class="ui-icon-btn" aria-label="后退" @click="router.back()"><FcIcon name="back" :size="15" /></button>
+            <button class="ui-icon-btn" aria-label="前进" style="transform: rotate(180deg)" @click="router.forward()"><FcIcon name="back" :size="15" /></button>
+            <span class="ui-breadcrumb">{{ route.meta.title ?? 'Frees Craft' }}</span>
+          </div>
+          <div class="ui-topbar-right">
+            <button
+              class="ui-download-indicator"
+              :class="{ active: !!activeTask }"
+              title="下载中心"
+              @click="router.push('/downloads')"
+            >
+              <FcIcon name="download" :size="14" />
+              <template v-if="activeTask">{{ activeTaskText }}</template>
+              <template v-else>下载</template>
+            </button>
+            <button v-if="updateVersion" class="ui-chip brand" style="border: 0; cursor: pointer" @click="router.push('/settings')">
+              新版本 {{ updateVersion }}
+            </button>
+            <button class="ui-icon-btn" :aria-label="theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'" @click="toggleTheme">
+              <FcIcon :name="theme === 'dark' ? 'sun' : 'moon'" :size="15" />
+            </button>
+          </div>
+        </header>
+
+        <div v-if="componentError" class="ui-compact-error" style="margin: 10px 22px 0">
+          <FcIcon name="warning" :size="15" />
+          <span style="flex: 1">页面渲染出错：{{ componentError }}</span>
+          <button class="ui-btn ghost" style="height: 26px" @click="recoverPage">重新加载页面</button>
+          <button class="ui-btn ghost" style="height: 26px" @click="router.push('/diagnostics')">诊断</button>
         </div>
-        <router-view v-slot="{ Component }">
-          <component :is="Component" />
-        </router-view>
+        <div v-else-if="stateError" class="ui-compact-error" style="margin: 10px 22px 0">
+          <FcIcon name="warning" :size="15" />
+          <span style="flex: 1">无法读取本机状态：{{ stateError.message }}</span>
+          <button class="ui-btn ghost" style="height: 26px" @click="retry">重试</button>
+        </div>
+
+        <div class="ui-scroll">
+          <div class="ui-page">
+            <router-view v-slot="{ Component }">
+              <component :is="Component" />
+            </router-view>
+          </div>
+        </div>
       </main>
     </div>
   </div>
 </template>
 
 <script lang="ts" setup>
-import { computed, onErrorCaptured, ref, watch } from 'vue'
+import { computed, onErrorCaptured, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { FreesCraftServiceKey, FreesUpdateServiceKey, type FreesCraftTaskSummary } from '@xmcl/runtime-api'
+import { useService } from '@/composables/service'
 import { useFreesCraft } from '@/composables/freesCraft'
 import FcIcon from '@/components/frees-craft/FcIcon.vue'
 import SetupPage from './pages/SetupPage.vue'
@@ -91,32 +142,83 @@ const route = useRoute()
 const controller = windowController
 const isMac = navigator.platform.toLowerCase().includes('mac')
 const { identity, initialized, error: stateError, revalidate, state } = useFreesCraft()
+const frees = useService(FreesCraftServiceKey)
+const updateService = useService(FreesUpdateServiceKey)
 const needsSetup = computed(() => initialized.value && (state.value?.needsSetup ?? false))
 const fatal = computed(() => fatalError.value)
 const retryCount = ref(0)
+const componentError = ref('')
+const collapsed = ref(localStorage.getItem('frees-sidebar-collapsed') === '1')
+const version = __FREES_VERSION__
+const theme = ref<'dark' | 'light'>(localStorage.getItem('frees-theme') === 'light' ? 'light' : 'dark')
+const activeTask = ref<FreesCraftTaskSummary | null>(null)
+const updateVersion = ref('')
+let taskTimer: ReturnType<typeof setInterval> | undefined
 
-const nav = [
-  { path: '/', label: '我的世界', icon: 'world' },
-  { path: '/instances', label: '游戏实例', icon: 'monitor' },
-  { path: '/packs', label: '整合包', icon: 'box' },
-  { path: '/sync', label: '同步与备份', icon: 'refresh' },
-  { path: '/resources', label: '资源中心', icon: 'archive' },
-  { path: '/downloads', label: '下载中心', icon: 'download' },
-  { path: '/diagnostics', label: '网络诊断', icon: 'network' },
-  { path: '/settings', label: '设置', icon: 'settings' },
+const navGroups = [
+  {
+    label: '游戏',
+    items: [
+      { path: '/', label: '首页', icon: 'home' },
+      { path: '/instances', label: '游戏库', icon: 'monitor' },
+      { path: '/worlds', label: '私人世界', icon: 'users' },
+    ],
+  },
+  {
+    label: '发现',
+    items: [
+      { path: '/packs', label: '整合包', icon: 'box' },
+      { path: '/resources', label: '资源中心', icon: 'archive' },
+    ],
+  },
+  {
+    label: '系统',
+    items: [
+      { path: '/downloads', label: '下载中心', icon: 'download' },
+      { path: '/settings', label: '设置', icon: 'settings' },
+    ],
+  },
 ]
 
 const initials = computed(() => {
   const name = identity.value?.displayName || identity.value?.gameName || 'FC'
   return name.slice(0, 2).toUpperCase()
 })
+const connectionStatus = computed(() => {
+  if (state.value?.sessionStatus === 'authorized') return '联机中'
+  if (state.value?.serverStatus === 'running') return '正在托管世界'
+  return '本地模式'
+})
+const activeTaskText = computed(() => {
+  if (!activeTask.value) return '下载'
+  const percent = activeTask.value.total > 0 && activeTask.value.progress !== null
+    ? ` ${Math.min(100, Math.round((activeTask.value.progress / activeTask.value.total) * 100))}%`
+    : ''
+  return `下载中${percent}`
+})
 
 function isActive(path: string) {
   return path === '/' ? route.path === '/' : route.path.startsWith(path)
 }
 
+function applyTheme() {
+  document.documentElement.dataset.theme = theme.value
+  localStorage.setItem('frees-theme', theme.value)
+}
+
+function toggleTheme() {
+  theme.value = theme.value === 'dark' ? 'light' : 'dark'
+  applyTheme()
+}
+
+function toggleSidebar() {
+  collapsed.value = !collapsed.value
+  localStorage.setItem('frees-sidebar-collapsed', collapsed.value ? '1' : '0')
+}
+
 async function retry() {
   fatalError.value = ''
+  componentError.value = ''
   retryCount.value++
   try {
     await revalidate()
@@ -125,19 +227,50 @@ async function retry() {
   }
 }
 
+function recoverPage() {
+  componentError.value = ''
+  router.go(0)
+}
+
 function onSetupDone() {
   void revalidate()
 }
 
+async function pollTask() {
+  try {
+    activeTask.value = await frees.getActiveTask()
+  } catch {
+    activeTask.value = null
+  }
+}
+
+async function checkUpdateQuietly() {
+  try {
+    if (!(await updateService.hasUpdateToken())) return
+    const result = await updateService.checkUpdate()
+    if (!result.error && result.available) updateVersion.value = result.latestVersion
+  } catch {
+    // A private release feed is optional; stay quiet when unavailable.
+  }
+}
+
 onErrorCaptured((error) => {
   console.error(error)
-  reportFatal(error)
+  componentError.value = error instanceof Error ? error.message : String(error)
   return false
 })
 
+watch(() => route.fullPath, () => { componentError.value = '' })
 watch(stateError, (error) => {
   if (error && !initialized.value) reportFatal(error)
 }, { immediate: true })
 
+onMounted(() => {
+  applyTheme()
+  void pollTask()
+  taskTimer = setInterval(pollTask, 2500)
+  void checkUpdateQuietly()
+})
+onUnmounted(() => { if (taskTimer) clearInterval(taskTimer) })
 void retryCount
 </script>

@@ -9,8 +9,8 @@
           {{ detail?.summary.name || '正在加载…' }}
         </h1>
         <p v-if="detail">
-          私人世界 · {{ detail.summary.roomId.slice(0, 10) }} · 房主
-          {{ detail.members.find((m) => m.role === 'owner')?.gameName || detail.summary.ownerDeviceId.slice(0, 8) }}
+          私人世界 · {{ detail.summary.authMode === 'official-online' ? '正版认证' : '私人离线' }} · 房主
+          {{ detail.members.find((m) => m.role === 'owner')?.gameName || '未知' }}
         </p>
       </div>
       <div class="fc-head-actions">
@@ -18,13 +18,9 @@
           <FcIcon name="refresh" :size="16" />
           刷新
         </button>
-        <button
-          class="fc-btn"
-          disabled
-          title="主机会话与启动器连接将在下一批次接入；当前只能管理签名房间。"
-        >
+        <button class="fc-btn" :disabled="enterBusy || !enterEnabled" @click="enterWorld">
           <FcIcon name="play" :size="16" />
-          进入世界
+          {{ enterBusy ? '正在准备…' : enterLabel }}
         </button>
       </div>
     </div>
@@ -51,23 +47,18 @@
         <div class="fc-card">
           <h2 class="fc-panel-title">概览</h2>
           <dl class="fc-kv">
-            <dt>当前签名修订</dt>
-            <dd>r{{ detail.summary.revision }} · {{ formatTime(detail.updatedAt) }}</dd>
-            <dt>房间 ID</dt>
-            <dd class="fc-mono">{{ detail.summary.roomId }}</dd>
             <dt>房主</dt>
-            <dd>{{ owner?.gameName }} · <span class="fc-mono">{{ owner?.deviceId.slice(0, 16) }}…</span></dd>
+            <dd>{{ owner?.gameName || '未知' }}</dd>
             <dt>验证模式</dt>
-            <dd>{{ detail.summary.authMode === 'official-online' ? '官方在线模式' : '私人离线模式' }}</dd>
-            <dt>授权成员</dt>
+            <dd>{{ detail.summary.authMode === 'official-online' ? '正版认证' : '私人离线' }}</dd>
+            <dt>成员</dt>
             <dd>{{ detail.members.length }} 人</dd>
-            <dt>托管策略</dt>
-            <dd>
-              {{ detail.hostPolicy.allowMemberHost ? '授权成员可托管' : '仅房主可托管' }} ·
-              {{ detail.hostPolicy.allowMemberBackup ? '成员可备份' : '仅房主备份' }}
-            </dd>
-            <dt>整合包摘要</dt>
-            <dd class="fc-mono">{{ detail.summary.packDigest === zeroDigest ? '尚未发布' : detail.summary.packDigest }}</dd>
+            <dt>托管方式</dt>
+            <dd>{{ detail.hostPolicy.allowMemberHost ? '受信任成员可托管世界' : '仅房主可托管世界' }}</dd>
+            <dt>备份</dt>
+            <dd>{{ detail.hostPolicy.allowMemberBackup ? '成员可以保存世界快照' : '仅房主保存世界快照' }}</dd>
+            <dt>整合包</dt>
+            <dd>{{ detail.summary.packDigest === zeroDigest ? '尚未发布' : '已发布并签名' }}</dd>
           </dl>
         </div>
         <div class="fc-card">
@@ -85,17 +76,23 @@
               <div class="fc-list-icon"><FcIcon name="network" :size="18" /></div>
               <div class="fc-grow">
                 <strong>主机会话</strong>
-                <span>尚未连接；手动 SDP 会话将在下一批次接入</span>
+                <span v-if="fcState?.sessionStatus === 'authorized'">
+                  已认证{{ fcState.sessionRole === 'host' ? '成员' : '主机' }}：{{ fcState.sessionRemoteGameName }}
+                  <template v-if="fcState.sessionJoinPort"> · 代理端口 {{ fcState.sessionJoinPort }}</template>
+                </span>
+                <span v-else>尚未连接；可在下方 P2P 会话中使用手动连接令牌</span>
               </div>
-              <span class="fc-chip plain">未连接</span>
+              <span class="fc-chip" :class="fcState?.sessionStatus === 'authorized' ? 'success' : 'plain'">
+                {{ fcState?.sessionStatus === 'authorized' ? '已连接' : '未连接' }}
+              </span>
             </div>
             <div class="fc-list-item">
               <div class="fc-list-icon"><FcIcon name="archive" :size="18" /></div>
               <div class="fc-grow">
                 <strong>权威存档快照</strong>
-                <span>尚未记录；D4 快照模块接入后显示</span>
+                <span>{{ snapshots.length ? `最近快照 #${snapshots[0].sequence} · ${formatTime(snapshots[0].createdAt)}` : '还没有快照；安全停服会自动备份' }}</span>
               </div>
-              <span class="fc-chip plain">未知</span>
+              <span class="fc-chip" :class="snapshots.length ? 'success' : 'plain'">{{ snapshots.length ? '可用' : '未创建' }}</span>
             </div>
           </div>
         </div>
@@ -766,6 +763,18 @@ const handoffCandidates = computed(() =>
 const serverBusy = ref(false)
 const serverError = ref('')
 const launching = ref(false)
+const enterBusy = ref(false)
+const enterEnabled = computed(() => Boolean(selectedInstance.value) && (
+  server.value?.status === 'running' ||
+  (fcState.value?.sessionJoinPort ?? 0) > 0 ||
+  isOwner.value ||
+  Boolean(detail.value?.summary.canHost)
+))
+const enterLabel = computed(() => {
+  if (server.value?.status === 'running' || (fcState.value?.sessionJoinPort ?? 0) > 0) return '进入世界'
+  if (isOwner.value || detail.value?.summary.canHost) return '启动并进入世界'
+  return '等待主机在线'
+})
 const p2pBusy = ref(false)
 const p2pError = ref('')
 const sessionToken = ref('')
@@ -952,6 +961,27 @@ async function startServer() {
     serverError.value = e?.message ?? String(e)
   } finally {
     serverBusy.value = false
+  }
+}
+
+async function enterWorld() {
+  if (!selectedInstance.value) {
+    serverError.value = '请先选择一个游戏实例。'
+    return
+  }
+  enterBusy.value = true
+  serverError.value = ''
+  try {
+    if (server.value?.status !== 'running' && !(fcState.value?.sessionJoinPort ?? 0)) {
+      if (!(isOwner.value || detail.value?.summary.canHost)) throw new Error('当前没有可用主机连接。')
+      await service.startRoomServer(props.roomId, true)
+      await service.refresh()
+    }
+    await service.launchClient(props.roomId, selectedInstance.value)
+  } catch (e: any) {
+    serverError.value = e?.message ?? String(e)
+  } finally {
+    enterBusy.value = false
   }
 }
 

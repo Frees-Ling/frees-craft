@@ -1,0 +1,111 @@
+:root,
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg-window: #10141c;
+  --bg-sidebar: #141a24;
+  --bg-content: #181f2a;
+  --bg-surface: #202936;
+  --bg-surface-2: #263142;
+  --bg-control: #263142;
+  --bg-control-hover: #2d394b;
+  --border: #303b4b;
+  --border-soft: #273140;
+  --text: #e9f0fa;
+  --text-2: #a1afc2;
+  --text-3: #748397;
+  --brand: #83b6ff;
+  --brand-hover: #9cc6ff;
+  --on-brand: #101a29;
+  --brand-soft: rgba(131, 182, 255, 0.12);
+  --success: #55c59a;
+  --warning: #e7b56d;
+  --danger: #ed7b80;
+  --danger-soft: rgba(237, 123, 128, 0.12);
+  --success-soft: rgba(85, 197, 154, 0.12);
+  --warning-soft: rgba(231, 181, 109, 0.12);
+  --focus: rgba(131, 182, 255, 0.55);
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-2: 0 12px 32px rgba(0, 0, 0, 0.42);
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --header-h: 52px;
+  --sidebar-w: 212px;
+  --sidebar-w-collapsed: 64px;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg-window: #eef2f8;
+  --bg-sidebar: #f7f9fc;
+  --bg-content: #f2f5fa;
+  --bg-surface: #ffffff;
+  --bg-surface-2: #f4f7fb;
+  --bg-control: #ffffff;
+  --bg-control-hover: #eef3fa;
+  --border: #dce3ed;
+  --border-soft: #e8edf4;
+  --text: #182235;
+  --text-2: #55637a;
+  --text-3: #7d8a9d;
+  --brand: #2f6bd8;
+  --brand-hover: #245fc7;
+  --on-brand: #ffffff;
+  --brand-soft: rgba(47, 107, 216, 0.1);
+  --success: #1a8a68;
+  --warning: #a06a17;
+  --danger: #c04a50;
+  --danger-soft: rgba(192, 74, 80, 0.1);
+  --success-soft: rgba(26, 138, 104, 0.1);
+  --warning-soft: rgba(160, 106, 23, 0.1);
+  --focus: rgba(47, 107, 216, 0.45);
+  --shadow-1: 0 1px 2px rgba(24, 34, 53, 0.08);
+  --shadow-2: 0 16px 40px rgba(24, 34, 53, 0.16);
+}
+
+@media (prefers-color-scheme: light) {
+  :root[data-theme='system'] {
+    color-scheme: light;
+    --bg-window: #eef2f8;
+    --bg-sidebar: #f7f9fc;
+    --bg-content: #f2f5fa;
+    --bg-surface: #ffffff;
+    --bg-surface-2: #f4f7fb;
+    --bg-control: #ffffff;
+    --bg-control-hover: #eef3fa;
+    --border: #dce3ed;
+    --border-soft: #e8edf4;
+    --text: #182235;
+    --text-2: #55637a;
+    --text-3: #7d8a9d;
+    --brand: #2f6bd8;
+    --brand-hover: #245fc7;
+    --on-brand: #ffffff;
+    --brand-soft: rgba(47, 107, 216, 0.1);
+    --success: #1a8a68;
+    --warning: #a06a17;
+    --danger: #c04a50;
+    --danger-soft: rgba(192, 74, 80, 0.1);
+    --success-soft: rgba(26, 138, 104, 0.1);
+    --warning-soft: rgba(160, 106, 23, 0.1);
+    --focus: rgba(47, 107, 216, 0.45);
+    --shadow-1: 0 1px 2px rgba(24, 34, 53, 0.08);
+    --shadow-2: 0 16px 40px rgba(24, 34, 53, 0.16);
+  }
+}
+
+/* Compatibility variables for pages not yet migrated to the new component set. */
+:root {
+  --fc-canvas: var(--bg-content);
+  --fc-panel: var(--bg-surface);
+  --fc-text: var(--text);
+  --fc-muted: var(--text-2);
+  --fc-border: var(--border);
+  --fc-primary: var(--brand);
+  --fc-primary-soft: var(--brand-soft);
+  --fc-success: var(--success);
+  --fc-warning: var(--warning);
+  --fc-danger: var(--danger);
+  --fc-radius-card: var(--radius-lg);
+  --fc-radius-btn: var(--radius-md);
+}

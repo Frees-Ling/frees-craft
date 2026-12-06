@@ -157,7 +157,7 @@
         <dt>授权状态</dt>
         <dd>{{ session.provisional ? '临时授权（待房主固化）' : session.status === 'authorized' ? '已签名成员' : '—' }}</dd>
         <dt>游戏通道</dt>
-        <dd>已建立设备认证与房间授权；服务端启动/网关桥接待下一批次接入</dd>
+        <dd>设备认证、成员独立登录网关与回环 TCP 代理已接入；跨网络自动信令仍以手动 SDP 为备用路径</dd>
       </dl>
       <p v-else class="fc-muted" style="margin: 0">未开始会话。手动 token 交换不经过任何官方信令服务。</p>
       <p v-if="sessionError" class="fc-error">{{ sessionError }}</p>

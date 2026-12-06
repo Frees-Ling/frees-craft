@@ -2,6 +2,8 @@
 
 必须首先阅读 `AGENTS.md`、`README.md`、`PROMPT.md`、`PROGRESS.md`、`VERSION`、`CHANGELOG.md`、`docs/*.md`，并检查 `schemas/` 和 `examples/`。`AGENTS.md` 是执行规则（含 V1.5 完整平台准则），`docs/` 是产品与技术规范，`PROGRESS.md` 是实际证据和恢复点。用户最新明确指令优先。若仓库尚无实现，从 D0 开始；否则接续首个未通过关卡。任何完成声明必须有可复现证据。不要把此工程包当作已完成源码。
 
+V1.6 要点：V1.1 视觉规范已由 UI 2.0 替代；深色优先设计系统、统一组件、游戏库/向导/详情/私人世界/资源/下载/设置分职责；普通界面隐藏技术细节；所有按钮连接真实业务；同时继续修复多成员会话、主机唯一性、权威快照与整合包事务；实际运行 Electron 截图验收。
+
 V1.5 要点：优先复用现有 XMCL 服务而非重写；版本/加载器元数据动态获取；Java 用上游兼容性判断；区分单人/托管/远程/正版启动；服务端支持 Vanilla/Forge/Fabric/NeoForge；模组与整合包优先复用 ModpackService/InstanceModsService/ModrinthV2Client；长任务后台化并显示真实进度；保持私有仓库、单写入租约、签名更新和 ACTIVE。
 
 ## V1.1 独立产品与旧 UI 清理（用户最新指令，优先）

@@ -3,6 +3,22 @@
 All notable changes to the Frees Craft launcher are recorded here. Development
 specification versions (V1.x) are not application versions.
 
+## 0.1.0-alpha.6 — 2026-12-07
+
+- UI 2.0 design system: dark-first semantic tokens, light/system themes, compact
+  sidebar, top bar, shared buttons/inputs/dialogs/tabs/progress and game covers.
+- New player-facing Home: continue playing the real most-recent instance, quick
+  library, private worlds and only actionable notices.
+- New Game Library: search/sort/grid-list, cover cards, per-game launch and a
+  more menu for rename, memory, copy, directory, repair, export and delete.
+- Four-step install wizard driven by live Minecraft/loader metadata; tasks keep
+  running after the dialog closes.
+- New instance detail route with overview, mods, logs and settings tabs.
+- New private-world list and real "start and enter world" action on room detail.
+- Removed technical identifiers from the default room overview; updated stale
+  development-batch copy; scoped component error handling no longer bricks the
+  whole launcher for an ordinary page failure.
+
 ## 0.1.0-alpha.5 — 2026-12-07
 
 - Per-member P2P gateways and TCP proxies: an authenticated guest joins the

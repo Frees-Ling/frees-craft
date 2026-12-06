@@ -4,9 +4,11 @@ import { reportFatal } from './fatal'
 export const router = createRouter({
   history: createWebHashHistory(),
   routes: [
-    { path: '/', component: () => import('./pages/HomePage.vue'), meta: { title: '我的世界' } },
+    { path: '/', component: () => import('./pages/HomePage.vue'), meta: { title: '首页' } },
     { path: '/room/:roomId', component: () => import('./pages/RoomPage.vue'), props: true, meta: { title: '房间' } },
-    { path: '/instances', component: () => import('./pages/InstancesPage.vue'), meta: { title: '游戏实例' } },
+    { path: '/instances', component: () => import('./pages/InstancesPage.vue'), meta: { title: '游戏库' } },
+    { path: '/worlds', component: () => import('./pages/WorldsPage.vue'), meta: { title: '私人世界' } },
+    { path: '/instance/:id', component: () => import('./pages/InstanceDetailPage.vue'), meta: { title: '游戏详情' } },
     { path: '/packs', component: () => import('./pages/PacksPage.vue'), meta: { title: '整合包' } },
     { path: '/sync', component: () => import('./pages/SyncPage.vue'), meta: { title: '同步与备份' } },
     { path: '/downloads', component: () => import('./pages/DownloadsPage.vue'), meta: { title: '下载中心' } },

@@ -2,15 +2,27 @@
 
 - 目标：ACTIVE
 - 日期：2026-12-07
-- 当前阶段：V1.5 完整平台批次 — 动态版本/加载器元数据、上游 Java 匹配、启动分流、真实 Forge/Fabric/NeoForge 服务端、本地+Modrinth 模组管理、MRPACK 导入已接入；真实 Fabric 客户端/服务端已进服
-- 软件版本：`0.1.0-alpha.5`
-- 当前提交：本条批次（动态版本、Java 匹配、启动分流、模组服务端、模组中心、整合包导入）
+- 当前阶段：V1.6 UI 2.0 第一批 — 新设计系统、主窗口导航、首页、游戏库、安装向导、实例详情、私人世界列表已接入真实服务；房间详情主按钮接真实启动流程
+- 软件版本：`0.1.0-alpha.6`
+- 当前提交：本条批次（UI 2.0 第一批）
 - 测试：根 `pnpm test` 17 files / 68 tests；`xmcl-runtime check`、`xmcl-keystone-ui check`、`xmcl-electron-app check` 通过；Windows/Linux Release 构建已在 CI 通过，macOS 构建排队
 - 上游：`Voxelum/x-minecraft-launcher` @ `60df9b32e7197a94ac3c3ed3915da2e66bed8c05`，v0.75.0，MIT，vendored 于 `upstream/xmcl`
 - 远端：https://github.com/Frees-Ling/frees-craft（private）；仅推送该私有仓库
 - 当前提交：`d611d95`（D0 实现 `11dc1ea` + CI 修复 `d611d95`）
 - 本包已提供：产品规范、开发代理规则、协议草案、测试矩阵、DeepSeek 配置脚本
 - 已实现：D0 身份/手动 SDP/设备密钥准入/TCP 回环桥探针、单测与双进程集成测试、D0 核验文档
+
+## V1.6 UI 2.0 第一批检查点（2026-12-07）
+
+- 软件版本：`0.1.0-alpha.6`；目标 ACTIVE。
+- 新增 `src/frees/styles/{tokens,base,components,layout}.css`：深色优先语义 tokens、浅色/系统主题、统一按钮/输入/对话框/菜单/标签页/进度/空态，并给未迁移页面提供兼容变量与组件样式。
+- `App.vue` 重建为桌面壳：可折叠侧边栏、游戏/发现/系统分组、顶部返回/前进/面包屑/下载任务/更新提示/主题切换、底部玩家与版本；普通页面渲染错误改为局部错误条，不再直接进入全局致命页。
+- 首页重建：真实最近实例继续游戏、游戏库预览、私人世界预览、必要提示；安装按钮进入游戏库。
+- 游戏库重建：搜索、排序、网格/列表、封面、启动与更多菜单（重命名、内存、复制、目录、校验、导出、删除），删除/重命名/内存使用统一 Dialog。
+- 安装向导：四步（版本/加载器/实例名/安装），动态 Minecraft 与 Forge/Fabric/NeoForge 版本；安装调用现有 `createInstance`，任务进入下载中心。
+- 实例详情：`/instance/:encodedPath`，包含概览、模组、日志、设置；模组继续使用 `InstanceModsService` 与 Modrinth 搜索安装，日志使用 `InstanceLogService`。
+- 私人世界列表页与房间详情“启动并进入世界”真实接入 `startRoomServer` + `launchClient`；房间概览隐藏房间 ID/哈希/设备 ID，更新过时批次文案。
+- 渲染验收：CDP 截图检查深色游戏库、首页、安装向导、实例详情与浅色首页；中文与长名称可读，无白屏/横向溢出。
 
 ## V1.5 完整平台批次检查点（2026-12-07）
 

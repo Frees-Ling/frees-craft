@@ -39,6 +39,7 @@ import {
   updateCommittedSnapshot,
   createHandoffProposal,
   verifyHandoff,
+  verifyLease,
   verifyHandoffProposal,
   signHandoffProposal,
   createHandoffRelease,
@@ -1222,7 +1223,11 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     const room = this.store.getRoom(roomId)
     await withTimeout(session.manual.auth, 30_000, 'session_not_authenticated')
     const shared = await withTimeout(session.manual.fetchShare(), 30_000, 'pack_share_timeout') as any
-    const world = shared?.freesWorld as { digest?: string; snapshot?: SignedWorldSnapshot } | undefined
+    const world = shared?.freesWorld as {
+      digest?: string
+      snapshot?: SignedWorldSnapshot
+      lease?: ReturnType<typeof loadHostLease>
+    } | undefined
     const snapshot = world?.snapshot
     if (!snapshot) throw new Error('world_share_missing')
     verifySnapshotManifest(snapshot)
@@ -1235,7 +1240,22 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       member.canHost &&
       !room.manifest.revokedDeviceIds.includes(member.deviceId))
     if (!authorized) throw new Error('world_host_not_authorized')
+    if (world?.lease) {
+      verifyLease(world.lease)
+      if (world.lease.roomId !== roomId) throw new Error('world_lease_room_mismatch')
+      if (world.lease.holderPublicKey !== snapshot.hostPublicKey) throw new Error('world_lease_holder_mismatch')
+      if (snapshot.sequence < world.lease.committedSequence) throw new Error('world_snapshot_before_lease')
+      const localLease = loadHostLease(this.getAppDataPath(), roomId)
+      if (localLease && localLease.term > world.lease.term) throw new Error('world_lease_stale')
+    }
     const store = this.worldStore(roomId)
+    const localLatest = listWorldSnapshots(store)[0]
+    if (localLatest && localLatest.digest !== digest) {
+      if (snapshot.sequence < localLatest.sequence) throw new Error('world_snapshot_rollback')
+      if (snapshot.sequence > localLatest.sequence && snapshot.parentDigest !== localLatest.digest) {
+        throw new Error('world_snapshot_fork')
+      }
+    }
     const objects = join(store, 'objects')
     mkdirSync(objects, { recursive: true, mode: 0o700 })
     const tempDir = join(store, '.transfer')
@@ -1480,7 +1500,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       files,
       fingerprint: share ? packDigest(share.pack) : world?.digest,
       ...(share ? { freesPack: share.pack } : {}),
-      ...(world ? { freesWorld: { digest: world.digest, snapshot: world.snapshot } } : {}),
+      ...(world ? { freesWorld: { digest: world.digest, snapshot: world.snapshot, lease: loadHostLease(this.getAppDataPath(), roomId) } } : {}),
     } as any
   }
 

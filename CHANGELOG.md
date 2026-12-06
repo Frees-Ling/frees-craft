@@ -25,6 +25,10 @@ specification versions (V1.x) are not application versions.
   legacy home/storage components.
 - Shared Modrinth market surface for mods, resource packs and shaders with a
   dedicated mod-market navigation entry.
+- Bind exchanged world snapshots to the current signed host lease and reject
+  stale/forked snapshots against local history.
+- Keep component and unhandled task errors local instead of replacing the
+  launcher with the global fatal screen.
 
 ## 0.1.0-alpha.5 — 2026-12-07
 

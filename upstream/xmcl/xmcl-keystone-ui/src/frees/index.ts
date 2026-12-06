@@ -6,7 +6,6 @@ import './styles/base.css'
 import './styles/components.css'
 import './styles/layout.css'
 import App from './App.vue'
-import { reportFatal } from './fatal'
 import { router } from './router'
 
 const app = createApp(App)
@@ -14,16 +13,18 @@ const app = createApp(App)
 app.provide(kServiceFactory, useServiceFactory())
 app.use(router)
 
+// Component and task failures are surfaced locally by App.vue / the page that
+// owns them. Only initialization failures (handled via useFreesCraft state)
+// take over the whole window, so a single bad page cannot brick the launcher.
 app.config.errorHandler = (error) => {
   console.error(error)
-  reportFatal(error)
 }
 
 window.addEventListener('error', (event) => {
-  reportFatal(event.error ?? event.message)
+  console.error(event.error ?? event.message)
 })
 window.addEventListener('unhandledrejection', (event) => {
-  reportFatal(event.reason)
+  console.error(event.reason)
 })
 
 document.body.classList.remove('unloaded')

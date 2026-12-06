@@ -8,6 +8,8 @@ import {
   type FreesCraftInviteSummary,
   type FreesCraftJoinResult,
   type FreesCraftMember,
+  type FreesCraftModHit,
+  MarketType,
   type FreesCraftPackDiff,
   type FreesCraftPackPublishResult,
   type FreesCraftPackSummary,
@@ -19,6 +21,7 @@ import {
   type FreesCraftRules,
   type SharedState,
   findMatchedVersion,
+  getAutoSelectedJava,
 } from '@xmcl/runtime-api'
 import {
   diffPack as diffPackCore,
@@ -47,6 +50,7 @@ import {
   ensureVanillaServer,
   prepareServerDirectory,
   startVanillaServer,
+  startServerProcess,
   applyServerGameRules,
   startLoginGateway,
   type ServerProcess,
@@ -73,6 +77,7 @@ import {
 } from '@xmcl/frees-craft'
 import { createHash } from 'node:crypto'
 import {
+  copyFileSync,
   createWriteStream,
   existsSync,
   lstatSync,
@@ -84,10 +89,14 @@ import {
   rmSync,
   statSync,
 } from 'node:fs'
+import { totalmem } from 'node:os'
 import { createServer } from 'node:net'
 import { dirname, join, resolve, sep } from 'node:path'
-import { Inject, LauncherApp, LauncherAppKey } from '~/app'
-import { InstanceService } from '~/instance'
+import { generateArgumentsServer, MinecraftFolder } from '@xmcl/core'
+import { Inject, kGameDataPath, LauncherApp, LauncherAppKey, type PathResolver } from '~/app'
+import { InstanceModsService, InstanceService } from '~/instance'
+import { ModpackService } from '~/modpack'
+import { ModrinthV2Client } from '@xmcl/modrinth'
 import { JavaService } from '~/java'
 import { LaunchService, VersionService } from '~/launch'
 import { VersionInstallService } from '~/install'
@@ -109,6 +118,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
   constructor(
     @Inject(LauncherAppKey) app: LauncherApp,
     @Inject(ServiceStateManager) store: ServiceStateManager,
+    @Inject(kGameDataPath) private readonly getGamePath: PathResolver,
   ) {
     super(
       app,
@@ -235,6 +245,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     if (!/^[0-9A-Za-z._+-]{1,32}$/.test(minecraft)) throw new Error('pack_minecraft_invalid')
     const scan = scanPackDirectory(instancePath)
     const pack = this.store.publishPack(roomId, { minecraft, loader }, scan.files)
+    this.packShare = { roomId, instancePath: realpathSync(resolve(instancePath)), pack }
     await this.reload()
     return { pack: mapPack(pack), skipped: scan.skipped }
   }
@@ -398,20 +409,18 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     const summary = this.store.summarize(room)
     if (!summary.canHost) throw new Error('host_not_authorized')
     const identity = this.store.getIdentity()
-    let lease = loadHostLease(this.getAppDataPath(), roomId)
+    const lease = loadHostLease(this.getAppDataPath(), roomId)
     if (lease && lease.holderDeviceId !== identity.deviceId) throw new Error('host_lease_held_by_other')
-    if (!lease) {
-      lease = createHostLease(roomId, identity, room.manifest.revision)
-      saveHostLease(this.getAppDataPath(), lease)
-    }
+    // A missing local lease does not prove this device is the authoritative
+    // host. Require an explicit signed claim or a completed handoff first.
+    if (!lease) throw new Error('host_lease_required')
     const pack = this.store.latestPack(roomId)
     const minecraft = pack?.minecraft ?? '1.20.1'
-    if (pack && pack.loader.name !== 'vanilla') throw new Error('loader_server_not_supported')
     const dir = this.getAppDataPath('rooms', roomId, 'server')
     this.state.serverStatusSet('starting')
     this.state.serverLogsSet([])
     try {
-      await ensureVanillaServer({ version: minecraft, dir })
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
       const port = await freeTcpPort()
       const prepared = prepareServerDirectory({
         dir,
@@ -422,21 +431,71 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       })
       const players = new Set<string>()
       const logs: string[] = []
-      const server = await startVanillaServer({
-        dir,
-        minMemoryMb: 512,
-        maxMemoryMb: 1024,
-        onLog: (line) => {
-          logs.push(line)
-          if (logs.length > 4000) logs.splice(0, logs.length - 4000)
-          this.state.serverLogsSet(logs)
-        },
-        onPlayer: (event) => {
-          if (event.action === 'join') players.add(event.name)
-          else players.delete(event.name)
-          this.state.serverPlayersSet([...players])
-        },
-      })
+      const memory = serverMemoryBudget()
+      let server: ServerProcess
+      if (!pack || pack.loader.name === 'vanilla') {
+        await ensureVanillaServer({ version: minecraft, dir })
+        server = await startVanillaServer({
+          dir,
+          minMemoryMb: memory.min,
+          maxMemoryMb: memory.max,
+          onLog: (line) => {
+            logs.push(line)
+            if (logs.length > 4000) logs.splice(0, logs.length - 4000)
+            this.state.serverLogsSet(logs)
+          },
+          onPlayer: (event) => {
+            if (event.action === 'join') players.add(event.name)
+            else players.delete(event.name)
+            this.state.serverPlayersSet([...players])
+          },
+        })
+      } else {
+        this.applyPackToServer(pack, dir)
+        const runtime: any = { minecraft }
+        if (pack.loader.name === 'fabric') runtime.fabricLoader = pack.loader.version
+        if (pack.loader.name === 'forge') runtime.forge = pack.loader.version
+        if (pack.loader.name === 'neoforge') runtime.neoForged = pack.loader.version
+        const installService = await this.app.registry.getOrCreate(VersionInstallService)
+        const versionId = await installService.install({ type: 'server', runtime, path: dir })
+        const versionService = await this.app.registry.getOrCreate(VersionService)
+        const serverVersion = await versionService.resolveServerVersion(versionId)
+        const folder = MinecraftFolder.from(this.getGamePath())
+        const classPath = serverVersion.libraries.map((library) => join(folder.libraries, library.path))
+        // Loader server profiles inherit the vanilla game internally; their
+        // server.json only lists loader libraries, so add the bundler jar.
+        const baseServer = await versionService.resolveServerVersion(minecraft).catch(() => undefined)
+        if (baseServer?.jar) {
+          const bundled = join(folder.libraries, baseServer.jar)
+          if (existsSync(bundled)) classPath.push(bundled)
+        }
+        const java = await this.resolveServerJava(runtime)
+        const args = generateArgumentsServer({
+          javaPath: java,
+          minMemory: memory.min,
+          maxMemory: memory.max,
+          mainClass: serverVersion.mainClass,
+          classPath,
+          extraJVMArgs: serverVersion.arguments.jvm.filter((arg): arg is string => typeof arg === 'string'),
+          extraMCArgs: serverVersion.arguments.game.filter((arg): arg is string => typeof arg === 'string'),
+          nogui: true,
+        })
+        server = await startServerProcess({
+          command: args[0],
+          args: args.slice(1),
+          cwd: dir,
+          onLog: (line) => {
+            logs.push(line)
+            if (logs.length > 4000) logs.splice(0, logs.length - 4000)
+            this.state.serverLogsSet(logs)
+          },
+          onPlayer: (event) => {
+            if (event.action === 'join') players.add(event.name)
+            else players.delete(event.name)
+            this.state.serverPlayersSet([...players])
+          },
+        })
+      }
       await applyServerGameRules(server, prepared.gameRules)
       const gateway = await startLoginGateway({
         expectedGameName: identity.gameName,
@@ -495,22 +554,141 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     return path
   }
 
+  async searchMods(query: string, instancePath: string, limit = 10): Promise<FreesCraftModHit[]> {
+    await this.initialize()
+    const instance = await this.findInstance(instancePath)
+    const modrinth = await this.app.registry.getOrCreate(ModrinthV2Client)
+    const loaders = this.loaderNames(instance.runtime)
+    const facets: string[][] = [['project_type:mod']]
+    if (instance.runtime.minecraft) facets.push([`versions:${instance.runtime.minecraft}`])
+    for (const loader of loaders) facets.push([`categories:${loader}`])
+    const result = await modrinth.searchProjects({
+      query: query.trim().slice(0, 100),
+      limit: Math.max(1, Math.min(20, limit)),
+      facets: JSON.stringify(facets),
+    })
+    return result.hits.map((hit) => ({
+      projectId: hit.project_id,
+      slug: hit.slug,
+      title: hit.title,
+      description: hit.description.slice(0, 240),
+      author: hit.author,
+      downloads: hit.downloads,
+      iconUrl: hit.icon_url,
+      projectType: hit.project_type,
+    }))
+  }
+
+  async installMod(instancePath: string, projectId: string): Promise<string[]> {
+    await this.initialize()
+    const instance = await this.findInstance(instancePath)
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(projectId)) throw new Error('mod_project_invalid')
+    const modrinth = await this.app.registry.getOrCreate(ModrinthV2Client)
+    const versions = await modrinth.getProjectVersions(projectId, {
+      loaders: this.loaderNames(instance.runtime),
+      gameVersions: instance.runtime.minecraft ? [instance.runtime.minecraft] : undefined,
+    })
+    const version = versions.find((candidate) => candidate.files?.length)
+    if (!version) throw new Error('mod_version_unavailable')
+    const file = version.files[0]
+    const modsService = await this.app.registry.getOrCreate(InstanceModsService)
+    return modsService.installFromMarket({
+      market: MarketType.Modrinth,
+      instancePath: instance.path,
+      version: { versionId: version.id, filename: file.filename },
+    })
+  }
+
+  async importModpack(filePath: string): Promise<{ instancePath: string }> {
+    await this.initialize()
+    const resolved = resolve(filePath)
+    if (!existsSync(resolved) || !statSync(resolved).isFile()) throw new Error('modpack_file_missing')
+    if (!/\.(zip|mrpack)$/i.test(resolved) && !/\.mrpack\.zip$/i.test(resolved)) {
+      throw new Error('modpack_format_unsupported')
+    }
+    const modpackService = await this.app.registry.getOrCreate(ModpackService)
+    await modpackService.openModpack(resolved)
+    const result = await modpackService.importModpack(resolved)
+    const instanceService = await this.app.registry.getOrCreate(InstanceService)
+    const state = await instanceService.getSharedInstancesState()
+    const imported = state.instances.find((instance) => resolve(instance.path) === resolve(result.instancePath))
+    if (imported && !imported.version && imported.runtime.minecraft) {
+      await instanceService.editInstance({
+        instancePath: imported.path,
+        version: imported.runtime.minecraft,
+      }).catch(() => {})
+    }
+    await this.reload()
+    return { instancePath: result.instancePath }
+  }
+
+  private async findInstance(instancePath: string) {
+    await this.assertInstance(instancePath)
+    const instanceService = await this.app.registry.getOrCreate(InstanceService)
+    const state = await instanceService.getSharedInstancesState()
+    const instance = state.instances.find((candidate) => resolve(candidate.path) === resolve(instancePath))
+    if (!instance) throw new Error('instance_not_found')
+    return instance
+  }
+
+  private loaderNames(runtime: { fabricLoader?: string; forge?: string; neoForged?: string; quiltLoader?: string }) {
+    const loaders: string[] = []
+    if (runtime.fabricLoader) loaders.push('fabric')
+    if (runtime.forge) loaders.push('forge')
+    if (runtime.neoForged) loaders.push('neoforge')
+    if (runtime.quiltLoader) loaders.push('quilt')
+    return loaders
+  }
+
   async launchClient(roomId: string, instancePath: string): Promise<number> {
     await this.initialize()
+    const runtime = this.serverRuntime
+    const server = runtime?.roomId === roomId
+      ? { host: '127.0.0.1' as const, port: runtime.gateway.port }
+      : undefined
+    return this.launchResolved(instancePath, server)
+  }
+
+  async launchInstance(instancePath: string): Promise<number> {
+    await this.initialize()
+    return this.launchResolved(instancePath)
+  }
+
+  private async launchResolved(
+    instancePath: string,
+    server?: { host: '127.0.0.1'; port: number },
+  ): Promise<number> {
     await this.assertInstance(instancePath)
     const instanceService = await this.app.registry.getOrCreate(InstanceService)
     const instanceState = await instanceService.getSharedInstancesState()
     const instance = instanceState.instances.find((candidate) => resolve(candidate.path) === resolve(instancePath))
     if (!instance) throw new Error('instance_not_found')
+    const versionService = await this.app.registry.getOrCreate(VersionService)
+    const resolvedHeader = findMatchedVersion(versionService.state.local, '', instance.runtime)
+    const versionId = resolvedHeader?.id ?? instance.version
+    const resolvedVersion = await versionService.resolveLocalVersion(versionId).catch(() => undefined)
+    if (!resolvedVersion) throw new Error('version_not_installed')
     const javaService = await this.app.registry.getOrCreate(JavaService)
     let javaState = await javaService.getJavaState()
-    if (!javaState.all.some((record) => record.valid)) {
+    let auto = getAutoSelectedJava(
+      javaState.all,
+      instance.runtime.minecraft,
+      instance.runtime.forge || undefined,
+      resolvedVersion,
+      instance.java,
+    )
+    if (!auto.java) {
       await javaService.refreshLocalJava(true)
       javaState = await javaService.getJavaState()
+      auto = getAutoSelectedJava(
+        javaState.all,
+        instance.runtime.minecraft,
+        instance.runtime.forge || undefined,
+        resolvedVersion,
+        instance.java,
+      )
     }
-    const java = javaState.all.find((record) => record.valid && record.majorVersion >= 17)
-      ?? javaState.all.find((record) => record.valid)
-    if (!java) throw new Error('java_not_found')
+    if (!auto.java) throw new Error(`java_incompatible:${auto.preference.requirement}`)
     const identity = this.store.getIdentity()
     const profile = {
       id: identity.offlineUuid,
@@ -527,9 +705,6 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       selectedProfile: identity.offlineUuid,
       avatar: '',
     }
-    const versionService = await this.app.registry.getOrCreate(VersionService)
-    const resolved = findMatchedVersion(versionService.state.local, '', instance.runtime)
-    const versionId = resolved?.id ?? instance.version
     const launchService = await this.app.registry.getOrCreate(LaunchService)
     this.state.clientSet(0, '')
     try {
@@ -538,14 +713,12 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
         gameDirectory: instance.path,
         side: 'client',
         user,
-        java: java.path,
-        server: this.state.serverGatewayPort
-          ? { host: '127.0.0.1', port: this.state.serverGatewayPort }
-          : undefined,
+        java: auto.java.path,
+        server,
         launcherName: 'Frees Craft',
         launcherBrand: 'Frees Craft',
         minMemory: instance.minMemory ?? 512,
-        maxMemory: instance.maxMemory ?? 2048,
+        maxMemory: instance.maxMemory ?? clientMemoryBudget().max,
       })
       if (!pid) throw new Error('game_launch_failed')
       this.state.clientSet(pid)
@@ -1016,6 +1189,43 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     } as any
   }
 
+  private applyPackToServer(pack: SignedPackManifest, serverDir: string) {
+    const share = this.packShare
+    if (!share || share.roomId !== pack.roomId) {
+      this.app.getLogger('FreesCraftService').warn('server pack files skipped: pack source instance is not prepared')
+      return
+    }
+    const sourceRoot = realpathSync(share.instancePath)
+    const targetRoot = realpathSync(serverDir)
+    for (const file of pack.files) {
+      if (file.side === 'client') continue
+      if (/^(resourcepacks|shaderpacks|screenshots)\//.test(file.path)) continue
+      const source = resolve(sourceRoot, file.path)
+      if (!source.startsWith(sourceRoot + sep) || !existsSync(source)) continue
+      if (lstatSync(source).isSymbolicLink()) continue
+      const target = this.packTargetPath(targetRoot, file.path)
+      if (existsSync(target) && statSync(target).size === file.bytes && hashFile(target, 'sha256') === file.sha256) {
+        continue
+      }
+      copyFileSync(source, target)
+    }
+  }
+
+  private async resolveServerJava(runtime: { minecraft: string; forge?: string }) {
+    const javaService = await this.app.registry.getOrCreate(JavaService)
+    const versionService = await this.app.registry.getOrCreate(VersionService)
+    const resolved = await versionService.resolveLocalVersion(runtime.minecraft).catch(() => undefined)
+    let state = await javaService.getJavaState()
+    let auto = getAutoSelectedJava(state.all, runtime.minecraft, runtime.forge, resolved)
+    if (!auto.java) {
+      await javaService.refreshLocalJava(true)
+      state = await javaService.getJavaState()
+      auto = getAutoSelectedJava(state.all, runtime.minecraft, runtime.forge, resolved)
+    }
+    if (!auto.java) throw new Error(`java_incompatible:${auto.preference.requirement}`)
+    return auto.java.path
+  }
+
   private packTargetPath(rootReal: string, relative: string) {
     if (!relative || relative.length > 512 || relative.includes('\u0000') || relative.includes('\\') || relative.startsWith('/')) {
       throw new Error('pack_path_invalid')
@@ -1160,6 +1370,20 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     this.state.initializedSet(true)
     this.state.needsSetupSet(this.store.needsSetup())
   }
+}
+
+function memoryBudget(ratio: number, minMax: number, maxMax: number) {
+  const totalMb = Math.max(2048, Math.floor(totalmem() / 1024 / 1024))
+  const max = Math.max(minMax, Math.min(maxMax, Math.floor((totalMb * ratio) / 256) * 256))
+  return { min: Math.min(512, max), max }
+}
+
+function serverMemoryBudget() {
+  return memoryBudget(0.15, 512, 4096)
+}
+
+function clientMemoryBudget() {
+  return memoryBudget(0.3, 1024, 8192)
 }
 
 async function freeTcpPort(): Promise<number> {

@@ -177,6 +177,17 @@ export interface FreesCraftSnapshotCreateResult {
   backup?: string
 }
 
+export interface FreesCraftModHit {
+  projectId: string
+  slug: string
+  title: string
+  description: string
+  author: string
+  downloads: number
+  iconUrl?: string
+  projectType: string
+}
+
 export class FreesCraftState {
   identity: FreesCraftIdentity | null = null
   rooms: FreesCraftRoomSummary[] = []
@@ -358,12 +369,17 @@ export interface FreesCraftService {
   syncPackFromPeer(roomId: string, instancePath: string): Promise<FreesCraftPackDiff>
   startRoomServer(roomId: string, confirmed: boolean): Promise<void>
   launchClient(roomId: string, instancePath: string): Promise<number>
+  /** Launch a normal single-player / manual multiplayer instance without a room gateway. */
+  launchInstance(instancePath: string): Promise<number>
   createVanillaInstance(name: string, minecraft: string): Promise<string>
   createInstance(
     name: string,
     minecraft: string,
     loader: { name: 'vanilla' | 'fabric' | 'forge' | 'neoforge'; version?: string },
   ): Promise<string>
+  searchMods(query: string, instancePath: string, limit?: number): Promise<FreesCraftModHit[]>
+  installMod(instancePath: string, projectId: string): Promise<string[]>
+  importModpack(filePath: string): Promise<{ instancePath: string }>
   stopRoomServer(): Promise<void>
   createOffer(roomId: string): Promise<string>
   acceptOffer(roomId: string, offerToken: string, inviteCode?: string): Promise<string>

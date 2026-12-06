@@ -2,15 +2,28 @@
 
 - 目标：ACTIVE
 - 日期：2026-12-07
-- 当前阶段：V1.4 极速批次 — P0 解除，真实 GUI 客户端进入真实服务端世界；服务端快照、主机移交、P2P 整合包同步、签名更新元数据、无证书打包与发布流水线已完成
-- 软件版本：`0.1.0-alpha.3`
-- 当前提交：本条批次（真实客户端进服、快照联动、移交、P2P 文件、更新与打包）
-- 测试：根 `pnpm test` 17 files / 66 tests（本批次新增 P2P 文件传输、移交令牌、签名更新清单与共享文件逃逸用例）；`xmcl-runtime check`、`xmcl-keystone-ui check`、`xmcl-electron-app check` 通过
+- 当前阶段：V1.5 完整平台批次 — 动态版本/加载器元数据、上游 Java 匹配、启动分流、真实 Forge/Fabric/NeoForge 服务端、本地+Modrinth 模组管理、MRPACK 导入已接入；真实 Fabric 客户端/服务端已进服
+- 软件版本：`0.1.0-alpha.4`
+- 当前提交：本条批次（动态版本、Java 匹配、启动分流、模组服务端、模组中心、整合包导入）
+- 测试：根 `pnpm test` 17 files / 66 tests；`xmcl-runtime check`、`xmcl-keystone-ui check`、`xmcl-electron-app check` 通过；Windows/Linux Release 构建已在 CI 通过，macOS 构建排队
 - 上游：`Voxelum/x-minecraft-launcher` @ `60df9b32e7197a94ac3c3ed3915da2e66bed8c05`，v0.75.0，MIT，vendored 于 `upstream/xmcl`
 - 远端：https://github.com/Frees-Ling/frees-craft（private）；仅推送该私有仓库
 - 当前提交：`d611d95`（D0 实现 `11dc1ea` + CI 修复 `d611d95`）
 - 本包已提供：产品规范、开发代理规则、协议草案、测试矩阵、DeepSeek 配置脚本
 - 已实现：D0 身份/手动 SDP/设备密钥准入/TCP 回环桥探针、单测与双进程集成测试、D0 核验文档
+
+## V1.5 完整平台批次检查点（2026-12-07）
+
+- 软件版本 / 提交：`0.1.0-alpha.4` / 本条批次
+- 动态元数据：`VersionMetadataService` 返回 929 个 Minecraft 版本（103 正式版，最新 26.3）和 255 个 Fabric 加载器；实例页按正式版/快照/全部和搜索筛选，加载器版本随游戏版本加载。
+- Java 匹配：启动改用 `getAutoSelectedJava`（解析后的版本、加载器、实例 Java 偏好），不再固定要求 Java 17；未匹配时明确报 `java_incompatible:<requirement>`。
+- 启动分流：新增 `launchInstance` 单人启动；`launchClient(roomId)` 仅在该 roomId 的实时服务端存在时传入 `127.0.0.1:<gateway>`，不再读取全局陈旧端口。
+- 模组服务端：Forge/Fabric/NeoForge 经 `VersionInstallService.install({type:'server'})` 安装，`resolveServerVersion` + `@xmcl/core` `generateArgumentsServer` 启动；服务端 classpath 补充 vanilla bundler jar；整合包只复制非 client/side 文件。
+- 真实 Fabric 证据：服务端日志 `Loading Minecraft 1.20.1 with Fabric Loader 0.16.14`、`Done (5.987s)`；Fabric 客户端 `Connecting to 127.0.0.1, 64328`，服务端 `Frees_6602 logged in with entity id 212`、`joined the game`；安全停服生成快照 #2（25 文件）。
+- 模组中心：`InstanceModsService` 本地列表/启用/禁用/删除；`ModrinthV2Client` 搜索与 `installFromMarket` 安装，实测安装 `sodium-fabric-0.5.13+mc1.20.1.jar`。
+- 整合包导入：`ModpackService.openModpack` + `importModpack` 支持 `.mrpack` / `.zip`，实测导入生成 `Frees Test Pack-1.0.0`（Fabric 0.16.14）。
+- 安全：无本地租约时 `startRoomServer` 不再自动建租约，必须显式 claim 或完成移交；P2P 包写入实际字节上限与父目录 canonicalize 修复（安全审计项）。
+- 未完成：多玩家并发会话、世界快照 P2P 交换、整合包导出/事务 staging 完整化、统一任务中心、NAT 跨网络真机验证；发布 Secret 仍待用户授权。
 
 ## V1.4 极速批次检查点（2026-12-07）
 

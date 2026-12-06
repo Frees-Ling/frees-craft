@@ -54,3 +54,17 @@ P0：网络连通性、离线身份绑定、基础客户端与独立服务端启
 - 下载并发通过设置中的最大 HTTP 连接数调整（默认 8，可提高 16/32）；复用已通过校验的缓存，断点续传与失败重试优先于重新下载。
 - Shell 命令使用明确参数，必要时用绝对路径或 `command` 规避用户 alias/通配符问题；优先 `rg` 与精确路径。
 - 保持 ACTIVE；不等待用户、不只汇报计划；优先完成实际代码、runtime 集成和 UI 接入，最后集中测试、修复、优化与交付。
+
+## V1.5 完整 Minecraft 平台准则
+
+- 复用优先级：Frees Craft 已有实现 → XMCL 服务 → 小范围改造 → 许可证兼容开源库 → 参考实现 → 最后才从零开发。禁止重写安装器、Java 下载、启动参数、Mod 解析、标准整合包格式和成熟网络协议。
+- 游戏版本、加载器版本必须来自 `VersionMetadataService` / 现有元数据服务，不维护硬编码版本常量；Java 必须用 `getAutoSelectedJava` 等上游兼容性判断，不按固定主版本猜测。
+- 实例隔离 mods/config/saves/resourcepacks/shaderpacks，共享 assets/libraries/versions/Java；客户端与服务端使用各自正确文件集，不复制纯客户端 Mod 到服务端。
+- 启动路径必须区分单人、本机托管房间、远程加入和正版认证房间；不得因为全局网关端口存在就连接，必须按 roomId、租约和已授权会话决定。
+- 服务端支持 Vanilla/Forge/Fabric/NeoForge，复用 `VersionInstallService` 服务端安装与 `@xmcl/core` 启动参数；继续保持回环绑定、身份网关和单写入租约。
+- 多成员会话按设备管理；每个远端玩家连接必须绑定其认证身份，不得让所有远程玩家共用一个仅接受本机 gameName 的网关。
+- 整合包同步必须具备 staging、逐文件校验、整体事务、失败恢复和最终验证；全部必要文件完成前不得标记 READY。多余文件只隔离不删除。
+- 世界快照与主机移交继续使用内容寻址、签名租约和 fh1 四阶段协议；网络分区或权威不明时不得自动夺权。
+- 模组、整合包、资源导入优先调用 `ModpackService`、`InstanceModsService`、`ModrinthV2Client`、`InstanceInstallService`；支持 MRPACK/CurseForge ZIP/PCL/HMCL 目录导入，禁止导出令牌、私钥、邀请秘密和不可再分发资源。
+- 下载类长任务必须显示真实进度、可取消、可恢复、复用已校验文件；不得伪造百分比，不得阻塞 UI。
+- 每个功能批次推进 Alpha 版本；发布继续复用现有 release.yml、签名清单和校验流程，私有仓库不嵌入任何 Token，不要求商业代码签名。

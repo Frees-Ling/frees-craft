@@ -7,8 +7,14 @@
       </div>
       <div class="fc-head-actions">
         <input v-model="newName" class="fc-input" style="width: 180px" maxlength="60" placeholder="实例名称">
-        <select v-model="newVersion" class="fc-select" style="width: 120px">
-          <option v-for="version in versions" :key="version" :value="version">{{ version }}</option>
+        <select v-model="versionType" class="fc-select" style="width: 96px">
+          <option value="release">正式版</option>
+          <option value="snapshot">快照</option>
+          <option value="all">全部</option>
+        </select>
+        <input v-model="versionQuery" class="fc-input" style="width: 110px" placeholder="搜索版本">
+        <select v-model="newVersion" class="fc-select" style="width: 130px">
+          <option v-for="version in filteredVersions" :key="version.id" :value="version.id">{{ version.id }}</option>
         </select>
         <select v-model="newLoader" class="fc-select" style="width: 118px">
           <option value="vanilla">原版</option>
@@ -16,18 +22,31 @@
           <option value="forge">Forge</option>
           <option value="neoforge">NeoForge</option>
         </select>
+        <select
+          v-if="newLoader !== 'vanilla' && loaderVersions.length"
+          v-model="loaderVersion"
+          class="fc-select"
+          style="width: 170px"
+        >
+          <option v-for="version in loaderVersions" :key="version" :value="version">{{ version }}</option>
+        </select>
         <input
-          v-if="newLoader !== 'vanilla'"
+          v-else-if="newLoader !== 'vanilla'"
           v-model="loaderVersion"
           class="fc-input"
           style="width: 160px"
           maxlength="64"
-          :placeholder="newLoader === 'fabric' ? '0.16.14' : '加载器版本'"
+          :placeholder="loaderLoading ? '读取加载器版本…' : loaderError || '加载器版本'"
         >
-        <button class="fc-btn" :disabled="creating || !newName.trim() || (newLoader !== 'vanilla' && !loaderVersion.trim())" @click="createInstance">
+        <button class="fc-btn" :disabled="creating || !newVersion || !newName.trim() || (newLoader !== 'vanilla' && !loaderVersion.trim())" @click="createInstance">
           <FcIcon name="download" :size="16" />
           {{ creating ? '正在下载并安装…' : '创建实例' }}
         </button>
+        <label class="fc-btn secondary" style="cursor: pointer">
+          <FcIcon name="upload" :size="16" />
+          导入整合包
+          <input type="file" accept=".zip,.mrpack" hidden @change="importModpackFile">
+        </label>
       </div>
     </div>
     <p v-if="message" class="fc-note info">{{ message }}</p>
@@ -72,13 +91,27 @@
             @change="saveMemory(instance, $event)"
           >
         </div>
-        <div style="display: flex; gap: 8px; margin-top: 12px">
+        <div style="display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap">
+          <button class="fc-btn" :disabled="launchingPath === instance.path" @click="launchGame(instance.path)">
+            <FcIcon name="play" :size="16" />
+            {{ launchingPath === instance.path ? '启动中…' : '启动游戏' }}
+          </button>
           <button class="fc-btn ghost" :disabled="logBusy" @click="openLog(instance.path)">
             <FcIcon name="file" :size="16" />
             {{ logBusy ? '读取中…' : '查看 latest.log' }}
           </button>
+          <button class="fc-btn ghost" @click="openMods(instance.path)">
+            <FcIcon name="box" :size="16" />
+            模组
+          </button>
         </div>
       </article>
+    </div>
+
+    <div v-else-if="!isValidating" class="fc-empty">
+      <img :src="empty" alt="">
+      <h3>还没有游戏实例</h3>
+      <p>使用上方动态版本列表创建原版或加载器实例；安装、Java 与版本服务来自启动器底层。</p>
     </div>
 
     <div v-if="logOpen" class="fc-overlay" role="dialog" aria-modal="true" aria-labelledby="fc-log-title" @click.self="logOpen = false">
@@ -95,10 +128,56 @@
       </div>
     </div>
 
-    <div v-else-if="!isValidating" class="fc-empty">
-      <img :src="empty" alt="">
-      <h3>还没有游戏实例</h3>
-      <p>实例导入与创建入口将在游戏运行批次接入。底层安装、Java 与版本服务保持可用。</p>
+    <div v-if="modsOpen" class="fc-overlay" role="dialog" aria-modal="true" aria-labelledby="fc-mods-title" @click.self="modsOpen = false">
+      <div class="fc-modal" style="max-width: 960px">
+        <div class="fc-modal-head">
+          <div>
+            <h2 id="fc-mods-title">模组管理</h2>
+            <p class="fc-mono" style="font-size: 11px; overflow-wrap: anywhere">{{ modsPath }}</p>
+          </div>
+          <button class="fc-icon-btn" aria-label="关闭" @click="modsOpen = false"><FcIcon name="close" /></button>
+        </div>
+        <div style="display: flex; gap: 8px; align-items: center">
+          <input v-model="modsQuery" class="fc-input" placeholder="搜索 Modrinth 模组" @keyup.enter="searchMods">
+          <button class="fc-btn" :disabled="modsBusy || !modsQuery.trim()" @click="searchMods">
+            <FcIcon name="search" :size="16" />
+            {{ modsBusy ? '搜索中…' : '搜索' }}
+          </button>
+        </div>
+        <p v-if="modsError" class="fc-error">{{ modsError }}</p>
+        <div v-if="modsResults.length" class="fc-list" style="max-height: 240px; overflow: auto; margin-top: 10px">
+          <div v-for="hit in modsResults" :key="hit.projectId" class="fc-list-item">
+            <div class="fc-grow">
+              <strong>{{ hit.title }}</strong>
+              <span>{{ hit.description }} · {{ hit.author }} · {{ hit.downloads }} 次下载</span>
+            </div>
+            <button class="fc-btn ghost" :disabled="modsBusy" @click="installMod(hit.projectId)">安装</button>
+          </div>
+        </div>
+        <div class="fc-divider" />
+        <div class="fc-toolbar">
+          <h3 class="fc-panel-title" style="margin: 0">已安装模组</h3>
+          <span class="fc-chip plain">{{ localMods.length }} 个</span>
+        </div>
+        <p v-if="!localMods.length" class="fc-muted">这个实例还没有本地模组。</p>
+        <table v-else class="fc-table">
+          <thead><tr><th>名称</th><th>ID</th><th>版本</th><th>状态</th><th /></tr></thead>
+          <tbody>
+            <tr v-for="mod in localMods" :key="mod.path">
+              <td>{{ mod.metadata?.name || mod.fileName }}</td>
+              <td class="fc-mono" style="font-size: 11px">{{ mod.metadata?.modid || mod.metadata?.modId || '—' }}</td>
+              <td>{{ mod.metadata?.version || '—' }}</td>
+              <td>{{ mod.enabled ? '启用' : '禁用' }}</td>
+              <td>
+                <div style="display: flex; gap: 6px">
+                  <button class="fc-btn ghost" :disabled="modsBusy" @click="toggleMod(mod)">{{ mod.enabled ? '禁用' : '启用' }}</button>
+                  <button class="fc-btn ghost" :disabled="modsBusy" @click="removeMod(mod)">删除</button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>
 
     <div class="fc-note info" style="margin-top: 16px">
@@ -108,8 +187,17 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, ref } from 'vue'
-import { FreesCraftServiceKey, InstanceLogServiceKey, InstanceServiceKey, InstanceState, JavaServiceKey, JavaState } from '@xmcl/runtime-api'
+import { computed, onMounted, ref, watch } from 'vue'
+import {
+  FreesCraftServiceKey,
+  InstanceLogServiceKey,
+  InstanceModsServiceKey,
+  InstanceServiceKey,
+  InstanceState,
+  JavaServiceKey,
+  JavaState,
+  VersionMetadataServiceKey,
+} from '@xmcl/runtime-api'
 import { useService } from '@/composables/service'
 import { useState } from '@/composables/syncableState'
 import FcIcon from '@/components/frees-craft/FcIcon.vue'
@@ -122,21 +210,204 @@ const instances = computed(() => state.value?.instances ?? [])
 const javaService = useService(JavaServiceKey)
 const { state: javaState } = useState(() => javaService.getJavaState(), JavaState)
 const java = computed(() => (javaState.value?.all ?? []).filter((record) => record.valid))
-const versions = ['1.20.1', '1.20', '1.19.4', '1.19.2', '1.18.2', '1.16.5', '1.12.2']
-const newName = ref('Frees 1.20.1')
-const newVersion = ref('1.20.1')
+const metadata = useService(VersionMetadataServiceKey)
+const mcVersions = ref<Array<{ id: string; type: string }>>([])
+const versionQuery = ref('')
+const versionType = ref<'release' | 'snapshot' | 'all'>('release')
+const newName = ref('')
+const newVersion = ref('')
 const newLoader = ref<'vanilla' | 'fabric' | 'forge' | 'neoforge'>('vanilla')
 const loaderVersion = ref('')
+const loaderVersions = ref<string[]>([])
+const loaderLoading = ref(false)
+const loaderError = ref('')
+const filteredVersions = computed(() => {
+  const query = versionQuery.value.trim().toLowerCase()
+  return mcVersions.value
+    .filter((version) => versionType.value === 'all' ? true : version.type === versionType.value)
+    .filter((version) => !query || version.id.toLowerCase().includes(query))
+    .slice(0, 300)
+})
+async function loadMinecraftVersions() {
+  try {
+    const data = await metadata.getMinecraftVersions()
+    mcVersions.value = (data.versions ?? []).map((version) => ({ id: version.id, type: version.type }))
+    if (!newVersion.value || !mcVersions.value.some((version) => version.id === newVersion.value)) {
+      newVersion.value = data.latest?.release ?? mcVersions.value[0]?.id ?? ''
+    }
+    if (!newName.value && newVersion.value) newName.value = `Frees ${newVersion.value}`
+  } catch (e: any) {
+    createError.value = `无法读取 Minecraft 版本列表：${e?.message ?? e}`
+  }
+}
+
+async function loadLoaderVersions() {
+  loaderError.value = ''
+  loaderVersions.value = []
+  if (newLoader.value === 'vanilla' || !newVersion.value) return
+  loaderLoading.value = true
+  try {
+    if (newLoader.value === 'fabric') {
+      const result = await metadata.getFabricVersions()
+      loaderVersions.value = result.loaderVersions
+        .filter((version) => !version.gameVersion || version.gameVersion === newVersion.value)
+        .map((version) => version.version)
+      loaderVersion.value = loaderVersion.value || loaderVersions.value[0] || ''
+    } else if (newLoader.value === 'forge') {
+      const result = await metadata.getForgeVersions(newVersion.value)
+      loaderVersions.value = result.map((version) => version.version)
+      loaderVersion.value = loaderVersion.value || loaderVersions.value[0] || ''
+    } else {
+      loaderVersions.value = await metadata.getNeoForgedVersions(newVersion.value)
+      loaderVersion.value = loaderVersion.value || loaderVersions.value[0] || ''
+    }
+  } catch (e: any) {
+    loaderError.value = e?.message ?? String(e)
+  } finally {
+    loaderLoading.value = false
+  }
+}
+
+watch([newVersion, newLoader], () => void loadLoaderVersions())
+onMounted(() => { void loadMinecraftVersions(); void loadLoaderVersions() })
 const creating = ref(false)
 const createError = ref('')
 const message = ref('')
 const logService = useService(InstanceLogServiceKey)
+const modsService = useService(InstanceModsServiceKey)
+const modsOpen = ref(false)
+const modsPath = ref('')
+const modsQuery = ref('')
+const modsResults = ref<Array<any>>([])
+const localMods = ref<Array<any>>([])
+const modsBusy = ref(false)
+const modsError = ref('')
+
+async function refreshLocalMods() {
+  if (!modsPath.value) return
+  const state = await modsService.watch(modsPath.value)
+  localMods.value = [...(state.files ?? [])]
+}
+
+async function openMods(instancePath: string) {
+  modsOpen.value = true
+  modsPath.value = instancePath
+  modsQuery.value = ''
+  modsResults.value = []
+  modsError.value = ''
+  modsBusy.value = true
+  try {
+    await refreshLocalMods()
+  } catch (e: any) {
+    modsError.value = e?.message ?? String(e)
+  } finally {
+    modsBusy.value = false
+  }
+}
+
+async function searchMods() {
+  modsBusy.value = true
+  modsError.value = ''
+  try {
+    modsResults.value = await frees.searchMods(modsQuery.value.trim(), modsPath.value, 10)
+  } catch (e: any) {
+    modsError.value = e?.message ?? String(e)
+  } finally {
+    modsBusy.value = false
+  }
+}
+
+async function installMod(projectId: string) {
+  modsBusy.value = true
+  modsError.value = ''
+  try {
+    const files = await frees.installMod(modsPath.value, projectId)
+    message.value = `已安装 ${files.length} 个模组文件。`
+    await refreshLocalMods()
+    await revalidate()
+  } catch (e: any) {
+    modsError.value = e?.message ?? String(e)
+  } finally {
+    modsBusy.value = false
+  }
+}
+
+async function toggleMod(mod: any) {
+  modsBusy.value = true
+  modsError.value = ''
+  try {
+    if (mod.enabled) {
+      await modsService.disable({ path: modsPath.value, files: [mod.path] })
+    } else {
+      await modsService.enable({ path: modsPath.value, files: [mod.path] })
+    }
+    await refreshLocalMods()
+  } catch (e: any) {
+    modsError.value = e?.message ?? String(e)
+  } finally {
+    modsBusy.value = false
+  }
+}
+
+async function removeMod(mod: any) {
+  if (!window.confirm(`删除模组 ${mod.metadata?.name || mod.fileName}？`)) return
+  modsBusy.value = true
+  modsError.value = ''
+  try {
+    await modsService.uninstall({ path: modsPath.value, files: [mod.path] })
+    await refreshLocalMods()
+    await revalidate()
+  } catch (e: any) {
+    modsError.value = e?.message ?? String(e)
+  } finally {
+    modsBusy.value = false
+  }
+}
 const logOpen = ref(false)
 const logBusy = ref(false)
 const logError = ref('')
 const logText = ref('')
 const logPath = ref('')
 const savingMemory = ref('')
+const launchingPath = ref('')
+
+async function importModpackFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  const filePath = (window as any).windowController?.getPathForFile?.(file)
+  if (!filePath) {
+    createError.value = '无法读取所选文件的本地路径。'
+    return
+  }
+  creating.value = true
+  createError.value = ''
+  message.value = ''
+  try {
+    const result = await frees.importModpack(filePath)
+    message.value = `整合包已导入：${result.instancePath}`
+    await revalidate()
+  } catch (e: any) {
+    createError.value = e?.message ?? String(e)
+  } finally {
+    creating.value = false
+  }
+}
+
+async function launchGame(instancePath: string) {
+  launchingPath.value = instancePath
+  createError.value = ''
+  message.value = ''
+  try {
+    const pid = await frees.launchInstance(instancePath)
+    message.value = `游戏已启动，PID ${pid}。`
+  } catch (e: any) {
+    createError.value = e?.message ?? String(e)
+  } finally {
+    launchingPath.value = ''
+  }
+}
 
 async function saveMemory(instance: any, event: Event) {
   const input = event.target as HTMLInputElement

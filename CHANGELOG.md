@@ -3,6 +3,24 @@
 All notable changes to the Frees Craft launcher are recorded here. Development
 specification versions (V1.x) are not application versions.
 
+## 0.1.0-alpha.4 — 2026-12-07
+
+- Dynamic Minecraft and loader version lists from VersionMetadataService
+  (releases, snapshots, Forge, Fabric, NeoForge) instead of hardcoded lists.
+- Java selection now uses the upstream compatibility matcher against the
+  resolved version and loader; launch memory defaults derive from device RAM.
+- Separate single-player launch and room launch; a room client connects only
+  to that room's live gateway, never a stale global port.
+- Forge, Fabric and NeoForge room servers install through VersionInstallService
+  and launch with the resolved classpath; verified a real Fabric 1.20.1 server
+  and a Fabric GUI client joining the world.
+- Local mod management (list, enable, disable, delete) and Modrinth search and
+  install through InstanceModsService; verified a real Sodium install.
+- Modpack import (.mrpack / .zip) through ModpackService, with the imported
+  instance version normalized for launch.
+- Missing host leases no longer auto-create authority; start requires an
+  explicit signed claim or completed handoff.
+
 ## 0.1.0-alpha.3 — 2026-12-07
 
 - Real GUI Minecraft 1.20.1 client launched through `LaunchService` with the

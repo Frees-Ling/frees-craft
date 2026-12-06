@@ -28,6 +28,7 @@
 - 房主在 manifest 的 `revokedInviteIds` 撤销单个邀请；`revokedDeviceIds` 撤销设备，旧邀请也无法复活该设备。
 - **撤销只增不减**：`updateRoom` 将新撤销项与历史合并，任何一般更新都不能清空撤销列表（清除即授权绕过）。
 - **设备撤销联动**：成员记录其准入邀请 `inviteId`；`revokeDevice` 同时撤销该邀请，并把旧 gameName 加入 `reservedGameNames`，阻止新密钥继承已撤销玩家的固定名字/UUID。
+- **删除成员即撤销**：`updateRoom` 传入的成员表若缺少原成员，会自动把其 deviceId、准入邀请和 gameName 加入撤销/保留列表，避免“静默移除后再用旧邀请回来”。
 - **邀请可绑定单一设备**：`createInvite({ invitee: { deviceId, publicKey } })` 把邀请签名绑定到接收者；其他设备使用会得到 `invite_recipient_mismatch`。未绑定的 bearer 邀请仍支持，但应短期有效。
 - **邀请不可重复固化**：已被成员表引用的 `inviteId` 再次加入会得到 `invite_already_used`。
 - `authorizeJoin`：
@@ -56,9 +57,9 @@
 
 ```sh
 pnpm exec vitest run tools/rooms/src
-# 3 files / 20 tests passed
+# 3 files / 21 tests passed
 pnpm test
-# 8 files / 34 tests passed（含 D0/D2 双端、D1 真实服务端）
+# 8 files / 35 tests passed（含 D0/D2 双端、D1 真实服务端）
 ```
 
 覆盖：创建/验签、规则与成员篡改拒绝、修订链 previousHash、错误 owner、重复 deviceId/gameName、邀请角色/能力绑定、过期/篡改/跨房间/撤销邀请、已列成员免邀请、名字冲突、设备撤销后旧邀请失效、owner 不可被撤销；安全回归：撤销列表不可清空、邀请绑定接收设备、设备撤销联动邀请与名字保留、同一邀请不能固化第二个设备。

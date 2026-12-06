@@ -196,6 +196,22 @@ describe('room invites and membership authorization', () => {
     expect(() => authorizeJoin(withGuest, publicIdentity(other), code)).toThrow('invite_already_used')
   })
 
+  it('treats a plain member-list removal as a full revocation', () => {
+    const owner = identity('FreesOwner')
+    const guest = identity('FreesGuest')
+    const manifest = room(owner)
+    const { code, invite } = createInvite(manifest, owner)
+    const joined = authorizeJoin(manifest, publicIdentity(guest), code)
+    const withGuest = updateRoom(manifest, owner, { members: [...manifest.members, joined.member] })
+    const removed = updateRoom(withGuest, owner, {
+      members: withGuest.members.filter((member) => member.deviceId !== guest.deviceId),
+    })
+    expect(removed.revokedDeviceIds).toContain(guest.deviceId)
+    expect(removed.revokedInviteIds).toContain(invite.inviteId)
+    expect(removed.reservedGameNames).toContain('FreesGuest')
+    expect(() => authorizeJoin(removed, publicIdentity(guest), code)).toThrow('device_revoked')
+  })
+
   it('revokes a device so old invites no longer work', () => {
     const owner = identity('FreesOwner')
     const guest = identity('FreesGuest')

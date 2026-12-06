@@ -144,6 +144,11 @@ export function updateRoom(
   verifyRoomManifest(previous)
   if (previous.ownerPublicKey !== owner.publicKey) throw new Error('room_owner_mismatch')
   const now = (options.now ?? new Date()).toISOString()
+  const nextMembers = options.members ?? previous.members
+  const nextDeviceIds = new Set(nextMembers.map((member) => member.deviceId))
+  // Dropping a member must never silently restore their access. Treat every
+  // removal as a revocation of the device, its admitting invite and its name.
+  const removed = previous.members.filter((member) => !nextDeviceIds.has(member.deviceId))
   const payload: RoomManifestPayload = {
     ...withoutSignature(previous),
     revision: previous.revision + 1,
@@ -151,13 +156,25 @@ export function updateRoom(
     authMode: options.authMode ?? previous.authMode,
     packDigest: options.packDigest ?? previous.packDigest,
     rules: normalizeRules({ ...previous.rules, ...options.rules }),
-    members: options.members ?? previous.members,
+    members: nextMembers,
     // Revocations are append-only. A general update must never be able to
     // un-revoke a device or an invite; new invites are cheap, un-revocation is
-    // an authorization bypass.
-    revokedDeviceIds: unique([...previous.revokedDeviceIds, ...(options.revokedDeviceIds ?? [])]),
-    revokedInviteIds: unique([...previous.revokedInviteIds, ...(options.revokedInviteIds ?? [])]),
-    reservedGameNames: unique([...previous.reservedGameNames, ...(options.reservedGameNames ?? [])]),
+    // an authorization bypass. Removing a member implies revoking it.
+    revokedDeviceIds: unique([
+      ...previous.revokedDeviceIds,
+      ...(options.revokedDeviceIds ?? []),
+      ...removed.map((member) => member.deviceId),
+    ]),
+    revokedInviteIds: unique([
+      ...previous.revokedInviteIds,
+      ...(options.revokedInviteIds ?? []),
+      ...removed.map((member) => member.inviteId).filter((id): id is string => typeof id === 'string'),
+    ]),
+    reservedGameNames: unique([
+      ...previous.reservedGameNames,
+      ...(options.reservedGameNames ?? []),
+      ...removed.map((member) => member.gameName),
+    ]),
     updatedAt: now,
   }
   return signManifest(payload, owner)

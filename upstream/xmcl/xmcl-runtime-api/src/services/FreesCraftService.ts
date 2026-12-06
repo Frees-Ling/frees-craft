@@ -192,6 +192,16 @@ export class FreesCraftState {
   sessionProvisional = false
   sessionError = ''
   sessionUpdatedAt = ''
+  serverStatus: 'stopped' | 'starting' | 'running' | 'stopping' | 'failed' = 'stopped'
+  serverRoomId = ''
+  serverPid = 0
+  serverPort = 0
+  serverGatewayPort = 0
+  serverPlayers: string[] = []
+  serverError = ''
+  serverLogs: string[] = []
+  clientPid = 0
+  clientError = ''
 
   identitySet(identity: FreesCraftIdentity | null) {
     this.identity = identity
@@ -239,6 +249,42 @@ export class FreesCraftState {
     this.sessionUpdatedAt = new Date().toISOString()
   }
 
+  serverStatusSet(status: FreesCraftState['serverStatus'], error = '') {
+    this.serverStatus = status
+    this.serverError = error
+  }
+
+  serverInfoSet(info: { roomId: string; pid: number; port: number; gatewayPort: number }) {
+    this.serverRoomId = info.roomId
+    this.serverPid = info.pid
+    this.serverPort = info.port
+    this.serverGatewayPort = info.gatewayPort
+  }
+
+  serverPlayersSet(players: string[]) {
+    this.serverPlayers = players
+  }
+
+  serverLogsSet(lines: string[]) {
+    this.serverLogs = lines.slice(-80)
+  }
+
+  clientSet(pid: number, error = '') {
+    this.clientPid = pid
+    this.clientError = error
+  }
+
+  serverReset() {
+    this.serverStatus = 'stopped'
+    this.serverRoomId = ''
+    this.serverPid = 0
+    this.serverPort = 0
+    this.serverGatewayPort = 0
+    this.serverPlayers = []
+    this.serverError = ''
+    this.serverLogs = []
+  }
+
   sessionReset() {
     this.sessionStatus = 'idle'
     this.sessionRoomId = ''
@@ -274,6 +320,10 @@ export interface FreesCraftService {
     loader: FreesCraftPackSummary['loader'],
   ): Promise<FreesCraftPackPublishResult>
   diffPack(roomId: string, instancePath: string): Promise<FreesCraftPackDiff>
+  startRoomServer(roomId: string, confirmed: boolean): Promise<void>
+  launchClient(roomId: string, instancePath: string): Promise<number>
+  createVanillaInstance(name: string, minecraft: string): Promise<string>
+  stopRoomServer(): Promise<void>
   createOffer(roomId: string): Promise<string>
   acceptOffer(roomId: string, offerToken: string, inviteCode?: string): Promise<string>
   applyAnswer(answerToken: string): Promise<void>

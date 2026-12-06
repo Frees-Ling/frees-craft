@@ -35,8 +35,9 @@
       <p>实例导入与创建入口将在游戏运行批次接入。底层安装、Java 与版本服务保持可用。</p>
     </div>
 
-    <div class="fc-note info" style="margin-top: 16px">
-      启动、整合包安装与 Java 选择正在迁移到 Frees Craft 界面；本页只读取真实实例状态，不会伪造启动结果。
+    <div class="fc-note" style="margin-top: 16px">
+      原版实例安装暂被上游 InstanceService 初始化阻塞（已记录在 PROGRESS）。本页只读取真实实例状态；
+      房间服务端与手动 SDP 会话已可独立运行。
     </div>
   </div>
 </template>
@@ -50,7 +51,7 @@ import FcIcon from '@/components/frees-craft/FcIcon.vue'
 import empty from '@/assets/frees-craft/illustrations/empty-world.svg'
 
 const service = useService(InstanceServiceKey)
-const { state, error, isValidating } = useState(() => service.getSharedInstancesState(), InstanceState)
+const { state, error, isValidating, revalidate } = useState(() => service.getSharedInstancesState(), InstanceState)
 const instances = computed(() => state.value?.instances ?? [])
 
 const loaderName = (instance: any) => {

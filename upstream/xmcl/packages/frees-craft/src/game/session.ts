@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { isIP } from 'node:net'
+import { BlockList, isIP } from 'node:net'
 import type { AuthResult } from '../auth'
 import { authChannelLabel, authProtocol, startInitiatorAuth, startResponderAuth } from '../auth'
 import type { IdentityFile } from '../identity'
@@ -246,18 +246,30 @@ function assertSafeIceCandidate(candidate: string) {
   const port = Number(fields[5])
   const family = isIP(address)
   if (!family || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error('session_candidate_invalid')
-  if (family === 4) {
-    const [a, b] = address.split('.').map(Number)
-    if (a === 0 || a === 127 || a === 255 || (a === 169 && b === 254) || (a >= 224 && a <= 239)) {
-      throw new Error('session_candidate_address_forbidden')
-    }
-  } else {
-    const lower = address.toLowerCase()
-    if (lower === '::' || lower === '::1' || lower.startsWith('fe80:') || lower.startsWith('ff')) {
-      throw new Error('session_candidate_address_forbidden')
-    }
-    if (lower.startsWith('::ffff:127.') || lower.startsWith('::ffff:0:')) {
-      throw new Error('session_candidate_address_forbidden')
-    }
+  if (forbiddenAddresses.check(address, family === 4 ? 'ipv4' : 'ipv6')) {
+    throw new Error('session_candidate_address_forbidden')
   }
+}
+
+// Canonical CIDR checks; BlockList normalizes IPv4-mapped IPv6 forms so literal
+// prefix matching cannot be bypassed with hex/expanded notation.
+const forbiddenAddresses = new BlockList()
+for (const [network, prefix] of [
+  ['0.0.0.0', 8],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['224.0.0.0', 4],
+  ['255.255.255.255', 32],
+] as const) {
+  forbiddenAddresses.addSubnet(network, prefix, 'ipv4')
+}
+for (const [network, prefix] of [
+  ['::', 128],
+  ['::1', 128],
+  ['fe80::', 10],
+  ['ff00::', 8],
+  ['::ffff:127.0.0.0', 104],
+  ['::ffff:0.0.0.0', 104],
+] as const) {
+  forbiddenAddresses.addSubnet(network, prefix, 'ipv6')
 }

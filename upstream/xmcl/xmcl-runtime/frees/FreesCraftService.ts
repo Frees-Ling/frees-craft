@@ -29,6 +29,13 @@ import {
   restoreWorldSnapshot,
   createHostLease,
   loadHostLease,
+  ensureVanillaServer,
+  prepareServerDirectory,
+  startVanillaServer,
+  applyServerGameRules,
+  startLoginGateway,
+  type ServerProcess,
+  type LoginGateway,
   saveHostLease,
   createManualPeer,
   createProbeLocalNetwork,
@@ -48,20 +55,30 @@ import {
   type StoredRoom,
 } from '@xmcl/frees-craft'
 import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { resolve, sep } from 'node:path'
 import { Inject, LauncherApp, LauncherAppKey } from '~/app'
 import { InstanceService } from '~/instance'
+import { JavaService } from '~/java'
+import { LaunchService } from '~/launch'
+import { VersionInstallService } from '~/install'
 import { ExposeServiceKey, ServiceStateManager, StatefulService } from '~/service'
 
 @ExposeServiceKey(FreesCraftServiceKey)
 export class FreesCraftService extends StatefulService<FreesCraftState> implements IFreesCraftService {
   private readonly store: FreesCraftStore
   private session: { manual: ManualPeer; network: ProbeLocalNetwork; roomId: string } | undefined
+  private serverRuntime: {
+    roomId: string
+    process: ServerProcess
+    gateway: LoginGateway
+    players: Set<string>
+    logs: string[]
+  } | undefined
 
   constructor(
     @Inject(LauncherAppKey) app: LauncherApp,
     @Inject(ServiceStateManager) store: ServiceStateManager,
-    @Inject(InstanceService) private readonly instances: InstanceService,
   ) {
     super(
       app,
@@ -216,6 +233,163 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
         bytes: entry.bytes,
       })),
     }
+  }
+
+  async startRoomServer(roomId: string, confirmed: boolean): Promise<void> {
+    await this.initialize()
+    if (!confirmed) throw new Error('server_start_not_confirmed')
+    if (this.serverRuntime || this.state.serverStatus === 'starting' || this.state.serverStatus === 'running') {
+      throw new Error('server_already_running')
+    }
+    const room = this.store.getRoom(roomId)
+    const summary = this.store.summarize(room)
+    if (!summary.canHost) throw new Error('host_not_authorized')
+    const identity = this.store.getIdentity()
+    let lease = loadHostLease(this.getAppDataPath(), roomId)
+    if (lease && lease.holderDeviceId !== identity.deviceId) throw new Error('host_lease_held_by_other')
+    if (!lease) {
+      lease = createHostLease(roomId, identity, room.manifest.revision)
+      saveHostLease(this.getAppDataPath(), lease)
+    }
+    const pack = this.store.latestPack(roomId)
+    const minecraft = pack?.minecraft ?? '1.20.1'
+    if (pack && pack.loader.name !== 'vanilla') throw new Error('loader_server_not_supported')
+    const dir = this.getAppDataPath('rooms', roomId, 'server')
+    this.state.serverStatusSet('starting')
+    this.state.serverLogsSet([])
+    try {
+      await ensureVanillaServer({ version: minecraft, dir })
+      const port = await freeTcpPort()
+      const prepared = prepareServerDirectory({
+        dir,
+        port,
+        authMode: room.manifest.authMode,
+        rules: room.manifest.rules,
+        motd: room.manifest.name,
+      })
+      const players = new Set<string>()
+      const logs: string[] = []
+      const server = await startVanillaServer({
+        dir,
+        minMemoryMb: 512,
+        maxMemoryMb: 1024,
+        onLog: (line) => {
+          logs.push(line)
+          if (logs.length > 4000) logs.splice(0, logs.length - 4000)
+          this.state.serverLogsSet(logs)
+        },
+        onPlayer: (event) => {
+          if (event.action === 'join') players.add(event.name)
+          else players.delete(event.name)
+          this.state.serverPlayersSet([...players])
+        },
+      })
+      await applyServerGameRules(server, prepared.gameRules)
+      const gateway = await startLoginGateway({
+        expectedGameName: identity.gameName,
+        upstreamHost: '127.0.0.1',
+        upstreamPort: port,
+        listenHost: '127.0.0.1',
+        listenPort: 0,
+      })
+      this.serverRuntime = { roomId, process: server, gateway, players, logs }
+      this.state.serverInfoSet({ roomId, pid: server.pid ?? 0, port, gatewayPort: gateway.port })
+      this.state.serverStatusSet('running')
+    } catch (error) {
+      this.state.serverStatusSet('failed', errorMessage(error))
+      await this.closeServerRuntime()
+      throw error
+    }
+  }
+
+  async createVanillaInstance(name: string, minecraft: string): Promise<string> {
+    await this.initialize()
+    if (!/^[0-9A-Za-z._+-]{1,32}$/.test(minecraft)) throw new Error('minecraft_version_invalid')
+    const instanceName = name.trim()
+    if (instanceName.length < 1 || instanceName.length > 60) throw new Error('instance_name_invalid')
+    const instanceService = await this.app.registry.getOrCreate(InstanceService)
+    const path = await instanceService.createInstance({
+      name: instanceName,
+      version: minecraft,
+      runtime: { minecraft },
+    })
+    const installService = await this.app.registry.getOrCreate(VersionInstallService)
+    await installService.install({
+      type: 'instance',
+      instancePath: path,
+      runtime: { minecraft },
+      selectedVersion: minecraft,
+    })
+    return path
+  }
+
+  async launchClient(roomId: string, instancePath: string): Promise<number> {
+    await this.initialize()
+    await this.assertInstance(instancePath)
+    const instanceService = await this.app.registry.getOrCreate(InstanceService)
+    const instanceState = await instanceService.getSharedInstancesState()
+    const instance = instanceState.instances.find((candidate) => resolve(candidate.path) === resolve(instancePath))
+    if (!instance) throw new Error('instance_not_found')
+    const javaService = await this.app.registry.getOrCreate(JavaService)
+    let javaState = await javaService.getJavaState()
+    if (!javaState.all.some((record) => record.valid)) {
+      await javaService.refreshLocalJava(true)
+      javaState = await javaService.getJavaState()
+    }
+    const java = javaState.all.find((record) => record.valid && record.majorVersion >= 17)
+      ?? javaState.all.find((record) => record.valid)
+    if (!java) throw new Error('java_not_found')
+    const identity = this.store.getIdentity()
+    const profile = {
+      id: identity.offlineUuid,
+      name: identity.gameName,
+      textures: { SKIN: { url: '' } },
+    }
+    const user = {
+      id: identity.deviceId,
+      username: identity.gameName,
+      invalidated: false,
+      authority: '',
+      expiredAt: -1,
+      profiles: { [identity.offlineUuid]: profile },
+      selectedProfile: identity.offlineUuid,
+      avatar: '',
+    }
+    const launchService = await this.app.registry.getOrCreate(LaunchService)
+    this.state.clientSet(0, '')
+    try {
+      const pid = await launchService.launch({
+        version: instance.version,
+        gameDirectory: instance.path,
+        side: 'client',
+        user,
+        java: java.path,
+        server: this.state.serverGatewayPort
+          ? { host: '127.0.0.1', port: this.state.serverGatewayPort }
+          : undefined,
+        launcherName: 'Frees Craft',
+        launcherBrand: 'Frees Craft',
+        minMemory: 512,
+        maxMemory: 2048,
+      })
+      if (!pid) throw new Error('game_launch_failed')
+      this.state.clientSet(pid)
+      return pid
+    } catch (error) {
+      this.state.clientSet(0, errorMessage(error))
+      throw error
+    }
+  }
+
+  async stopRoomServer(): Promise<void> {
+    await this.initialize()
+    if (!this.serverRuntime) {
+      this.state.serverReset()
+      return
+    }
+    this.state.serverStatusSet('stopping')
+    await this.closeServerRuntime()
+    this.state.serverReset()
   }
 
   async createOffer(roomId: string): Promise<string> {
@@ -470,6 +644,14 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     }
   }
 
+  private async closeServerRuntime() {
+    const runtime = this.serverRuntime
+    this.serverRuntime = undefined
+    if (!runtime) return
+    await runtime.gateway.close().catch(() => {})
+    await runtime.process.stop(30_000).catch(() => 0)
+  }
+
   private async closeSessionInternal() {
     const session = this.session
     this.session = undefined
@@ -538,7 +720,8 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
 
   private async assertInstance(instancePath: string) {
     const resolved = resolve(instancePath)
-    const state = await this.instances.getSharedInstancesState()
+    const instances = await this.app.registry.getOrCreate(InstanceService)
+    const state = await instances.getSharedInstancesState()
     if (!state.instances.some((instance) => resolve(instance.path) === resolved)) {
       throw new Error('instance_not_found')
     }
@@ -552,6 +735,18 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     this.state.initializedSet(true)
     this.state.needsSetupSet(this.store.needsSetup())
   }
+}
+
+async function freeTcpPort(): Promise<number> {
+  const server = createServer()
+  await new Promise<void>((resolveListen, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => resolveListen())
+  })
+  const address = server.address()
+  const port = typeof address === 'object' && address ? address.port : 0
+  await new Promise<void>((resolveClose) => server.close(() => resolveClose()))
+  return port
 }
 
 async function withTimeout<T>(promise: Promise<T>, ms: number, code: string): Promise<T> {

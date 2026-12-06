@@ -84,6 +84,13 @@ describe('manual SDP session library', () => {
         candidates: [{ candidate: 'candidate:1 1 UDP 1 127.0.0.1 5000 typ host', mid: '0' }],
       })
       await expect(peer.applyRemote('offer', token)).rejects.toThrow('session_candidate_address_forbidden')
+      const mapped = await encodeDescription({
+        id: 'peer',
+        session: 's',
+        sdp: 'v=0\r\na=ice-ufrag:abcd\r\na=ice-pwd:abcdefgh\r\n',
+        candidates: [{ candidate: 'candidate:2 1 UDP 1 ::ffff:7f00:1 5000 typ host', mid: '0' }],
+      })
+      await expect(peer.applyRemote('offer', mapped)).rejects.toThrow('session_candidate_address_forbidden')
     } finally {
       peer.close()
       await network.dispose()

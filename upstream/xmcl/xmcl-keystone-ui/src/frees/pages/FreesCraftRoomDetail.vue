@@ -431,6 +431,54 @@
             快照按内容哈希存储；恢复会先校验全部对象，暂存后再原子替换世界目录，并保留回滚备份。
             未获得租约的一方不能写入或自动接管。
           </div>
+          <div class="fc-divider" />
+          <h3 class="fc-panel-title">房间服务端</h3>
+          <div class="fc-summary-row">
+            <span class="fc-chip" :class="serverStatusClass">{{ serverStatusLabel }}</span>
+            <span v-if="server?.status === 'running'" class="fc-muted" style="font-size: 12px">
+              PID {{ server.pid }} · 游戏端口 {{ server.port }} · 登录网关 {{ server.gatewayPort }}
+            </span>
+          </div>
+          <div v-if="server?.players.length" class="fc-muted" style="font-size: 12px; margin-bottom: 8px">
+            在线：{{ server.players.join('、') }}
+          </div>
+          <p v-if="serverError || server?.error || server?.clientError" class="fc-error">
+            {{ serverError || server?.error || server?.clientError }}
+          </p>
+          <p v-if="server?.clientPid" class="fc-muted" style="font-size: 12px">客户端 PID {{ server.clientPid }}</p>
+          <div style="display: flex; gap: 10px; flex-wrap: wrap">
+            <button
+              v-if="server?.status !== 'running' && server?.status !== 'starting'"
+              class="fc-btn"
+              :disabled="serverBusy"
+              @click="startServer"
+            >
+              <FcIcon name="play" :size="16" />
+              {{ serverBusy ? '正在准备服务端…' : '启动房间服务端' }}
+            </button>
+            <button
+              v-if="server?.status === 'running' || server?.status === 'starting'"
+              class="fc-btn danger"
+              :disabled="serverBusy"
+              @click="stopServer"
+            >
+              <FcIcon name="stop" :size="16" />
+              {{ serverBusy ? '正在停服…' : '安全停止' }}
+            </button>
+            <button
+              v-if="server?.status === 'running'"
+              class="fc-btn"
+              :disabled="launching || !selectedInstance"
+              @click="launchGame"
+            >
+              <FcIcon name="play" :size="16" />
+              {{ launching ? '正在启动客户端…' : '启动游戏并连接网关' }}
+            </button>
+          </div>
+          <pre v-if="server?.logs.length" class="fc-log">{{ server.logs.slice(-16).join('\n') }}</pre>
+          <div class="fc-note" style="margin-top: 12px; font-size: 12px">
+            服务端只绑定本机回环，登录网关校验实际游戏名。成员 P2P 隧道接入与客户端自动启动仍待后续批次。
+          </div>
         </div>
       </div>
     </template>
@@ -508,12 +556,26 @@ import {
   InstanceState,
 } from '@xmcl/runtime-api'
 import { useService } from '@/composables/service'
+import { useFreesCraft } from '@/composables/freesCraft'
 import { useState } from '@/composables/syncableState'
 import FcIcon from '@/components/frees-craft/FcIcon.vue'
 
 const props = defineProps<{ roomId: string }>()
 const emit = defineEmits<{ back: []; changed: [] }>()
 const service = useService(FreesCraftServiceKey)
+const { state: fcState } = useFreesCraft()
+const server = computed(() => fcState.value ? {
+  status: fcState.value.serverStatus,
+  roomId: fcState.value.serverRoomId,
+  pid: fcState.value.serverPid,
+  port: fcState.value.serverPort,
+  gatewayPort: fcState.value.serverGatewayPort,
+  players: fcState.value.serverPlayers,
+  error: fcState.value.serverError,
+  logs: fcState.value.serverLogs,
+  clientPid: fcState.value.clientPid,
+  clientError: fcState.value.clientError,
+} : null)
 const instanceService = useService(InstanceServiceKey)
 const { state: instanceState } = useState(
   () => instanceService.getSharedInstancesState(),
@@ -564,6 +626,9 @@ const confirmedStopped = ref(false)
 const snapshotBusy = ref(false)
 const snapshotError = ref('')
 const hostStatus = ref<FreesCraftHostStatus | null>(null)
+const serverBusy = ref(false)
+const serverError = ref('')
+const launching = ref(false)
 
 watch(instances, (list) => {
   if (!selectedInstance.value && list[0]) selectedInstance.value = list[0].path
@@ -674,6 +739,50 @@ async function copyText(text: string) {
   }
 }
 
+async function startServer() {
+  if (!window.confirm('启动本机房间服务端？需要有效托管租约、已下载的对应版本服务端，并会占用本机 Java/内存。')) return
+  serverBusy.value = true
+  serverError.value = ''
+  try {
+    await service.startRoomServer(props.roomId, true)
+    await service.refresh()
+  } catch (e: any) {
+    serverError.value = e?.message ?? String(e)
+  } finally {
+    serverBusy.value = false
+  }
+}
+
+async function launchGame() {
+  if (!selectedInstance.value) {
+    serverError.value = '请先选择要启动的游戏实例。'
+    return
+  }
+  launching.value = true
+  serverError.value = ''
+  try {
+    await service.launchClient(props.roomId, selectedInstance.value)
+  } catch (e: any) {
+    serverError.value = e?.message ?? String(e)
+  } finally {
+    launching.value = false
+  }
+}
+
+async function stopServer() {
+  if (!window.confirm('安全停止房间服务端？会发送 stop 并等待保存完成。')) return
+  serverBusy.value = true
+  serverError.value = ''
+  try {
+    await service.stopRoomServer()
+    await service.refresh()
+  } catch (e: any) {
+    serverError.value = e?.message ?? String(e)
+  } finally {
+    serverBusy.value = false
+  }
+}
+
 async function claimHost() {
   if (!window.confirm('确认本机具备最新快照与唯一写入资格，并登记为当前托管者？未完成交接前不会自动接管其他主机。')) return
   snapshotBusy.value = true
@@ -777,6 +886,22 @@ function formatBytes(bytes: number) {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
 }
 
+const serverStatusLabel = computed(() => {
+  switch (server.value?.status) {
+    case 'starting': return '启动中'
+    case 'running': return '运行中'
+    case 'stopping': return '停止中'
+    case 'failed': return '启动失败'
+    default: return '未运行'
+  }
+})
+const serverStatusClass = computed(() => {
+  if (server.value?.status === 'running') return 'success'
+  if (server.value?.status === 'failed') return 'danger'
+  if (server.value?.status === 'starting' || server.value?.status === 'stopping') return 'warning'
+  return 'plain'
+})
+
 const zeroDigest = '0'.repeat(64)
 const roleLabel = (role: string) => role === 'owner' ? '房主' : role === 'admin' ? '管理员' : '成员'
 const formatTime = (iso: string) => {
@@ -784,3 +909,17 @@ const formatTime = (iso: string) => {
   return Number.isNaN(date.getTime()) ? '未知' : date.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
 </script>
+
+<style scoped>
+.fc-log {
+  margin: 12px 0 0;
+  max-height: 180px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #0f1b2d;
+  color: #cfe0ff;
+  font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+}
+</style>

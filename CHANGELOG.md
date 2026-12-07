@@ -3,6 +3,15 @@
 All notable changes to the Frees Craft launcher are recorded here. Development
 specification versions (V1.x) are not application versions.
 
+## 0.1.0-alpha.9 — 2026-12-07
+
+- Fixed clipped instance menus in grid/list layouts using a viewport-positioned
+  floating menu with scrolling and keyboard navigation.
+- Aligned library list columns and corrected search-icon placement.
+- Added Home instance actions and shared explicit deletion confirmation;
+  grid, list and Home deletion entries remain visible without deleting data
+  during verification.
+
 ## 0.1.0-alpha.8 — 2026-12-07
 
 - Running Games page tracks each launcher-managed client by events, with

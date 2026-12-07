@@ -24,12 +24,13 @@
         <span class="ui-chip brand">最近游玩</span>
         <h2>{{ recent.name || '未命名游戏' }}</h2>
         <p>{{ recent.version || '未知版本' }} · {{ loaderName(recent) }}<template v-if="recent.lastPlayedDate"> · {{ relativeTime(recent.lastPlayedDate) }}</template></p>
-        <div style="display: flex; gap: 8px; margin-top: auto">
+        <div class="continue-actions">
           <button class="ui-btn primary lg" :disabled="launching === recent.path" @click="launch(recent.path)">
             <FcIcon name="play" :size="17" />
             {{ launching === recent.path ? '正在启动…' : '启动游戏' }}
           </button>
-          <button class="ui-btn secondary lg" @click="router.push('/instances')">管理游戏</button>
+          <button class="ui-btn secondary lg" @click="manage(recent)">管理游戏</button>
+          <button class="ui-icon-btn" :aria-label="`更多操作：${recent.name}`" aria-haspopup="menu" @click.stop="openMenu(recent, $event)"><FcIcon name="more" :size="17" /></button>
         </div>
       </div>
     </section>
@@ -56,7 +57,7 @@
           </button>
         </div>
         <div class="game-tile-body">
-          <strong>{{ instance.name || '未命名游戏' }}</strong>
+          <div class="home-game-heading"><strong>{{ instance.name || '未命名游戏' }}</strong><button class="ui-icon-btn" :aria-label="`更多操作：${instance.name}`" aria-haspopup="menu" @click.stop="openMenu(instance, $event)"><FcIcon name="more" :size="16" /></button></div>
           <span>{{ instance.version || instance.runtime?.minecraft || '未知版本' }} · {{ loaderName(instance) }}</span>
         </div>
       </article>
@@ -85,6 +86,8 @@
       <button class="ui-btn secondary" style="margin-left: auto" @click="router.push('/worlds')">创建世界</button>
     </div>
 
+    <InstanceActionsMenu v-if="menuTarget && menuAnchor" :anchor="menuAnchor" :items="homeMenuItems" @action="menuAction" @close="menuTarget = undefined" />
+    <InstanceDeleteDialog v-if="deleteTarget" :instance="deleteTarget" @close="deleteTarget = undefined" />
     <FreesCraftJoinDialog v-if="showJoin" @close="showJoin = false" @joined="onJoined" />
   </div>
 </template>
@@ -93,10 +96,12 @@
 import { readGameAccountSelection, formatGameAccountLaunchError } from '../composables/accountSelection'
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { FreesCraftServiceKey, InstanceServiceKey, InstanceState, type FreesCraftJoinResult } from '@xmcl/runtime-api'
+import { BaseServiceKey, FreesCraftServiceKey, InstanceServiceKey, InstanceState, type FreesCraftJoinResult } from '@xmcl/runtime-api'
 import { useService } from '@/composables/service'
 import { useState } from '@/composables/syncableState'
 import { useFreesCraft } from '@/composables/freesCraft'
+import InstanceActionsMenu from '../components/InstanceActionsMenu.vue'
+import InstanceDeleteDialog from '../components/InstanceDeleteDialog.vue'
 import FcIcon from '@/components/frees-craft/FcIcon.vue'
 import FreesCraftJoinDialog from './FreesCraftJoinDialog.vue'
 import emptyWorld from '@/assets/frees-craft/illustrations/empty-world.svg'
@@ -109,6 +114,19 @@ const instanceService = useService(InstanceServiceKey)
 const { state: instanceState } = useState(() => instanceService.getSharedInstancesState(), InstanceState)
 const { rooms, invalidRooms, revalidate } = useFreesCraft()
 const showJoin = ref(false)
+const baseService = useService(BaseServiceKey)
+type HomeInstance = { path: string; name?: string }
+const menuTarget = ref<HomeInstance>(), deleteTarget = ref<HomeInstance>(), menuAnchor = ref<HTMLElement>()
+const homeMenuItems = [{ id: 'manage', label: '管理实例', icon: 'settings' }, { id: 'directory', label: '打开目录', icon: 'folder' }, { id: 'delete', label: '删除实例', icon: 'trash', danger: true }]
+function openMenu(instance: HomeInstance, event: MouseEvent) { menuTarget.value = instance; menuAnchor.value = event.currentTarget as HTMLElement }
+function manage(instance: HomeInstance) { void router.push(`/instance/${encodeURIComponent(instance.path)}`) }
+function menuAction(action: string) {
+  const target = menuTarget.value
+  if (!target) return
+  if (action === 'delete') deleteTarget.value = target
+  else if (action === 'manage') manage(target)
+  else if (action === 'directory') void baseService.openDirectory(target.path).catch(e => { launchError.value = e instanceof Error ? e.message : String(e) })
+}
 const launching = ref('')
 const launchError = ref('')
 
@@ -177,6 +195,10 @@ function onJoined(result: FreesCraftJoinResult) {
   background: var(--bg-surface);
   overflow: hidden;
 }
+.continue-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: auto; }
+.home-game-heading { display: flex; align-items: center; gap: 8px; }
+.home-game-heading strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-game-heading .ui-icon-btn { flex: none; }
 .continue-art { position: relative; min-height: 200px; background: var(--bg-surface-2); }
 .continue-art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .continue-body { display: flex; flex-direction: column; gap: 8px; padding: 24px 26px; }

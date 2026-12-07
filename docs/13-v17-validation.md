@@ -72,3 +72,10 @@ pnpm --dir upstream/xmcl exec vitest run \
 - 实际先后从游戏库启动两个不同缓存原版 1.20.1 实例；PID 32223（Frees 1.20.11）、32471（Frees 1.20.1）同时就绪。通过页面确认结束 32223 后，32471 仍运行且页面保留一行；再通过页面结束 32471，最终列表为空。没有进入/改动世界，没有操作其他进程。
 - 单独的早期探测 PID 29971 也经该页面结束。第一次同一事件内连点两个启动请求被库页现有 busy 防重保护只执行一个，未将其计为双客户端实测；随后逐个启动才得到上述双客户端证据。
 - 临时截图：`/tmp/frees-craft-alpha8-running-two.png`、`running-one.png`、`global-settings.png`。未运行强制终止真机实验，force 的身份拒绝与页面确认由针对测试/代码检查覆盖。
+
+
+## alpha.9 临时界面修复
+
+用户截图的网格和列表菜单被 overflow 裁切，删除项并非已实现入口缺失，而是不可见；首页原来确实没有对应删除入口。改为共享 Teleport 固定浮层，按窗口范围定位，列表使用Grid固定列；首页加入实例操作和共享删除确认。
+
+3个定位单测+6个既有实例删除安全测试通过，renderer check/build和scoped lint通过。实际Electron网格/列表/首页的删除确认均打开并取消，实例仍为4。960×640菜单7项完整可见，最后删除项 elementFromPoint命中正确；列表四行启动按钮 x 坐标一致（960视口为807）。截图 `/tmp/frees-craft-ui-{grid-menu-960,list-menu,home-menu,home-delete}.png`。只验证确认与取消，未删除任何用户实例。

@@ -48,20 +48,10 @@
             <span>{{ instance.version || instance.runtime?.minecraft || '未知版本' }}</span>
           </div>
           <div class="game-more">
-            <button class="ui-icon-btn" aria-label="更多操作" @click.stop="menuPath = menuPath === instance.path ? '' : instance.path">
+            <button class="ui-icon-btn" aria-label="更多操作" aria-haspopup="menu" :aria-expanded="menuPath === instance.path" @click.stop="toggleMenu(instance, $event)">
               <FcIcon name="more" :size="16" />
             </button>
-            <div v-if="menuPath === instance.path" class="ui-menu right" @click.stop>
-              <button @click="openRename(instance)"><FcIcon name="edit" :size="14" />重命名</button>
-              <button @click="openMemory(instance)"><FcIcon name="settings" :size="14" />内存与设置</button>
-              <button @click="duplicate(instance)"><FcIcon name="copy" :size="14" />复制实例</button>
-              <button @click="openDirectory(instance)"><FcIcon name="folder" :size="14" />打开目录</button>
-              <hr>
-              <button @click="repair(instance)"><FcIcon name="check" :size="14" />校验修复</button>
-              <button @click="exportPack(instance)"><FcIcon name="download" :size="14" />导出整合包</button>
-              <hr>
-              <button class="danger" @click="askDelete(instance)"><FcIcon name="trash" :size="14" />删除</button>
-            </div>
+
           </div>
         </div>
         <div class="game-status">
@@ -74,28 +64,20 @@
       </article>
     </div>
 
-    <div v-else-if="filtered.length" class="ui-card" style="overflow: hidden">
+    <div v-else-if="filtered.length" class="ui-card library-list">
       <div class="ui-list">
-        <div v-for="instance in filtered" :key="instance.path" class="ui-list-row" style="cursor: pointer" @click="openDetail(instance)">
+        <div v-for="instance in filtered" :key="instance.path" class="library-list-row" @click="openDetail(instance)">
           <img :src="coverFor(instance)" alt="" class="list-cover">
-          <div class="ui-grow" style="min-width: 0">
+          <div class="list-game-name">
             <strong style="display: block; font-size: 13px">{{ instance.name || '未命名游戏' }}</strong>
-            <span class="ui-dim" style="font-size: 11.5px">{{ instance.version || '未知版本' }} · {{ loaderName(instance) }}</span>
+            <span class="ui-dim" style="font-size: 11.5px">{{ instance.version || instance.runtime?.minecraft || '未知版本' }} · {{ loaderName(instance) }}</span>
           </div>
           <span class="ui-chip">{{ instance.lastPlayedDate ? relativeTime(instance.lastPlayedDate) : '尚未游玩' }}</span>
           <button class="ui-btn primary" :disabled="busyPath === instance.path" @click.stop="launch(instance)">
             <FcIcon name="play" :size="15" />启动
           </button>
-          <button class="ui-icon-btn" aria-label="更多操作" @click.stop="menuPath = menuPath === instance.path ? '' : instance.path"><FcIcon name="more" :size="16" /></button>
-          <div v-if="menuPath === instance.path" class="ui-menu right" style="top: 44px" @click.stop>
-            <button @click="openRename(instance)">重命名</button>
-            <button @click="openMemory(instance)">内存与设置</button>
-            <button @click="duplicate(instance)">复制实例</button>
-            <button @click="openDirectory(instance)">打开目录</button>
-            <button @click="repair(instance)">校验修复</button>
-            <button @click="exportPack(instance)">导出整合包</button>
-            <button class="danger" @click="askDelete(instance)">删除</button>
-          </div>
+          <button class="ui-icon-btn" aria-label="更多操作" aria-haspopup="menu" :aria-expanded="menuPath === instance.path" @click.stop="toggleMenu(instance, $event)"><FcIcon name="more" :size="16" /></button>
+
         </div>
       </div>
     </div>
@@ -107,7 +89,7 @@
       <button v-if="!instances.length" class="ui-btn primary" style="margin-top: 8px" @click="showWizard = true">安装游戏</button>
     </div>
 
-    <div v-if="menuPath" class="menu-scrim" @click="menuPath = ''" />
+    <InstanceActionsMenu v-if="menuInstance && menuAnchor" :anchor="menuAnchor" :items="menuItems" @action="menuAction" @close="menuPath = ''" />
 
     <InstanceInstallWizard v-if="showWizard" @close="showWizard = false" @created="onInstalled" />
 
@@ -165,17 +147,7 @@
       </div>
     </div>
 
-    <div v-if="deleteTarget" class="ui-overlay" @click.self="deleteTarget = null">
-      <div class="ui-dialog" role="dialog" aria-modal="true">
-        <div class="ui-dialog-head">
-          <div><h2>删除实例</h2><p>将删除 {{ deleteTarget.name }} 及其游戏文件，此操作无法撤销。</p></div>
-        </div>
-        <div class="ui-dialog-actions">
-          <button class="ui-btn secondary" @click="deleteTarget = null">取消</button>
-          <button class="ui-btn danger" style="border-color: var(--danger)" @click="confirmDelete">删除实例</button>
-        </div>
-      </div>
-    </div>
+    <InstanceDeleteDialog v-if="deleteTarget" :instance="deleteTarget" @close="deleteTarget = null" @deleted="refresh(); message = '实例已删除。'" />
   </div>
 </template>
 
@@ -192,6 +164,8 @@ import {
 import { useService } from '@/composables/service'
 import { useState } from '@/composables/syncableState'
 import FcIcon from '@/components/frees-craft/FcIcon.vue'
+import InstanceActionsMenu from '../components/InstanceActionsMenu.vue'
+import InstanceDeleteDialog from '../components/InstanceDeleteDialog.vue'
 import InstanceInstallWizard from './InstanceInstallWizard.vue'
 import emptyImage from '@/assets/frees-craft/illustrations/empty-world.svg'
 import mountain from '@/assets/frees-craft/illustrations/mountain-world.svg'
@@ -208,6 +182,24 @@ const sort = ref<'recent' | 'name' | 'created'>('recent')
 const view = ref<'grid' | 'list'>('grid')
 const showWizard = ref(false)
 const menuPath = ref('')
+const menuAnchor = ref<HTMLElement>()
+const menuInstance = computed(() => instances.value.find(instance => instance.path === menuPath.value))
+const menuItems = [
+  { id: 'rename', label: '重命名', icon: 'edit' }, { id: 'settings', label: '内存与设置', icon: 'settings' },
+  { id: 'copy', label: '复制实例', icon: 'copy' }, { id: 'directory', label: '打开目录', icon: 'folder' },
+  { id: 'repair', label: '校验修复', icon: 'check' }, { id: 'export', label: '导出整合包', icon: 'download' },
+  { id: 'delete', label: '删除实例', icon: 'trash', danger: true },
+]
+function toggleMenu(instance: { path: string }, event: MouseEvent) {
+  menuAnchor.value = event.currentTarget as HTMLElement
+  menuPath.value = menuPath.value === instance.path ? '' : instance.path
+}
+function menuAction(action: string) {
+  const instance = menuInstance.value
+  if (!instance) return
+  const actions: Record<string, () => unknown> = { rename: () => openRename(instance), settings: () => openMemory(instance), copy: () => duplicate(instance), directory: () => openDirectory(instance), repair: () => repair(instance), export: () => exportPack(instance), delete: () => askDelete(instance) }
+  void actions[action]?.()
+}
 const busyPath = ref('')
 const message = ref('')
 const error = ref('')
@@ -363,18 +355,6 @@ function askDelete(instance: any) {
   menuPath.value = ''
   deleteTarget.value = instance
 }
-async function confirmDelete() {
-  const target = deleteTarget.value
-  if (!target) return
-  try {
-    await instancesService.deleteInstance(target.path, true)
-    deleteTarget.value = null
-    await refresh()
-    message.value = '实例已删除。'
-  } catch (e: any) {
-    error.value = e?.message ?? String(e)
-  }
-}
 
 async function importModpackFile(event: Event) {
   const input = event.target as HTMLInputElement
@@ -440,8 +420,16 @@ onMounted(() => { void refresh() })
 .game-more { position: relative; }
 .game-status { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; font-size: 10.5px; }
 .game-card > .full { margin: 8px 12px 12px; }
-.menu-scrim { position: fixed; inset: 0; z-index: 55; }
-.ui-menu { z-index: 70; }
 .list-cover { width: 64px; height: 40px; flex: none; border-radius: var(--radius-sm); object-fit: cover; background: var(--bg-surface-2); }
-.ui-list-row { position: relative; }
+.library-list { overflow: hidden; }
+.library-list-row { display: grid; grid-template-columns: 64px minmax(0, 1fr) 100px 80px 32px; gap: 12px; align-items: center; padding: 12px; cursor: pointer; }
+.library-list-row + .library-list-row { border-top: 1px solid var(--border-soft); }
+.library-list-row:hover { background: var(--bg-surface-2); }
+.list-game-name { min-width: 0; }
+.list-game-name strong, .list-game-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.library-list-row > .ui-chip { justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.library-toolbar { flex-wrap: wrap; }
+.library-toolbar .ui-search { flex: 1; max-width: 360px; min-width: 180px; }
+.library-toolbar .ui-search :deep(.fc-icon) { position: absolute; left: 10px; pointer-events: none; }
+@media (max-width: 1050px) { .library-list-row { grid-template-columns: 48px minmax(0, 1fr) 80px 32px; gap: 8px; } .library-list-row > .ui-chip { display: none; } .list-cover { width: 48px; height: 34px; } }
 </style>

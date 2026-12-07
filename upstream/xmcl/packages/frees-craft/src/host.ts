@@ -382,22 +382,19 @@ export function hostLeaseFile(dir: string, roomId: string) {
   return join(dir, `host-${roomId}.json`)
 }
 
-/** Load and migrate an old lease if it lacks membershipEpoch. */
 export function loadHostLease(dir: string, roomId: string): SignedHostLease | undefined {
   const file = hostLeaseFile(dir, roomId)
   const authority = loadHostAuthority(dir, roomId)
   const observed = loadObservedHostAuthority(dir, roomId)
   let lease = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) as SignedHostLease : undefined
-  // Migrate old leases without membershipEpoch: if absent but authority exists, inherit from authority
   if (lease && typeof lease.membershipEpoch !== 'number') {
-    if (authority && typeof authority.membershipEpoch === 'number') {
-      lease.membershipEpoch = authority.membershipEpoch
-      writeHostJson(file, lease)
-    } else {
-      // Fallback: set to 1 if no authority available (first run migration scenario)
-      lease.membershipEpoch = 1
-      writeHostJson(file, lease)
-    }
+    // Legacy pre-epoch lease. The stored signature covers the payload WITHOUT
+    // membershipEpoch, so no field may be filled in here: any mutation would
+    // invalidate the signature. Distinguish a genuine legacy lease (legacy
+    // signature verifies) from corruption, then fail closed. Migration is a
+    // separate explicit holder-side operation (migrateLegacyHostLease).
+    if (!verifyLegacyLeaseSignature(lease)) throw new Error('host_lease_invalid')
+    throw new Error('host_lease_legacy_recovery_required')
   }
   if (lease) verifyLease(lease)
   const pending = authority?.activeLease
@@ -566,6 +563,30 @@ export function saveHostLease(dir: string, lease: SignedHostLease, release?: Han
 
 export function leaseSigningBytes(payload: HostLeasePayload): Buffer {
   return Buffer.from(`${hostLeaseDomain}\n${canonicalJson(payload)}`, 'utf8')
+}
+
+/** Verify a lease whose payload was signed before membershipEpoch was added. */
+export function verifyLegacyLeaseSignature(lease: SignedHostLease & { membershipEpoch?: unknown }): boolean {
+  if (typeof lease.holderPublicKey !== 'string' || lease.holderPublicKey.length === 0) return false
+  const { signature: _sig, membershipEpoch: _epoch, ...legacyPayload } = lease as any
+  try {
+    return verifyWithPublicKey(lease.holderPublicKey, Buffer.from(`${hostLeaseDomain}\n${canonicalJson(legacyPayload)}`, 'utf8'), lease.signature)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Migrate a legacy pre-epoch lease on the holder device (private key required).
+ * Returns the signed current-format lease; the caller must persist it atomically.
+ */
+export function migrateLegacyHostLease(lease: SignedHostLease & { membershipEpoch?: unknown }, holder: IdentityFile, membershipEpoch: number): SignedHostLease {
+  if (typeof (lease as any).membershipEpoch === 'number') return lease as SignedHostLease
+  if (!verifyLegacyLeaseSignature(lease as any)) throw new Error('host_lease_invalid')
+  if (holder.deviceId !== lease.holderDeviceId) throw new Error('host_not_holder')
+  if (!Number.isSafeInteger(membershipEpoch) || membershipEpoch < 1) throw new Error('host_epoch_invalid')
+  const { signature: _sig, membershipEpoch: _epoch, ...rest } = lease as any
+  return signLease({ ...rest, membershipEpoch }, holder)
 }
 
 export function handoffSigningBytes(payload: HandoffPayload): Buffer {

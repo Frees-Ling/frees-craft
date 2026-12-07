@@ -79,7 +79,18 @@ const busy = ref(false)
 const error = ref('')
 const currentInstanceName = computed(() => instances.value.find((item: any) => item.path === instancePath.value)?.name || '未选择')
 
-const currentRuntime = computed(() => instances.value.find(item => item.path === instancePath.value)?.runtime ?? { minecraft: '' })
+const currentRuntime = computed(() => {
+  const rt = instances.value.find(item => item.path === instancePath.value)?.runtime
+  return {
+    minecraft: rt?.minecraft ?? '',
+    forge: rt?.forge ?? '',
+    neoForged: rt?.neoForged ?? '',
+    fabricLoader: rt?.fabricLoader ?? '',
+    quiltLoader: rt?.quiltLoader ?? '',
+    optifine: rt?.optifine ?? '',
+    labyMod: rt?.labyMod ?? '',
+  }
+})
 
 function resourceService() {
   return kind.value === 'shader' ? shaderService : kind.value === 'mod' ? modService : packService

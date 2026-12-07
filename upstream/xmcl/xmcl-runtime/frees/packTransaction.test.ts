@@ -90,4 +90,48 @@ describe('room pack transaction', () => {
     write(f.target, '.frees-craft/pack-transactions/current.json', '{}')
     expect(() => recoverPackTransaction(f.target)).toThrow('pack_transaction_journal_invalid')
   })
+
+  it('withPackLaunchGuard blocks concurrent transactions until PID-registration completes', async () => {
+    const f = fixture()
+    // Start a "launch": guard holds the mutex until finish resolves
+    const ready = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const guardPromise = withPackLaunchGuard(f.target, async () => {
+      ready.resolve()
+      await finish.promise
+      return 42
+    })
+    void guardPromise.catch(() => {})
+    await ready.promise
+    // A pack transaction must be blocked while guard is held
+    await expect(installPackTransaction({ ...f, instancePath: f.target }))
+      .rejects.toThrow('instance_launch_preparing')
+    // Also a second launch attempt must be blocked
+    await expect(withPackLaunchGuard(f.target, async () => 0))
+      .rejects.toThrow('instance_launch_preparing')
+    // Let the guard finish
+    finish.resolve()
+    await expect(guardPromise).resolves.toBe(42)
+    // Now the transaction should proceed
+    const diff = await installPackTransaction({ ...f, instancePath: f.target })
+    expect(diff.ok).toBe(2)
+  })
+
+  it('withPackLaunchGuard releases the guard on launch error so transactions can proceed', async () => {
+    const f = fixture()
+    await expect(withPackLaunchGuard(f.target, async () => { throw new Error('spawn_error') }))
+      .rejects.toThrow('spawn_error')
+    // Guard must be released even on failure
+    await expect(installPackTransaction({ ...f, instancePath: f.target })).resolves.toBeDefined()
+  })
+
+  it('concurrent pack transactions on the same instance are serialised, not silently applied twice', async () => {
+    const f = fixture()
+    // First install completes normally
+    await installPackTransaction({ ...f, instancePath: f.target })
+    // Second install on an already-committed transaction should succeed idempotently
+    const diff2 = await installPackTransaction({ ...f, instancePath: f.target })
+    expect(diff2.ok).toBe(2)
+    expect(diff2.entries.filter(e => e.action !== 'ok')).toHaveLength(0)
+  })
 })

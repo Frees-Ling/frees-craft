@@ -1,4 +1,4 @@
-import { installPackTransaction, assertNoPendingPackTransaction, assertRoomPackReady } from './packTransaction'
+import { installPackTransaction, assertNoPendingPackTransaction, assertRoomPackReady, withPackLaunchGuard } from './packTransaction'
 import { resolveMarketPlan } from './marketPlan'
 import {
   FreesCraftService as IFreesCraftService,
@@ -793,29 +793,27 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     await this.initialize()
     await this.assertRoomInstanceReady(roomId, instancePath)
     const instance = await this.findInstance(instancePath)
-    assertNoPendingPackTransaction(instance.path)
-    const runtime = this.serverRuntime
-    let server = runtime?.roomId === roomId
-      ? { host: '127.0.0.1' as const, port: runtime.gateway.port }
-      : undefined
-    const remoteHost = this.sessions.list(roomId).find(session => session.role === 'guest' && session.authorized && session.joinPort)
-    if (!server && remoteHost?.joinPort) server = { host: '127.0.0.1', port: remoteHost.joinPort }
-    if (!server) throw new Error('room_not_reachable')
-    const room = this.store.getRoom(roomId)
-    const identity = this.store.getIdentity()
-    const member = room.manifest.members.find(member => member.deviceId === identity.deviceId)
-    if (room.manifest.revokedDeviceIds.includes(identity.deviceId)) throw new Error('room_member_not_authorized')
-    if (!member && room.manifest.authMode === 'official-online') throw new Error('room_official_account_binding_required')
-    // An authorized invitation session may be provisional until the owner
-    // republishes its member list. Its offline identity was checked at admission.
-    return this.launchResolved(instancePath, server, accountUserId, { authMode: room.manifest.authMode, boundGameName: member?.gameName ?? identity.gameName })
+    return withPackLaunchGuard(instance.path, async () => {
+      const runtime = this.serverRuntime
+      let server = runtime?.roomId === roomId
+        ? { host: '127.0.0.1' as const, port: runtime.gateway.port }
+        : undefined
+      const remoteHost = this.sessions.list(roomId).find(session => session.role === 'guest' && session.authorized && session.joinPort)
+      if (!server && remoteHost?.joinPort) server = { host: '127.0.0.1', port: remoteHost.joinPort }
+      if (!server) throw new Error('room_not_reachable')
+      const room = this.store.getRoom(roomId)
+      const identity = this.store.getIdentity()
+      const member = room.manifest.members.find(member => member.deviceId === identity.deviceId)
+      if (room.manifest.revokedDeviceIds.includes(identity.deviceId)) throw new Error('room_member_not_authorized')
+      if (!member && room.manifest.authMode === 'official-online') throw new Error('room_official_account_binding_required')
+      return this.launchResolved(instancePath, server, accountUserId, { authMode: room.manifest.authMode, boundGameName: member?.gameName ?? identity.gameName })
+    })
   }
 
   async launchInstance(instancePath: string, accountUserId?: string): Promise<number> {
     await this.initialize()
     const instance = await this.findInstance(instancePath)
-    assertNoPendingPackTransaction(instance.path)
-    return this.launchResolved(instancePath, undefined, accountUserId)
+    return withPackLaunchGuard(instance.path, () => this.launchResolved(instancePath, undefined, accountUserId))
   }
 
   private async launchResolved(
@@ -1278,23 +1276,9 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     const authority = loadHostAuthority(this.getAppDataPath(), roomId)
     const history = (world?.history ?? []).filter(entry => !localLatest || entry.sequence > localLatest.sequence)
     verifyAuthoritativeSnapshot({ room: room.manifest, lease: world?.lease ?? undefined, proof: world?.proof, snapshot, previous: localLatest, history, minimumTerm: authority?.highestObservedTerm })
-    // Persist observed authority to prevent accepting older terms on future syncs
-    if (world?.proof) {
-      const digest = observeHostAuthority(this.getAppDataPath(), { room: room.manifest, lease: world.lease!, proof: world.proof, snapshot, previous: localLatest, history, minimumTerm: authority?.highestObservedTerm })
-      // Also persist snapshot history for potential future recovery
-      for (const manifest of history) {
-        const manifestDigest = snapshotDigest(manifest)
-        const store = this.worldStore(roomId)
-        const snapshotDir = join(store, 'snapshots')
-        mkdirSync(snapshotDir, { recursive: true, mode: 0o700 })
-        const file = join(snapshotDir, `${String(manifest.sequence).padStart(8, '0')}-${manifestDigest.slice(0, 16)}.json`)
-        if (!existsSync(file)) {
-          const staging = file + '.part'
-          writeFileSync(staging, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 })
-          renameSync(staging, file)
-        }
-      }
-    }
+    // NOTE: observed authority is persisted only AFTER all world objects are
+    // downloaded and verified below. A snapshot whose objects are missing must
+    // not be recorded as complete/recoverable state.
     const objects = join(store, 'objects')
     mkdirSync(objects, { recursive: true, mode: 0o700 })
     const tempDir = join(store, '.transfer')
@@ -1347,6 +1331,12 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
         tempFile = ''
       }
       verifySnapshot(store, snapshot, true)
+      // All world objects are now present and verified. Only after this point
+      // may the observed remote authority be persisted: an interrupted
+      // download must leave no record implying the snapshot is recoverable.
+      if (world?.proof && world.lease) {
+        observeHostAuthority(this.getAppDataPath(), { room: room.manifest, lease: world.lease, proof: world.proof, snapshot, previous: localLatest, history, minimumTerm: authority?.highestObservedTerm })
+      }
       const snapshotDir = join(store, 'snapshots')
       mkdirSync(snapshotDir, { recursive: true, mode: 0o700 })
       for (const manifest of [...history, snapshot]) {

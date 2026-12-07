@@ -151,6 +151,20 @@
   font-size: 10px;
   padding: 2px 6px;
 }
+.room-session-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.room-session-answer {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-soft);
+}
+.room-session-answer textarea {
+  width: 100%;
+  font-size: 11px;
+}
 .room-status-strip .fc-icon {
   flex: none;
   color: var(--text-3);

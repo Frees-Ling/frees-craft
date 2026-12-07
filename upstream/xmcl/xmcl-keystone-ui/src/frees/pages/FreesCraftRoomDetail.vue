@@ -93,39 +93,72 @@
             >
           </div>
         </div>
-        <div v-if="fcState.sessions.length" class="room-session-list">
+        <div v-if="fcState?.sessions?.length" class="room-session-list">
           <h3 class="room-title">连接状态</h3>
           <div class="room-sessions-grid">
             <div
-              v-for="session in fcState.sessions"
+              v-for="session in roomSessions"
               :key="session.connectionId"
               class="room-session-card"
             >
               <div class="room-session-header">
-                <span
-                  class="ui-chip"
-                  :class="session.role === 'host' ? 'success' : 'plain'"
-                >
+                <span class="ui-chip" :class="session.role === 'host' ? 'success' : 'plain'">
                   {{ session.role === 'host' ? '主机' : '成员' }}
                 </span>
-                <span
-                  class="ui-chip"
-                  :class="session.status === 'authorized' ? 'success' : session.status === 'failed' ? 'danger' : 'warning'"
-                >
+                <span class="ui-chip" :class="session.status === 'authorized' ? 'success' : session.status === 'failed' ? 'danger' : 'warning'">
                   {{ sessionStatusLabel(session.status) }}
                 </span>
               </div>
               <div class="room-session-body">
-                <p class="ui-dim" style="margin: 0 0 4px">
-                  {{ session.role === 'host' ? '本机主机' : session.remoteGameName || '未知玩家' }}
+                <p style="margin: 0 0 4px; font-weight: 600; font-size: 13px">
+                  {{ session.remoteGameName || (session.role === 'host' ? '等待成员认证' : '等待主机认证') }}
                 </p>
-                <p class="ui-mono" style="font-size: 12px; margin: 0 0 8px">
+                <p class="ui-mono" style="font-size: 11px; color: var(--text-3); margin: 0 0 8px">
                   {{ session.connectionId.slice(0, 12) }}…
                 </p>
-                <div class="room-session-meta">
-                  <span v-if="session.joinPort > 0" class="ui-dim" style="font-size: 11px">
-                    本地端口 {{ session.joinPort }}
-                  </span>
+                <div v-if="session.joinPort > 0" class="ui-dim" style="font-size: 11px; margin-bottom: 6px">
+                  本地代理端口 {{ session.joinPort }}
+                </div>
+                <div class="room-session-actions">
+                  <button
+                    v-if="session.role === 'host' && session.status === 'offering' && pendingAnswerConnectionId !== session.connectionId"
+                    class="ui-btn ghost"
+                    style="font-size: 11px"
+                    :disabled="sessionBusy"
+                    @click="pendingAnswerConnectionId = session.connectionId; pendingAnswerToken = ''"
+                  >
+                    应用应答
+                  </button>
+                  <button
+                    v-if="session.status !== 'closed'"
+                    class="ui-btn ghost"
+                    style="font-size: 11px; color: var(--danger)"
+                    :disabled="sessionBusy"
+                    @click="closeSessionById(session.connectionId)"
+                  >
+                    断开
+                  </button>
+                </div>
+                <div v-if="pendingAnswerConnectionId === session.connectionId" class="room-session-answer">
+                  <textarea
+                    v-model="pendingAnswerToken"
+                    class="ui-input room-textarea"
+                    rows="2"
+                    placeholder="粘贴成员应答令牌"
+                  />
+                  <div style="display: flex; gap: 6px; margin-top: 4px">
+                    <button
+                      class="ui-btn primary"
+                      style="font-size: 11px"
+                      :disabled="!pendingAnswerToken.trim() || sessionBusy"
+                      @click="applyAnswerForSession(session.connectionId)"
+                    >
+                      确认
+                    </button>
+                    <button class="ui-btn ghost" style="font-size: 11px" @click="pendingAnswerConnectionId = ''">
+                      取消
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1099,6 +1132,11 @@ const inviteRole = ref<'member' | 'admin'>('member')
 const inviteCanHost = ref(false)
 const inviteCanBackup = ref(true)
 const inviteExpiry = ref<'24h' | '7d' | 'never'>('24h')
+// Multi-member session state: per-connection answer input
+const pendingAnswerConnectionId = ref('')
+const pendingAnswerToken = ref('')
+// Sessions filtered to this room only
+const roomSessions = computed(() => fcState.value?.sessions.filter(s => s.roomId === props.roomId) ?? [])
 const creatingInvite = ref(false)
 const inviteError = ref('')
 const generatedCode = ref('')
@@ -1173,7 +1211,35 @@ async function applySessionAnswer() {
   sessionBusy.value = true
   sessionError.value = ''
   try {
-    await service.applyAnswer(sessionToken.value.trim())
+    await service.applyAnswer(sessionToken.value.trim(), pendingAnswerConnectionId.value || undefined)
+    pendingAnswerConnectionId.value = ''
+    pendingAnswerToken.value = ''
+  } catch (e: any) {
+    sessionError.value = e?.message ?? String(e)
+  } finally {
+    sessionBusy.value = false
+  }
+}
+
+async function applyAnswerForSession(connectionId: string) {
+  sessionBusy.value = true
+  sessionError.value = ''
+  try {
+    await service.applyAnswer(pendingAnswerToken.value.trim(), connectionId)
+    pendingAnswerConnectionId.value = ''
+    pendingAnswerToken.value = ''
+  } catch (e: any) {
+    sessionError.value = e?.message ?? String(e)
+  } finally {
+    sessionBusy.value = false
+  }
+}
+
+async function closeSessionById(connectionId: string) {
+  sessionBusy.value = true
+  sessionError.value = ''
+  try {
+    await service.closeSession(connectionId)
   } catch (e: any) {
     sessionError.value = e?.message ?? String(e)
   } finally {

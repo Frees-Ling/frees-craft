@@ -16,8 +16,14 @@ export function decideRelease(input) {
       return { shouldRelease: true, draft: true, reason: 'recover_draft' }
     }
     if (!tagSha) throw new Error('published_release_tag_missing')
-    if (tagSha !== headSha) throw new Error('already_released_at_other_commit')
-    return { shouldRelease: false, draft: false, reason: 'already_published' }
+    // Later commits (docs, fixes without a version bump) keep VERSION pointing
+    // at a version that is already public. They must not turn main red; only a
+    // new VERSION creates a new tag and release.
+    return {
+      shouldRelease: false,
+      draft: false,
+      reason: tagSha === headSha ? 'already_published' : 'already_published_other_commit',
+    }
   }
   if (tagSha && tagSha !== headSha) throw new Error('tag_commit_mismatch')
   return { shouldRelease: true, draft: false, reason: tagSha ? 'resume_tag_without_release' : 'new_version' }

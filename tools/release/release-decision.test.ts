@@ -14,9 +14,9 @@ describe('release decision', () => {
       .toMatchObject({ shouldRelease: false, reason: 'already_published' })
   })
 
-  it('rejects a published version built from a different commit', () => {
-    expect(() => decideRelease({ headSha, tagSha: other, release: { isDraft: false } }))
-      .toThrow('already_released_at_other_commit')
+  it('skips later commits for an already published version', () => {
+    expect(decideRelease({ headSha, tagSha: other, release: { isDraft: false } }))
+      .toMatchObject({ shouldRelease: false, reason: 'already_published_other_commit' })
   })
 
   it('recovers an unpublished draft at the same commit', () => {

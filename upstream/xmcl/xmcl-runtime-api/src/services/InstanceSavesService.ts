@@ -128,6 +128,38 @@ export interface DeleteDatapackOptions {
   fileName: string
 }
 
+export interface SetDatapackEnabledOptions {
+  /**
+   * The owner save folder path.
+   */
+  savePath: string
+  /**
+   * The datapack file/folder name (basename under the world's `datapacks/`).
+   */
+  fileName: string
+  /**
+   * `true` to enable the datapack, `false` to disable it.
+   */
+  enabled: boolean
+}
+
+export interface SaveDatapackEnabledStatus {
+  /**
+   * Whether the world's `level.dat` could be read. When `false`, `enabled` is
+   * empty and the state must be displayed as unknown instead of assuming
+   * either enabled or disabled.
+   */
+  known: boolean
+  /**
+   * Map of datapack file/folder name (basename) to its enabled state.
+   */
+  enabled: Record<string, boolean>
+  /**
+   * The real read/parse failure when `known` is `false`.
+   */
+  error?: string
+}
+
 export type InstallDatapackMarketOptions = InstallMarketOptions & {
   /**
    * The owner save folder path to install the datapack into.
@@ -392,6 +424,25 @@ export interface InstanceSavesService {
    * Delete a datapack from a save's `datapacks/` folder.
    */
   deleteDatapack(options: DeleteDatapackOptions): Promise<void>
+  /**
+   * Enable or disable an installed datapack by updating the `Data.DataPacks`
+   * lists in the world's `level.dat`.
+   *
+   * The game process must be stopped. `level.dat` is backed up next to the
+   * original before an atomic write; a failed write restores the backup and
+   * rejects instead of reporting success.
+   */
+  setDatapackEnabled(options: SetDatapackEnabledOptions): Promise<void>
+  /**
+   * Read the enabled state of every datapack under a save's `datapacks/`
+   * folder from the world's `level.dat`.
+   *
+   * The returned `enabled` map is keyed by the datapack file/folder basename.
+   * If `level.dat` is missing or cannot be parsed, `known` is `false` and the
+   * map is empty — callers must show the state as unknown rather than
+   * inventing a value.
+   */
+  getSaveDatapackEnabled(savePath: string): Promise<SaveDatapackEnabledStatus>
   /**
    * Install a datapack from curseforge or modrinth market into a save's `datapacks/` folder.
    * @returns The installed datapack paths

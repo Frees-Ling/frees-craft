@@ -65,8 +65,13 @@
         <template v-else-if="category === 'updates'">
           <div class="ui-card pad">
             <h2 class="settings-h">软件更新</h2>
-            <p class="ui-dim" style="margin: 0 0 12px; font-size: 12px">公开发布通过 GitHub 匿名检查与下载，无需登录或访问令牌。更新清单签名与下载文件 SHA-256 均须验证通过。下载进度可在下载中心查看并取消；完成后手动安装。</p>
-            <button class="ui-btn primary" :disabled="updateBusy" @click="checkUpdate">{{ updateBusy ? '检查中…' : '检查更新' }}</button>
+            <p class="ui-dim" style="margin: 0 0 12px; font-size: 12px">公开发布通过 GitHub 匿名检查与下载，无需登录或访问令牌。更新清单签名与下载文件 SHA-256 均须验证通过。安装会拒绝在有游戏、私人世界、整合包同步或下载任务运行时继续；Windows 使用静默安装，macOS 在无商业签名条件下校验后打开访达手动安装。</p>
+            <label class="ui-check" style="margin-bottom: 10px"><input v-model="autoDownloadUpdate" type="checkbox">发现新版本后自动下载并校验</label>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap">
+              <button class="ui-btn primary" :disabled="updateBusy" @click="checkUpdate">{{ updateBusy ? '检查中…' : '检查更新' }}</button>
+              <button v-if="downloadedAsset" class="ui-btn secondary" :disabled="updateBusy" @click="installAsset">{{ updateBusy ? '处理中…' : '安装已校验的更新' }}</button>
+            </div>
+            <p v-if="downloadedAsset" class="ui-note" style="font-size: 11.5px">已下载：{{ downloadedPath }}</p>
             <details class="update-advanced">
               <summary>高级访问设置</summary>
               <p class="ui-dim">仅在需要提高 GitHub API 限额时使用。令牌只用于本次操作，不自动复用历史凭据。</p>
@@ -89,7 +94,8 @@
                   <strong>{{ asset.name }}</strong>
                   <span>{{ formatBytes(asset.bytes) }} · SHA-256 {{ asset.sha256.slice(0, 12) }}…</span>
                 </div>
-                <button class="ui-btn secondary" :disabled="updateBusy" @click="downloadAsset(asset.name)">下载</button>
+                <button v-if="downloadedAsset !== asset.name" class="ui-btn secondary" :disabled="updateBusy" @click="downloadAsset(asset.name)">下载</button>
+                <button v-else class="ui-btn primary" :disabled="updateBusy" @click="installAsset">已校验 · 安装</button>
               </div>
             </div>
           </div>
@@ -120,6 +126,7 @@ import { useService } from '@/composables/service'
 import { useState } from '@/composables/syncableState'
 import { useFreesCraft } from '@/composables/freesCraft'
 import { setTheme, theme } from '../composables/theme'
+import { selectUpdateAsset } from '../composables/updateAssets'
 import FcIcon from '@/components/frees-craft/FcIcon.vue'
 
 const service = useService(FreesCraftServiceKey)
@@ -147,6 +154,10 @@ const updateMessage = ref('')
 const updateError = ref('')
 const updateInfo = ref<import('@xmcl/runtime-api').FreesUpdateCheckResult | null>(null)
 const hasStoredToken = ref(false)
+const downloadedAsset = ref('')
+const downloadedPath = ref('')
+const autoDownloadUpdate = ref(localStorage.getItem('frees-craft.auto-download-update') === '1')
+watch(autoDownloadUpdate, (value) => localStorage.setItem('frees-craft.auto-download-update', value ? '1' : '0'))
 const maxSockets = ref(8)
 const displayName = ref('')
 const saving = ref(false)
@@ -172,8 +183,15 @@ async function checkUpdate() {
     const result = await updateService.checkUpdate(updateToken.value.trim() || undefined)
     updateInfo.value = result
     if (result.error) updateError.value = describeUpdateError(result.error)
-    else if (result.available) updateMessage.value = `发现新版本 ${result.latestVersion}（当前 ${result.currentVersion}）。`
-    else updateMessage.value = `已是最新版本 ${result.currentVersion}。`
+    else if (result.available) {
+      updateMessage.value = `发现新版本 ${result.latestVersion}（当前 ${result.currentVersion}）。`
+      if (autoDownloadUpdate.value) {
+        const target = await updateService.getUpdateTarget()
+        const asset = selectUpdateAsset(result.assets, target.platform, target.arch)
+        if (asset) await downloadAsset(asset.name)
+        else updateError.value = '签名清单中没有适配当前平台/架构的安装包。'
+      }
+    } else updateMessage.value = `已是最新版本 ${result.currentVersion}。`
   } catch (e: any) { updateError.value = e?.message ?? String(e) } finally { updateBusy.value = false }
 }
 function describeUpdateError(value: string) {
@@ -195,8 +213,26 @@ async function downloadAsset(name: string) {
   try {
     const result = await updateService.downloadUpdate(name, updateToken.value.trim() || undefined)
     updateInfo.value = null
-    updateMessage.value = `已下载并通过 SHA-256 校验：${result.path}`
+    downloadedAsset.value = name
+    downloadedPath.value = result.path
+    updateMessage.value = `已下载并通过 SHA-256 校验：${result.path}。可以安全安装。`
   } catch (e: any) { updateError.value = describeUpdateError(e?.message ?? String(e)) } finally { updateBusy.value = false }
+}
+async function installAsset() {
+  if (!downloadedAsset.value || updateBusy.value) return
+  updateBusy.value = true
+  updateMessage.value = ''
+  updateError.value = ''
+  try {
+    const result = await updateService.installDownloadedUpdate(downloadedAsset.value)
+    updateMessage.value = result.message
+    if (result.status === 'installing') downloadedAsset.value = ''
+  } catch (e: any) {
+    const raw = e?.message ?? String(e)
+    updateError.value = raw.includes('update_install_blocked:')
+      ? `更新安装已暂缓：${raw.split('update_install_blocked:')[1]}。请先结束这些活动，更新包会保留。`
+      : describeUpdateError(raw)
+  } finally { updateBusy.value = false }
 }
 const formatBytes = (value: number) => {
   if (!Number.isFinite(value) || value <= 0) return '0 B'

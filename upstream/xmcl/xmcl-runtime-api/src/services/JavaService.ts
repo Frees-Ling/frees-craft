@@ -3,6 +3,18 @@ import type { Java } from '../entities/java.schema'
 import type { SharedState } from '../util/SharedState'
 import type { ServiceKey } from './Service'
 
+/** Live usage information for one installed Java runtime. */
+export interface JavaUsage {
+  /** Whether a currently tracked game process is running on this runtime. */
+  running: boolean
+  /** Instance paths whose explicit `java` override points at this runtime. */
+  referencedBy: string[]
+  /** Whether the launcher global Java preference points at this runtime. */
+  globalDefault: boolean
+  /** Bytes occupied by the managed runtime directory; undefined for unmanaged Java. */
+  size?: number
+}
+
 export class JavaState {
   all = [] as JavaRecord[]
 
@@ -61,6 +73,9 @@ export interface JavaService {
    * scan local java locations and cache
    */
   refreshLocalJava(force?: boolean): Promise<void>
+
+  /** Inspect running games, instance/global references, and managed disk usage. */
+  getJavaUsage(javaPath: string): Promise<JavaUsage>
 
   setJavaSettings(javaPath: string, prependCommand?: string, vmOptions?: string[]): Promise<void>
 

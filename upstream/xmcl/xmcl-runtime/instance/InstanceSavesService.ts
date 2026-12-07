@@ -19,9 +19,12 @@ import {
   type InstanceDatapack,
   type LaunchOptions,
   type LinkSaveAsServerWorldOptions,
+  type SaveDatapackEnabledStatus,
   type ShareSaveOptions,
+  type SetDatapackEnabledOptions,
   type UpdateSaveOptions,
 } from '@xmcl/runtime-api'
+import { deserialize } from '@xmcl/nbt'
 import { open, openEntryReadStream, readAllEntries } from '@xmcl/unzip'
 import { readPackMetaAndIcon } from '@xmcl/resourcepack'
 import { AnyError, isSystemError } from '@xmcl/utils'
@@ -43,6 +46,16 @@ import { copyPassively, isDirectory, linkDirectory, missing, pipeline, readdirIf
 import { isNonnull, requireObject, requireString } from '../util/object'
 import { readlinkSafe, isLinkTo } from './utils/readLinkSafe'
 import { safeSaveExportDestination, safeSaveExportSource, writeSaveExportArchive } from './safeSaveExport'
+import {
+  isDatapackEnabled,
+  normalizeDatapackSelection,
+  sanitizeDatapackFileName,
+  serializeLevelData,
+  setDatapackSelectionOnLevelData,
+  toggleDatapackSelection,
+  writeLevelDatAtomically,
+  type DatapackSelection,
+} from './datapackToggle'
 
 /**
  * Provide the ability to preview saves data of an instance
@@ -79,7 +92,7 @@ export class InstanceSavesService extends AbstractService implements IInstanceSa
         this.error(e as any)
       }
     })
-    getRestoreGate(app).guardMethods(this, ['linkSaveAsServerWorld', 'cloneSave', 'deleteSave', 'updateSave', 'importSave', 'linkSharedSave', 'unlinkSharedSave', 'installFromMarket', 'deleteSaveChunks', 'pasteSaveChunks', 'importDatapack', 'deleteDatapack', 'installDatapackFromMarket'])
+    getRestoreGate(app).guardMethods(this, ['linkSaveAsServerWorld', 'cloneSave', 'deleteSave', 'updateSave', 'importSave', 'linkSharedSave', 'unlinkSharedSave', 'installFromMarket', 'deleteSaveChunks', 'pasteSaveChunks', 'importDatapack', 'deleteDatapack', 'installDatapackFromMarket', 'setDatapackEnabled'])
   }
 
   async getLinkedSaveWorld(instancePath: string): Promise<string | undefined> {
@@ -636,6 +649,24 @@ export class InstanceSavesService extends AbstractService implements IInstanceSa
     await writeSaveChunks(savePath, dimension, relocated)
   }
 
+  private async readDatapackSelection(savePath: string): Promise<{ selection?: DatapackSelection; error?: string }> {
+    const levelDatPath = join(savePath, 'level.dat')
+    if (!existsSync(levelDatPath)) {
+      return { error: `找不到 ${levelDatPath}` }
+    }
+    try {
+      const buffer = await readFile(levelDatPath)
+      const levelData: any = await deserialize(buffer, { compressed: 'gzip' })
+      return { selection: normalizeDatapackSelection(levelData?.Data?.DataPacks) }
+    } catch (e) {
+      // Never fabricate an enabled state: showing "unknown" is safer than
+      // claiming a datapack is active when level.dat cannot be read.
+      this.warn(`Fail to read data pack selection from ${levelDatPath}.`)
+      this.warn(e as any)
+      return { error: `无法解析 ${levelDatPath}：${e instanceof Error ? e.message : String(e)}` }
+    }
+  }
+
   private async readDatapack(savePath: string, fileName: string): Promise<InstanceDatapack | undefined> {
     const fullPath = join(savePath, 'datapacks', fileName)
     if (fileName.startsWith('.')) return undefined
@@ -798,6 +829,88 @@ export class InstanceSavesService extends AbstractService implements IInstanceSa
     const stateManager = await this.app.registry.get(ServiceStateManager)
     const state = stateManager.get<SaveDatapacks>(getInstanceSaveDatapacksKey(savePath))
     state?.saveDatapackRemove(target)
+  }
+
+  async setDatapackEnabled(options: SetDatapackEnabledOptions) {
+    const { savePath, enabled } = options
+    requireString(savePath)
+    const fileName = sanitizeDatapackFileName(options.fileName)
+    if (typeof enabled !== 'boolean') {
+      throw new AnyError('SaveDatapackInvalidState', '启用状态必须是布尔值。')
+    }
+
+    const levelDatPath = join(savePath, 'level.dat')
+    if (!existsSync(levelDatPath)) {
+      throw new AnyError('SaveDatapackLevelDatNotFound', `存档中找不到 level.dat：${savePath}`)
+    }
+    if (await missing(join(savePath, 'datapacks', fileName))) {
+      throw new AnyError('SaveDatapackNotFound', `存档中找不到数据包：${fileName}`)
+    }
+
+    await this.ensureSaveGameStopped(savePath)
+
+    let levelData: any
+    try {
+      const buffer = await readFile(levelDatPath)
+      levelData = await deserialize(buffer, { compressed: 'gzip' })
+    } catch (e) {
+      throw new AnyError('SaveDatapackLevelDatParseError', `无法解析 ${levelDatPath}，未修改任何文件。`, { cause: e })
+    }
+    if (!levelData || typeof levelData !== 'object' || typeof levelData.Data !== 'object' || levelData.Data === null) {
+      throw new AnyError('SaveDatapackLevelDatParseError', `${levelDatPath} 缺少 Data 结构，未修改任何文件。`)
+    }
+
+    const selection = normalizeDatapackSelection(levelData.Data.DataPacks)
+    const next = toggleDatapackSelection(selection, fileName, enabled)
+    setDatapackSelectionOnLevelData(levelData, next)
+
+    const serialized = await serializeLevelData(levelData)
+    const backupPath = await writeLevelDatAtomically(levelDatPath, serialized)
+    this.log(`Set datapack ${fileName} enabled=${enabled} in ${savePath}. Backup: ${backupPath}`)
+
+    const stateManager = await this.app.registry.get(ServiceStateManager)
+    const state = stateManager.get<SaveDatapacks>(getInstanceSaveDatapacksKey(savePath))
+    if (state) {
+      const datapack = await this.readDatapack(savePath, fileName)
+      if (datapack) {
+        state.saveDatapackUpdate(datapack)
+      }
+    }
+  }
+
+  async getSaveDatapackEnabled(savePath: string): Promise<SaveDatapackEnabledStatus> {
+    requireString(savePath)
+    const datapacksDir = join(savePath, 'datapacks')
+    const files = await readdirIfPresent(datapacksDir).then(a => a.filter(f => !f.startsWith('.')))
+    const { selection, error } = await this.readDatapackSelection(savePath)
+    if (!selection) {
+      return { known: false, enabled: {}, error }
+    }
+    const enabled: Record<string, boolean> = {}
+    for (const fileName of files) {
+      try {
+        enabled[fileName] = isDatapackEnabled(selection, fileName)
+      } catch {
+        // Ignore names that are not valid datapack references.
+      }
+    }
+    return { known: true, enabled }
+  }
+
+  /**
+   * Refuse to touch a save while the game that owns it is running.
+   *
+   * The save path lives under `<instance>/saves/<world>`, so check both the
+   * direct parent and the instance root. This keeps the guard working for
+   * callers that pass either the world folder or the instance folder.
+   */
+  private async ensureSaveGameStopped(savePath: string) {
+    const candidates = [dirname(savePath), dirname(dirname(savePath))].map(p => resolve(p))
+    const launchService = await this.app.registry.get(LaunchService)
+    const processes = await launchService.getGameProcesses()
+    if (processes.some(process => candidates.includes(resolve(process.options.gameDirectory)))) {
+      throw new AnyError('SaveDatapackGameRunning', '游戏仍在运行，请保存并退出后再修改数据包。')
+    }
   }
 
   async installDatapackFromMarket(options: InstallDatapackMarketOptions) {

@@ -20,11 +20,17 @@
         <FcIcon name="search" :size="15" />
         <input v-model="query" class="ui-input" placeholder="搜索游戏">
       </div>
+      <select v-model="groupFilter" class="ui-select" style="width: 130px" aria-label="按分组筛选">
+        <option value="">全部分组</option>
+        <option v-for="group in groups" :key="group" :value="group">{{ group }}</option>
+      </select>
       <select v-model="sort" class="ui-select" style="width: 130px">
         <option value="recent">最近游玩</option>
+        <option value="playtime">游戏时长</option>
         <option value="name">名称</option>
         <option value="created">安装时间</option>
       </select>
+      <button class="ui-icon-btn" :class="{ active: favoriteOnly }" title="仅显示收藏" :aria-pressed="favoriteOnly" @click="favoriteOnly = !favoriteOnly"><FcIcon name="star" :size="16" /></button>
       <span style="flex: 1" />
       <button class="ui-icon-btn" :class="{ active: view === 'grid' }" title="网格视图" @click="view = 'grid'"><FcIcon name="box" :size="16" /></button>
       <button class="ui-icon-btn" :class="{ active: view === 'list' }" title="列表视图" @click="view = 'list'"><FcIcon name="file" :size="16" /></button>
@@ -45,9 +51,12 @@
         <div class="game-meta">
           <div class="game-name">
             <strong>{{ instance.name || '未命名游戏' }}</strong>
-            <span>{{ instance.version || instance.runtime?.minecraft || '未知版本' }}</span>
+            <span>{{ instance.version || instance.runtime?.minecraft || '未知版本' }}<template v-if="instance.group"> · {{ instance.group }}</template></span>
           </div>
           <div class="game-more">
+            <button class="ui-icon-btn" :class="{ active: instance.favorite }" :aria-pressed="!!instance.favorite" :title="instance.favorite ? '取消收藏' : '收藏并置顶'" @click.stop="toggleFavorite(instance)">
+              <FcIcon name="star" :size="15" />
+            </button>
             <button class="ui-icon-btn" aria-label="更多操作" aria-haspopup="menu" :aria-expanded="menuPath === instance.path" @click.stop="toggleMenu(instance, $event)">
               <FcIcon name="more" :size="16" />
             </button>
@@ -71,12 +80,13 @@
           <img :src="coverFor(instance)" alt="" class="list-cover">
           <div class="list-game-name">
             <strong style="display: block; font-size: 13px">{{ instance.name || '未命名游戏' }}</strong>
-            <span class="ui-dim" style="font-size: 11.5px">{{ instance.version || instance.runtime?.minecraft || '未知版本' }} · {{ loaderName(instance) }}</span>
+            <span class="ui-dim" style="font-size: 11.5px">{{ instance.version || instance.runtime?.minecraft || '未知版本' }} · {{ loaderName(instance) }}<template v-if="instance.group"> · {{ instance.group }}</template></span>
           </div>
           <span class="ui-chip">{{ instance.lastPlayedDate ? relativeTime(instance.lastPlayedDate) : '尚未游玩' }}</span>
           <button class="ui-btn primary" :disabled="busyPath === instance.path" @click.stop="launch(instance)">
             <FcIcon name="play" :size="15" />启动
           </button>
+          <button class="ui-icon-btn" :class="{ active: instance.favorite }" :aria-pressed="!!instance.favorite" :title="instance.favorite ? '取消收藏' : '收藏并置顶'" @click.stop="toggleFavorite(instance)"><FcIcon name="star" :size="15" /></button>
           <button class="ui-icon-btn" aria-label="更多操作" aria-haspopup="menu" :aria-expanded="menuPath === instance.path" @click.stop="toggleMenu(instance, $event)"><FcIcon name="more" :size="16" /></button>
 
         </div>
@@ -106,9 +116,30 @@
             <input id="launcher-path" v-model="launcherPath" class="ui-input" placeholder="/path/to/.minecraft 或实例目录">
           </div>
           <p v-if="importError" class="ui-error">{{ importError }}</p>
+          <div v-if="launcherPreview" class="launcher-preview">
+            <p class="ui-dim" style="font-size: 12px">
+              发现 {{ launcherPreview.instances.length }} 个实例；
+              共享资源：{{ [
+                launcherPreview.shared.assets ? 'Assets' : '',
+                launcherPreview.shared.libraries ? 'Libraries' : '',
+                launcherPreview.shared.versions ? 'Versions' : '',
+                launcherPreview.shared.jre ? 'Java' : ''
+              ].filter(Boolean).join('、') || '无' }}。
+            </p>
+            <div class="storage-check-list">
+              <p v-for="item in launcherPreview.instances" :key="item.path" style="font-size: 12px; margin: 2px 0">
+                {{ item.name }} · {{ item.minecraft || '版本未知' }} · {{ item.loader }}
+                <span v-if="item.collides" class="ui-chip plain">同名实例已存在</span>
+              </p>
+            </div>
+            <p class="ui-note" style="font-size: 11.5px">导入不会覆盖既有实例；同名目录由导入服务区分。此预览未修改任何文件。</p>
+          </div>
         </div>
         <div class="ui-dialog-actions">
           <button class="ui-btn secondary" @click="launcherDialog = false">取消</button>
+          <button class="ui-btn secondary" :disabled="!launcherPath.trim() || previewing" @click="previewLauncher">
+            {{ previewing ? '正在检查…' : '预览' }}
+          </button>
           <button class="ui-btn primary" :disabled="!launcherPath.trim() || importing" @click="importLauncherDirectory">
             {{ importing ? '正在导入…' : '导入' }}
           </button>
@@ -125,6 +156,25 @@
         <div class="ui-dialog-actions">
           <button class="ui-btn secondary" @click="renameTarget = null">取消</button>
           <button class="ui-btn primary" :disabled="!renameValue.trim()" @click="applyRename">保存</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="groupTarget" class="ui-overlay" @click.self="groupTarget = null">
+      <div class="ui-dialog" role="dialog" aria-modal="true">
+        <div class="ui-dialog-head">
+          <div><h2>设置分组</h2><p>{{ groupTarget.name }}</p></div>
+        </div>
+        <div class="ui-dialog-body">
+          <div class="ui-field">
+            <label for="group-value">分组名称</label>
+            <input id="group-value" v-model="groupValue" class="ui-input" maxlength="40" list="instance-groups" placeholder="留空表示移出分组">
+            <datalist id="instance-groups"><option v-for="group in groups" :key="group">{{ group }}</option></datalist>
+          </div>
+        </div>
+        <div class="ui-dialog-actions">
+          <button class="ui-btn secondary" @click="groupTarget = null">取消</button>
+          <button class="ui-btn primary" @click="applyGroup">保存</button>
         </div>
       </div>
     </div>
@@ -179,18 +229,25 @@ const baseService = useService(BaseServiceKey)
 const { state } = useState(() => instancesService.getSharedInstancesState(), InstanceState)
 const instances = computed(() => state.value?.instances ?? [])
 const query = ref('')
-const sort = ref<'recent' | 'name' | 'created'>('recent')
+const sort = ref<'recent' | 'name' | 'created' | 'playtime'>('recent')
 const view = ref<'grid' | 'list'>('grid')
+const favoriteOnly = ref(false)
+const groupFilter = ref('')
+const groupTarget = ref<any>(null)
+const groupValue = ref('')
 const showWizard = ref(false)
 const menuPath = ref('')
 const menuAnchor = ref<HTMLElement>()
 const menuInstance = computed(() => instances.value.find(instance => instance.path === menuPath.value))
-const menuItems = [
+const menuItems = computed(() => [
+  { id: 'favorite', label: menuInstance.value?.favorite ? '取消收藏' : '收藏并置顶', icon: 'star' },
+  { id: 'group', label: '设置分组', icon: 'world' },
+  { id: 'icon', label: '更换图标 / 封面', icon: 'image' },
   { id: 'rename', label: '重命名', icon: 'edit' }, { id: 'settings', label: '内存与设置', icon: 'settings' },
   { id: 'copy', label: '复制实例', icon: 'copy' }, { id: 'directory', label: '打开目录', icon: 'folder' },
   { id: 'repair', label: '校验修复', icon: 'check' }, { id: 'export', label: '导出整合包', icon: 'download' },
   { id: 'delete', label: '删除实例', icon: 'trash', danger: true },
-]
+])
 function toggleMenu(instance: { path: string }, event: MouseEvent) {
   menuAnchor.value = event.currentTarget as HTMLElement
   menuPath.value = menuPath.value === instance.path ? '' : instance.path
@@ -198,7 +255,7 @@ function toggleMenu(instance: { path: string }, event: MouseEvent) {
 function menuAction(action: string) {
   const instance = menuInstance.value
   if (!instance) return
-  const actions: Record<string, () => unknown> = { rename: () => openRename(instance), settings: () => openMemory(instance), copy: () => duplicate(instance), directory: () => openDirectory(instance), repair: () => repair(instance), export: () => exportPack(instance), delete: () => askDelete(instance) }
+  const actions: Record<string, () => unknown> = { favorite: () => toggleFavorite(instance), group: () => openGroup(instance), icon: () => changeIcon(instance), rename: () => openRename(instance), settings: () => openMemory(instance), copy: () => duplicate(instance), directory: () => openDirectory(instance), repair: () => repair(instance), export: () => exportPack(instance), delete: () => askDelete(instance) }
   void actions[action]?.()
 }
 const busyPath = ref('')
@@ -208,6 +265,8 @@ const launcherDialog = ref(false)
 const launcherPath = ref('')
 const importing = ref(false)
 const importError = ref('')
+const previewing = ref(false)
+const launcherPreview = ref<import('@xmcl/runtime-api').FreesCraftLauncherPreview>()
 const renameTarget = ref<any>(null)
 const renameValue = ref('')
 const memoryTarget = ref<any>(null)
@@ -221,13 +280,20 @@ function hash(value: string) {
   for (let i = 0; i < value.length; i++) h = ((h << 5) - h + value.charCodeAt(i)) | 0
   return h
 }
+const groups = computed(() => [...new Set(instances.value.map((instance: any) => instance.group).filter(Boolean))].sort())
 const filtered = computed(() => {
   const q = query.value.trim().toLowerCase()
-  const list = instances.value.filter((instance: any) =>
-    !q || `${instance.name} ${instance.version} ${instance.path}`.toLowerCase().includes(q))
+  const list = instances.value.filter((instance: any) => {
+    if (favoriteOnly.value && !instance.favorite) return false
+    if (groupFilter.value && (instance.group || '') !== groupFilter.value) return false
+    return !q || `${instance.name} ${instance.version} ${instance.path} ${instance.group || ''}`.toLowerCase().includes(q)
+  })
   return [...list].sort((a: any, b: any) => {
+    // Favorites are pinned above the selected ordering.
+    if (!!a.favorite !== !!b.favorite) return a.favorite ? -1 : 1
     if (sort.value === 'name') return String(a.name || '').localeCompare(String(b.name || ''))
     if (sort.value === 'created') return (b.creationDate || 0) - (a.creationDate || 0)
+    if (sort.value === 'playtime') return (b.playtime || 0) - (a.playtime || 0)
     return (b.lastPlayedDate || 0) - (a.lastPlayedDate || 0)
   })
 })
@@ -280,6 +346,57 @@ async function launch(instance: any) {
     error.value = formatGameAccountLaunchError(e)
   } finally {
     busyPath.value = ''
+  }
+}
+
+async function toggleFavorite(instance: any) {
+  menuPath.value = ''
+  try {
+    await instancesService.editInstance({ instancePath: instance.path, favorite: !instance.favorite })
+    await refresh()
+    message.value = instance.favorite ? '已取消收藏。' : '已收藏并置顶。'
+  } catch (e: any) {
+    error.value = e?.message ?? String(e)
+  }
+}
+
+function openGroup(instance: any) {
+  menuPath.value = ''
+  groupTarget.value = instance
+  groupValue.value = instance.group || ''
+}
+
+async function applyGroup() {
+  const target = groupTarget.value
+  if (!target) return
+  try {
+    // null survives IPC as an explicit reset; undefined would be dropped.
+    await instancesService.editInstance({ instancePath: target.path, group: (groupValue.value.trim() || null) as any })
+    groupTarget.value = null
+    await refresh()
+    message.value = groupValue.value.trim() ? `已移动到分组「${groupValue.value.trim()}」。` : '已移出分组。'
+  } catch (e: any) {
+    error.value = e?.message ?? String(e)
+  }
+}
+
+async function changeIcon(instance: any) {
+  menuPath.value = ''
+  const result = await windowController.showOpenDialog({
+    title: '选择图标或封面图片',
+    properties: ['openFile'],
+    filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'] }],
+  })
+  if (result.canceled || !result.filePaths[0]) return
+  try {
+    await instancesService.editInstance({
+      instancePath: instance.path,
+      icon: `http://launcher/media?path=${encodeURIComponent(result.filePaths[0])}`,
+    })
+    await refresh()
+    message.value = '图标 / 封面已更新。'
+  } catch (e: any) {
+    error.value = e?.message ?? String(e)
   }
 }
 
@@ -388,6 +505,19 @@ async function importModpackFile(event: Event) {
   }
 }
 
+async function previewLauncher() {
+  previewing.value = true
+  importError.value = ''
+  launcherPreview.value = undefined
+  try {
+    launcherPreview.value = await frees.previewLauncherDirectory(launcherPath.value.trim())
+  } catch (e: any) {
+    importError.value = e?.message ?? String(e)
+  } finally {
+    previewing.value = false
+  }
+}
+
 async function importLauncherDirectory() {
   importing.value = true
   importError.value = ''
@@ -396,6 +526,7 @@ async function importLauncherDirectory() {
     await refresh()
     launcherDialog.value = false
     launcherPath.value = ''
+    launcherPreview.value = undefined
     message.value = `已导入 ${result.instances} 个实例。`
   } catch (e: any) {
     importError.value = e?.message ?? String(e)
@@ -431,7 +562,11 @@ onMounted(() => { void refresh() })
 .game-card > .full { margin: 8px 12px 12px; }
 .list-cover { width: 64px; height: 40px; flex: none; border-radius: var(--radius-sm); object-fit: cover; background: var(--bg-surface-2); }
 .library-list { overflow: hidden; }
-.library-list-row { display: grid; grid-template-columns: 64px minmax(0, 1fr) 100px 80px 32px; gap: 12px; align-items: center; padding: 12px; cursor: pointer; }
+.library-list-row { display: grid; grid-template-columns: 64px minmax(0, 1fr) 100px 80px 32px 32px; gap: 12px; align-items: center; padding: 12px; cursor: pointer; }
+.game-more { display: flex; align-items: center; gap: 2px; }
+.launcher-preview { margin-top: 10px; padding: 10px; border: 1px solid var(--border-soft); border-radius: var(--radius-md); }
+.launcher-preview .storage-check-list { max-height: 160px; overflow: auto; }
+.game-more .ui-icon-btn.active, .library-list-row .ui-icon-btn.active, .library-toolbar .ui-icon-btn.active { color: var(--brand); }
 .library-list-row + .library-list-row { border-top: 1px solid var(--border-soft); }
 .library-list-row:hover { background: var(--bg-surface-2); }
 .list-game-name { min-width: 0; }
@@ -440,5 +575,5 @@ onMounted(() => { void refresh() })
 .library-toolbar { flex-wrap: wrap; }
 .library-toolbar .ui-search { flex: 1; max-width: 360px; min-width: 180px; }
 .library-toolbar .ui-search :deep(.fc-icon) { position: absolute; left: 10px; pointer-events: none; }
-@media (max-width: 1050px) { .library-list-row { grid-template-columns: 48px minmax(0, 1fr) 80px 32px; gap: 8px; } .library-list-row > .ui-chip { display: none; } .list-cover { width: 48px; height: 34px; } }
+@media (max-width: 1050px) { .library-list-row { grid-template-columns: 48px minmax(0, 1fr) 80px 32px 32px; gap: 8px; } .library-list-row > .ui-chip { display: none; } .list-cover { width: 48px; height: 34px; } }
 </style>

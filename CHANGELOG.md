@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.1.0-alpha.11 — 2026-12-07
+
+- Loader upgrade/change/removal: running and pending-transaction guards, loader
+  family mod confirmation, Forge+OptiFine combination handling, install-before-
+  metadata ordering so a failed install never leaves a mixed runtime, and
+  matched version refresh. Vanilla/Fabric/Forge/NeoForge/Quilt/OptiFine.
+- Modpack export wizard: user name/author/version/description, destination,
+  client/server scope, per-category file scope and MRPACK/CurseForge/offline/
+  Packwiz formats; never exports saves, tokens, keys or invites.
+- Resource packs: local import, real options.txt enable/disable and priority,
+  pack_format compatibility, verified Modrinth updates with rollback. Shader
+  packs: import/delete, OptiFine/Iris/Oculus detection, real config writes with
+  backup+restore; unsupported backends say so instead of faking a selection.
+- Datapacks per world: list, import, delete and real level.dat enable/disable
+  with running-game guard, atomic write, timestamped backup and restore-on-fail.
+- Java management: live usage (running/instances/global, managed size), update
+  query/download/verify/switch, and safe uninstall rules (external Java only
+  removed from the list; managed Java refuses while referenced or running).
+- Game library: persistent favorites pinned above the sort order, groups with
+  filtering, custom icon/cover picker, playtime totals and sorting; launcher
+  directory import now has a read-only preview with collisions and shared dirs.
+- Download history persists across restarts with state filters and safe source
+  redaction; pause is reported as unsupported rather than faked.
+- Auto backup UI with interval/retention count/age/size limits, per-instance and
+  category selection, manifest preview, transactional restore and delete.
+- Storage usage/cleanup: real directory sizes, safe/shared/user/authority modes,
+  task/game guards, symlink-safe deletes, orphan-version pruning only when no
+  instance or retained inheritance references them.
+- Private world: publish/authorize now auto-advertises the signed pack; entering
+  a world pulls and commits missing pack files before any launch; host handoff
+  proposal/certificate/release now exchange over the authenticated peer channel,
+  with manual tokens kept as an advanced fallback.
+- Updates: platform/arch asset selection, optional auto-download, re-hash before
+  install, safety blockers (games, rooms, pack sync, tasks), Windows silent NSIS
+  install/quit, macOS/Linux verified manual install instead of false automation.
+
 All notable changes to the Frees Craft launcher are recorded here. Development
 specification versions (V1.x) are not application versions.
 

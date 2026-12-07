@@ -2,6 +2,7 @@ import {
   FreesUpdateService as IFreesUpdateService,
   FreesUpdateServiceKey,
   type FreesUpdateCheckResult,
+  type FreesUpdateInstallResult,
   type DownloadUpdateTask,
 } from '@xmcl/runtime-api'
 import {
@@ -12,8 +13,9 @@ import {
 } from '@xmcl/frees-craft'
 import { createHash, randomBytes } from 'node:crypto'
 import { version as developmentVersion } from '../../../../package.json'
-import { createWriteStream, mkdirSync, renameSync, rmSync, statSync } from 'node:fs'
+import { createReadStream, createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { spawn } from 'node:child_process'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { Inject, LauncherApp, LauncherAppKey } from '~/app'
@@ -48,6 +50,7 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
   private lastCheck:
     | { release: GithubRelease; payload: UpdatePayload; token: string }
     | undefined
+  private downloaded?: Map<string, { path: string; name: string; bytes: number; sha256: string; version: string }>
 
   constructor(@Inject(LauncherAppKey) app: LauncherApp) {
     super(app)
@@ -185,13 +188,63 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
         signal.throwIfAborted()
         renameSync(temporary, target)
         progress.speed = 0
-        return { path: target, name: meta.name, bytes: meta.bytes, sha256: meta.sha256, version: payload.version }
+        const record = { path: target, name: meta.name, bytes: meta.bytes, sha256: meta.sha256, version: payload.version }
+        ;(this.downloaded ??= new Map()).set(meta.name, record)
+        return record
       } catch (error) {
         progress.speed = 0
         rmSync(temporary, { force: true })
         throw error
       }
     })())
+  }
+
+  async getUpdateTarget(): Promise<{ platform: 'win32' | 'darwin' | 'linux'; arch: 'x64' | 'arm64' }> {
+    return {
+      platform: process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux',
+      arch: process.arch === 'arm64' ? 'arm64' : 'x64',
+    }
+  }
+
+  async installDownloadedUpdate(assetName: string): Promise<FreesUpdateInstallResult> {
+    const record = this.downloaded?.get(assetName)
+    if (!record) throw new Error('update_not_downloaded')
+    if (!existsSync(record.path) || statSync(record.path).size !== record.bytes) {
+      this.downloaded?.delete(assetName)
+      throw new Error('update_asset_verify_failed')
+    }
+    if (await sha256File(record.path) !== record.sha256) {
+      this.downloaded?.delete(assetName)
+      throw new Error('update_asset_verify_failed')
+    }
+
+    // Installing quits the app, so refuse while anything is running that must
+    // not be interrupted. The check is done after hash verification so no
+    // partially verified file can be launched.
+    // Loaded lazily: importing the whole FreesCraftService at module scope
+    // drags in the full runtime graph (and breaks isolated unit tests).
+    const { FreesCraftService } = await import('./FreesCraftService')
+    const craft = await this.app.registry.get(FreesCraftService)
+    if (!craft) throw new Error('update_safety_check_unavailable')
+    const blockers = await craft.getUpdateInstallBlockers()
+    if (blockers.length) throw new Error(`update_install_blocked:${blockers.join('；')}`)
+
+    const target = await this.getUpdateTarget()
+    if (target.platform === 'win32' && /\.exe$/i.test(record.path)) {
+      const child = spawn(record.path, ['/S'], { detached: true, stdio: 'ignore', windowsHide: true })
+      child.unref()
+      setTimeout(() => { void this.app.quit() }, 1200)
+      return { status: 'installing', path: record.path, message: '安装程序已启动，应用即将退出。' }
+    }
+
+    this.app.shell.showItemInFolder(record.path)
+    return {
+      status: 'manual',
+      path: record.path,
+      message: target.platform === 'darwin'
+        ? '安装包已校验并在访达中显示。请退出 Frees Craft 后打开安装包完成升级。'
+        : '安装包已校验并显示位置。请退出应用后手动完成安装。',
+    }
   }
 
   async setUpdateToken(token: string): Promise<void> {
@@ -270,4 +323,14 @@ function describeError(error: unknown, fallback: string) {
 
 export function freesSoftwareVersion(hostVersion: string, development = IS_DEV || HAS_DEV_SERVER) {
   return development || hostVersion === '0.0.0' ? developmentVersion : hostVersion
+}
+
+function sha256File(path: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = createHash('sha256')
+    createReadStream(path)
+      .on('error', reject)
+      .on('data', chunk => hash.update(chunk))
+      .on('end', () => resolve(hash.digest('hex')))
+  })
 }

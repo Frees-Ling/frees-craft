@@ -767,13 +767,20 @@
                 <button
                   class="ui-btn secondary"
                   :disabled="snapshotBusy || !handoffTarget || !hostStatus"
-                  @click="prepareHandoffToken"
+                  @click="autoPrepareHandoff"
                 >
-                  生成移交提案
+                  自动发起移交
                 </button>
               </div>
+              <div class="handoff-auto">
+                <button class="ui-btn ghost" :disabled="snapshotBusy" @click="autoAcceptHandoff">目标设备：自动接受</button>
+                <button class="ui-btn ghost" :disabled="snapshotBusy" @click="autoFinalizeHandoff">旧主机：自动释放</button>
+                <button class="ui-btn ghost" :disabled="snapshotBusy" @click="autoActivateHandoff">新主机：自动激活</button>
+              </div>
+              <p v-if="handoffAutoMessage" class="ui-note" role="status">{{ handoffAutoMessage }}</p>
+              <p class="ui-dim" style="font-size: 11.5px">自动流程通过已认证的 P2P 通道交换签名提案、证书与释放凭证；下方的令牌仅作为高级备用恢复入口。</p>
               <div class="ui-field" style="margin-top: 12px">
-                <label for="fc-handoff-token">移交令牌（在目标设备粘贴）</label>
+                <label for="fc-handoff-token">移交令牌（高级备用）</label>
                 <textarea
                   id="fc-handoff-token"
                   v-model="handoffToken"
@@ -1159,6 +1166,7 @@ const hostStatus = ref<FreesCraftHostStatus | null>(null)
 const handoffTarget = ref('')
 const handoffToken = ref('')
 const handoffError = ref('')
+const handoffAutoMessage = ref('')
 const handoffCandidates = computed(() =>
   (detail.value?.members ?? []).filter((member) => member.canHost && member.deviceId !== fcState.value?.identity?.deviceId))
 const serverBusy = ref(false)
@@ -1401,6 +1409,8 @@ async function enterWorld() {
   enterBusy.value = true
   serverError.value = ''
   try {
+    // Validate / pull the signed room pack before any server or client starts.
+    await service.ensureRoomInstance(props.roomId, selectedInstance.value)
     if (server.value?.status !== 'running' && !(fcState.value?.sessionJoinPort ?? 0)) {
       if (!(isOwner.value || detail.value?.summary.canHost)) throw new Error('当前没有可用主机连接。')
       await service.startRoomServer(props.roomId, true)
@@ -1408,7 +1418,14 @@ async function enterWorld() {
     }
     await service.launchClient(props.roomId, selectedInstance.value, readGameAccountSelection())
   } catch (e: any) {
-    serverError.value = formatGameAccountLaunchError(e)
+    const raw = e?.message ?? String(e)
+    serverError.value = raw.includes('pack_sync_requires_host')
+      ? '当前设备不是整合包来源，且没有已认证的主机连接可同步。请先连接房主。'
+      : raw.includes('session_not_authenticated')
+        ? '与房主的会话尚未完成认证，暂时无法自动同步整合包。'
+        : raw.includes('pack_sync_incomplete')
+          ? '整合包同步后仍有缺失文件，已阻止进入世界。请重试或让房主重新发布整合包。'
+          : formatGameAccountLaunchError(e)
   } finally {
     enterBusy.value = false
   }
@@ -1534,6 +1551,82 @@ async function prepareHandoffToken() {
     snapshots.value = await service.listSnapshots(props.roomId)
   } catch (e: any) {
     handoffError.value = e?.message ?? String(e)
+  } finally {
+    snapshotBusy.value = false
+  }
+}
+
+function formatHandoffError(e: any) {
+  const raw = e?.message ?? String(e)
+  if (raw.includes('server_still_running')) return '请先安全停止本机服务端，再发起移交。'
+  if (raw.includes('host_not_holder')) return '本机当前不持有有效租约，不能发起移交。'
+  if (raw.includes('handoff_proposal_missing')) return '尚未从主机获取到移交提案；请确认房主已自动发起移交。'
+  if (raw.includes('handoff_certificate_missing')) return '尚未从目标设备获取到接受证书。'
+  if (raw.includes('handoff_release_missing')) return '尚未从旧主机获取到释放凭证。'
+  if (raw.includes('session_not_authenticated') || raw.includes('session_not_started')) return '需要先完成与主机的已认证连接。'
+  if (raw.includes('handoff_snapshot_missing') || raw.includes('world_object_missing')) return '最终快照尚未完整同步到本机，已拒绝继续。'
+  if (raw.includes('handoff_not_for_this_device')) return '该移交不是发给本机的，请检查目标设备。'
+  return raw
+}
+
+async function autoPrepareHandoff() {
+  snapshotBusy.value = true
+  handoffError.value = ''
+  handoffAutoMessage.value = ''
+  try {
+    const result = await service.prepareHandoff(props.roomId, handoffTarget.value)
+    handoffToken.value = result.token
+    snapshots.value = await service.listSnapshots(props.roomId)
+    handoffAutoMessage.value = '已创建最终快照并通过已认证通道共享提案，等待目标设备接受。'
+  } catch (e: any) {
+    handoffError.value = formatHandoffError(e)
+  } finally {
+    snapshotBusy.value = false
+  }
+}
+
+async function autoAcceptHandoff() {
+  snapshotBusy.value = true
+  handoffError.value = ''
+  handoffAutoMessage.value = ''
+  try {
+    const result = await service.acceptHandoffFromPeer(props.roomId)
+    handoffToken.value = result.token
+    handoffAutoMessage.value = `已下载并校验最终快照，已签名接受第 ${result.nextTerm} 任；等待旧主机释放。`
+  } catch (e: any) {
+    handoffError.value = formatHandoffError(e)
+  } finally {
+    snapshotBusy.value = false
+  }
+}
+
+async function autoFinalizeHandoff() {
+  snapshotBusy.value = true
+  handoffError.value = ''
+  handoffAutoMessage.value = ''
+  try {
+    const result = await service.finalizeHandoffFromPeer(props.roomId)
+    handoffToken.value = result.token
+    hostStatus.value = await service.getHostStatus(props.roomId)
+    handoffAutoMessage.value = `旧主机已持久化释放第 ${result.nextTerm} 任；等待新主机激活。`
+  } catch (e: any) {
+    handoffError.value = formatHandoffError(e)
+  } finally {
+    snapshotBusy.value = false
+  }
+}
+
+async function autoActivateHandoff() {
+  snapshotBusy.value = true
+  handoffError.value = ''
+  handoffAutoMessage.value = ''
+  try {
+    hostStatus.value = await service.activateHandoffFromPeer(props.roomId)
+    handoffAutoMessage.value = `已激活第 ${hostStatus.value.term} 任托管。请启动并进入世界，其他成员重新连接。`
+    snapshots.value = await service.listSnapshots(props.roomId)
+    emit('changed')
+  } catch (e: any) {
+    handoffError.value = formatHandoffError(e)
   } finally {
     snapshotBusy.value = false
   }

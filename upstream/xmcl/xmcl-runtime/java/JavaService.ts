@@ -7,12 +7,13 @@ import {
   type JavaService as IJavaService,
   type Java,
   type JavaRecord,
+  type JavaUsage,
   type SharedState,
 } from '@xmcl/runtime-api'
-import { readFile, readJson, stat, remove } from 'fs-extra'
+import { readFile, readJson, readdir, stat, remove } from 'fs-extra'
 import { writeFile as writeFileAtomically } from 'atomically'
 import { AnyError, isSystemError } from '@xmcl/utils'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { Inject, LauncherAppKey, kGameDataPath, type PathResolver } from '~/app'
 import {
   JavaValidation,
@@ -48,6 +49,45 @@ import {
   getZuluJdkPath,
 } from './javaPaths'
 import { JAVA_PROBE_TIMEOUT, probeJavaVersion } from './javaProbe'
+
+function normalizeComparablePath(path: string, os: string) {
+  const normalized = resolve(path)
+  return os === 'windows' ? normalized.toLowerCase() : normalized
+}
+
+function getRuntimeRoot(path: string) {
+  const resolved = resolve(path)
+  return basename(dirname(resolved)) === 'bin' ? dirname(dirname(resolved)) : undefined
+}
+
+/** Compare Java executables the way a launch actually identifies a runtime. */
+function isSameJavaRuntime(left: string, right: string, os: string) {
+  if (normalizeComparablePath(left, os) === normalizeComparablePath(right, os)) return true
+  const leftRoot = getRuntimeRoot(left)
+  const rightRoot = getRuntimeRoot(right)
+  return !!leftRoot && !!rightRoot &&
+    normalizeComparablePath(leftRoot, os) === normalizeComparablePath(rightRoot, os)
+}
+
+async function getDirectorySize(directory: string): Promise<number | undefined> {
+  try {
+    let total = 0
+    const entries = await readdir(directory, { withFileTypes: true })
+    for (const entry of entries) {
+      const full = join(directory, entry.name)
+      // Never follow links: a JRE can link outside its managed directory.
+      if (entry.isSymbolicLink()) continue
+      if (entry.isDirectory()) {
+        total += (await getDirectorySize(full)) ?? 0
+      } else if (entry.isFile()) {
+        total += (await stat(full)).size
+      }
+    }
+    return total
+  } catch {
+    return undefined
+  }
+}
 
 @ExposeServiceKey(JavaServiceKey)
 export class JavaService extends StatefulService<JavaState> implements IJavaService {
@@ -329,6 +369,7 @@ export class JavaService extends StatefulService<JavaState> implements IJavaServ
             : running === removedComponent
         })
         if (inUse) throw new Error(`Cannot remove Java while a game is using it: ${javaPath}`)
+        await this.assertNoInstanceReference(javaPath)
         const javaDir = join(root, removedComponent)
         await remove(javaDir)
         this.log(`Removed java installation at ${javaDir}`)
@@ -350,9 +391,43 @@ export class JavaService extends StatefulService<JavaState> implements IJavaServ
     }
   }
 
+  /** Refuse to delete a managed runtime that an instance still explicitly selects. */
+  private async assertNoInstanceReference(javaPath: string): Promise<void> {
+    const instanceService = await this.app.registry.getOrCreate(InstanceService)
+    const instances = await instanceService.getSharedInstancesState()
+    const os = this.app.platform.os
+    if (instances.instances.some(instance => !!instance.java && isSameJavaRuntime(instance.java, javaPath, os))) {
+      throw new Error(`Cannot remove Java while instances still use it: ${javaPath}`)
+    }
+  }
+
   async getJavaState(): Promise<SharedState<JavaState>> {
     await this.initialize()
     return this.state
+  }
+
+  /** Inspect running games, instance/global references, and managed disk usage. */
+  async getJavaUsage(javaPath: string): Promise<JavaUsage> {
+    await this.initialize()
+    const os = this.app.platform.os
+    const [launchService, instanceService, settings] = await Promise.all([
+      this.app.registry.getOrCreate(LaunchService),
+      this.app.registry.getOrCreate(InstanceService),
+      this.app.registry.get(kSettings),
+    ])
+    const [processes, instances] = await Promise.all([
+      launchService.getGameProcesses(),
+      instanceService.getSharedInstancesState(),
+    ])
+    const managed = getManagedJavaComponent(javaPath, this.getPath('jre'))
+    return {
+      running: processes.some(({ options }) => !!options.java && isSameJavaRuntime(options.java, javaPath, os)),
+      referencedBy: instances.instances
+        .filter(instance => !!instance.java && isSameJavaRuntime(instance.java, javaPath, os))
+        .map(instance => instance.path),
+      globalDefault: !!settings?.globalJava && isSameJavaRuntime(settings.globalJava, javaPath, os),
+      size: managed ? await getDirectorySize(join(this.getPath('jre'), managed.component)) : undefined,
+    }
   }
 
   /**

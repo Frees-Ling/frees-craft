@@ -245,6 +245,10 @@ export const InstanceDataSchema = z.object({
   author: z.coerce.string().catch('').default(''),
   /** The description of this instance */
   description: z.coerce.string().catch('').default(''),
+  /** Whether the user pinned this instance in the game library. Absent means not favorited. */
+  favorite: z.boolean().optional().catch(undefined),
+  /** User-defined game library group; absent/empty means ungrouped. */
+  group: z.coerce.string().transform((v) => v.trim().slice(0, 40)).optional().catch(undefined),
   /** The target version id to launch. It will be computed from "runtime" */
   version: z.coerce.string().catch('').default(''),
   /**

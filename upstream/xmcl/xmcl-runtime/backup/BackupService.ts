@@ -25,6 +25,7 @@ import { RestoreRecoveryError, RestoreTransaction, syncRestoreDirectory } from '
 import { getE2ERestoreFault } from './e2eRestoreFault'
 import { readManagedRestoreLink, type ManagedRestoreLinks } from './managedLinks'
 import { recoverRestore } from '~/infra/recoverRestore'
+import { selectAutoBackupDeletions } from './autoBackupRetention'
 import { kRestoreMaintenance, type RestorePublishPlan } from './restoreMaintenance'
 import {
   close as closeFs,
@@ -931,6 +932,8 @@ export class BackupService extends AbstractService implements IBackupService {
       instancePaths: [],
       intervalMinutes: 60,
       maxBackups: 5,
+      maxAgeDays: 0,
+      maxSizeBytes: 0,
       destinationDir: this.getAppDataPath('backups'),
       includeSaves: true,
       includeConfigs: true,
@@ -957,6 +960,8 @@ export class BackupService extends AbstractService implements IBackupService {
               : [],
             intervalMinutes: Math.max(5, Number(raw.intervalMinutes) || defaults.intervalMinutes),
             maxBackups: Math.max(1, Number(raw.maxBackups) || defaults.maxBackups),
+            maxAgeDays: Math.max(0, Number(raw.maxAgeDays) || 0),
+            maxSizeBytes: Math.max(0, Number(raw.maxSizeBytes) || 0),
             destinationDir: typeof raw.destinationDir === 'string' && raw.destinationDir.trim()
               ? raw.destinationDir.trim()
               : defaults.destinationDir,
@@ -1041,6 +1046,12 @@ export class BackupService extends AbstractService implements IBackupService {
       maxBackups: patch.maxBackups !== undefined
         ? Math.max(1, Number(patch.maxBackups) || defaults.maxBackups)
         : current.maxBackups,
+      maxAgeDays: patch.maxAgeDays !== undefined
+        ? Math.max(0, Number(patch.maxAgeDays) || 0)
+        : current.maxAgeDays,
+      maxSizeBytes: patch.maxSizeBytes !== undefined
+        ? Math.max(0, Number(patch.maxSizeBytes) || 0)
+        : current.maxSizeBytes,
       destinationDir: typeof patch.destinationDir === 'string' && patch.destinationDir.trim()
         ? patch.destinationDir.trim()
         : current.destinationDir,
@@ -1117,7 +1128,7 @@ export class BackupService extends AbstractService implements IBackupService {
         })),
       }, signal)
 
-      await this.rotateAutoBackups(destDir, cfg.maxBackups)
+      await this.rotateAutoBackups(destDir, cfg)
 
       cfg.lastBackupAt = Date.now()
       cfg.lastBackupPath = createdPath
@@ -1140,25 +1151,22 @@ export class BackupService extends AbstractService implements IBackupService {
     }
   }
 
-  private async rotateAutoBackups(destDir: string, maxBackups: number): Promise<void> {
-    const limit = Math.max(1, maxBackups)
+  private async rotateAutoBackups(destDir: string, cfg: AutoBackupConfig): Promise<void> {
     const files = await readdir(destDir).catch(() => [])
-    const autoBackups: Array<{ filePath: string; mtimeMs: number }> = []
+    const autoBackups: Array<{ filePath: string; mtimeMs: number; size: number }> = []
 
     for (const f of files) {
       if (/^xmcl-auto-backup-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d{3}\.xmclbackup$/.test(f)) {
         const full = join(destDir, f)
         const s = await lstat(full).catch(() => undefined)
         if (s && s.isFile()) {
-          autoBackups.push({ filePath: full, mtimeMs: s.mtimeMs })
+          autoBackups.push({ filePath: full, mtimeMs: s.mtimeMs, size: s.size })
         }
       }
     }
 
-    autoBackups.sort((a, b) => b.mtimeMs - a.mtimeMs)
-
-    for (let i = limit; i < autoBackups.length; i++) {
-      await unlink(autoBackups[i].filePath).catch(() => {})
+    for (const filePath of selectAutoBackupDeletions(autoBackups, cfg)) {
+      await unlink(filePath).catch(() => {})
     }
   }
 

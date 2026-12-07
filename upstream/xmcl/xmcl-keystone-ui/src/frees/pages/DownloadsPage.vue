@@ -1,7 +1,7 @@
 <template>
   <div>
     <div class="ui-page-head">
-      <div><h1>下载中心</h1><p>任务在后台持续运行；记录保留至本次启动器退出。</p></div>
+      <div><h1>下载中心</h1><p>任务在后台持续运行；历史记录保存在本机，应用重启后仍可查看。</p></div>
       <span class="ui-chip" :class="running.length ? 'success' : 'plain'">{{ running.length }} 个进行中</span>
     </div>
     <div class="task-toolbar">
@@ -40,7 +40,38 @@
       <p v-if="task.error" class="ui-error" role="alert">{{ safeTaskError(task.error) }}</p>
       <p v-if="task.state === TaskState.Failed || task.state === TaskState.Cancelled" class="ui-dim task-detail">请返回原操作页面重试。已校验的缓存文件会由安装服务复用。</p>
     </div>
-    <p class="ui-dim task-note">当前任务接口支持取消，不支持通用暂停或恢复；进度与速度仅在底层报告时显示。</p>
+    <p class="ui-dim task-note">当前任务接口支持取消，不支持通用暂停或恢复；进度与速度仅在底层报告时显示。取消后请返回原操作页面安全重试，已完成的缓存文件会被复用。</p>
+
+    <section class="history-section">
+      <div class="task-toolbar">
+        <h2 class="history-title">历史记录</h2>
+        <input v-model="historyQuery" class="ui-input" placeholder="搜索资源、实例或来源" aria-label="搜索下载历史">
+        <select v-model="historyFilter" class="ui-select" style="width: 120px" aria-label="筛选历史状态">
+          <option value="all">全部状态</option>
+          <option value="succeeded">已完成</option>
+          <option value="failed">失败</option>
+          <option value="cancelled">已取消</option>
+        </select>
+        <button class="ui-btn ghost" :disabled="!history.length" @click="clearHistory">清空历史</button>
+      </div>
+      <p class="ui-dim task-note" style="margin-top: 0">仅记录公开资源地址的 scheme/host/path，不保存查询参数、账户令牌或认证请求头。</p>
+      <div v-if="!filteredHistory.length" class="ui-empty">
+        <FcIcon name="clock" :size="24" /><h3>{{ history.length ? '没有匹配的历史记录' : '还没有历史记录' }}</h3>
+      </div>
+      <div v-for="entry in filteredHistory" :key="entry.id" class="ui-card pad task-row">
+        <div class="task-heading">
+          <strong>{{ historyTitle(entry) }}</strong>
+          <span class="ui-chip" :class="entry.state === TaskState.Failed ? 'danger' : entry.state === TaskState.Succeed ? 'success' : 'plain'">{{ states[entry.state] }}</span>
+          <span class="ui-dim task-detail" style="margin: 0">{{ new Date(entry.startedAt).toLocaleString('zh-CN') }}</span>
+        </div>
+        <p class="task-detail">
+          <span v-if="entry.total">{{ bytes(entry.progress) }} / {{ bytes(entry.total) }}</span>
+          <span v-if="entry.instance">{{ entry.instance }}</span>
+        </p>
+        <p v-if="entry.source" class="task-source ui-dim">{{ entry.source }}</p>
+        <p v-if="entry.error" class="ui-error" role="alert">{{ entry.error }}</p>
+      </div>
+    </section>
   </div>
 </template>
 
@@ -50,15 +81,27 @@ import { TaskState, type Tasks } from '@xmcl/runtime-api'
 import FcIcon from '@/components/frees-craft/FcIcon.vue'
 import { kDownloadCenter } from '../composables/downloadCenter'
 import { safeTaskError, safeTaskSource, taskProgress } from '../composables/taskPresentation'
+import { filterDownloadHistory, type DownloadHistoryEntry } from '../composables/downloadHistory'
 
 const center = inject(kDownloadCenter)!
-const { tasks, running, error, loading } = center
+const { tasks, history, running, error, loading } = center
 const operationError = ref('')
 const cancelling = ref(new Set<string>())
 const filter = ref('all')
+const historyFilter = ref<'all' | 'succeeded' | 'failed' | 'cancelled'>('all')
+const historyQuery = ref('')
 const filters = [{ value: 'all', label: '全部' }, { value: 'running', label: '进行中' }, { value: 'finished', label: '已结束' }, { value: 'failed', label: '失败' }]
-const states = { [TaskState.Running]: '进行中', [TaskState.Succeed]: '已完成', [TaskState.Failed]: '失败', [TaskState.Cancelled]: '已取消' }
+const states: Record<number, string> = { [TaskState.Running]: '进行中', [TaskState.Succeed]: '已完成', [TaskState.Failed]: '失败', [TaskState.Cancelled]: '已取消' }
 const visible = computed(() => tasks.value.filter(task => filter.value === 'all' || (filter.value === 'running' ? task.state === TaskState.Running : filter.value === 'failed' ? task.state === TaskState.Failed : task.state !== TaskState.Running)))
+const filteredHistory = computed(() => filterDownloadHistory(history.value, historyFilter.value, historyQuery.value))
+function historyTitle(entry: DownloadHistoryEntry) {
+  return `${names[entry.type] ?? '后台任务'}${entry.label ? ` · ${entry.label}` : ''}`
+}
+function clearHistory() {
+  if (!history.value.length) return
+  if (!window.confirm('清空本机下载历史？不会删除已下载的文件。')) return
+  center.clearHistory()
+}
 const names: Record<string, string> = { installVersion: '游戏文件', installAssets: '游戏资源', installLibraries: '依赖库', installJre: 'Java 安装', installFabric: 'Fabric', installForge: 'Forge', installNeoForge: 'NeoForge', installQuilt: 'Quilt', installOptifine: 'OptiFine', installInstance: '整合包安装', installModrinthFile: 'Modrinth 下载', installCurseforgeFile: 'CurseForge 下载', exportModpack: '整合包导出', duplicateInstance: '复制实例', downloaUpdate: '软件更新' }
 function title(task: Tasks) { return names[task.type] ?? '后台任务' }
 function bytes(value: number) {
@@ -89,4 +132,7 @@ async function cancel(id: string) {
 .task-detail { font-size: 12px; color: var(--text-2); margin: 10px 0 0; }
 .task-source { overflow-wrap: anywhere; font-size: 11px; margin: 8px 0 0; }
 .task-note { font-size: 12px; margin-top: 20px; }
+.history-section { margin-top: 32px; padding-top: 22px; border-top: 1px solid var(--border-soft); }
+.history-title { margin: 0 auto 0 0; font-size: 16px; }
+.history-section .task-toolbar .ui-input { max-width: 240px; flex: 1; }
 </style>

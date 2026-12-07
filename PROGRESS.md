@@ -1,74 +1,72 @@
 # PROGRESS — 唯一当前恢复点
 
-- 目标：ACTIVE；当前规范 V1.7，按 Phase A→G 开发，历史 D0→D7 仍为真实验收关卡。
-- 时间：2026-12-07，Asia/Shanghai。
-- 版本：`0.1.0-alpha.10`（私人世界视觉完善与本地模组导入）；接管基线 `f8f4bc3ea142bf0ae271d16e043687520596c773`（工作区当时干净）。alpha.7 功能提交 `69c97a23e7fe69c8a0eb14223bfbed907f240723` 已推送；alpha.8 功能提交 `0dc5b8f9777a32e0b6676761706b50710b29130c`、alpha.9 界面修复 `8b77fd9` 已推送 main；当前alpha.10批次提交见git log。
-- 远端：https://github.com/Frees-Ling/frees-craft，PUBLIC，main。已通过 gh repo view 与 git ls-remote 核验。
-- 环境：macOS ARM64；Node v26.10.0 / pnpm 11.10.0；接管可用磁盘约 12 GiB，不执行全量重装或清理用户数据。
-- 上游：保留 vendored 工作区；固定 `60df9b32e7197a94ac3c3ed3915da2e66bed8c05` / 0.75.0 / MIT；2026-12-07 ls-remote HEAD 仍相同，许可证实际读取。构建方式为现有 pnpm 工作区/Vite/Electron。
+- 项目状态：ACTIVE
+- 当前开发规范：V1.8.1
+- 当前里程碑：CORE_DELIVERY — **PARTIAL**（可执行开发已按要求暂停）
+- 软件版本：`0.1.0-alpha.11`（VERSION 权威；已于本批同步 package 元数据）
+- 时间：2026-12-07，Asia/Shanghai
+- 仓库：https://github.com/Frees-Ling/frees-craft，PUBLIC，main
+- 本批基础：上一提交 `400cc8c`（Batch 1-2 骨架）；本批在 `main` 上继续，未改写历史。
 
-## 当前批次：私人世界视觉完善，已接续主线
+## 当前恢复点
 
-- 五个标签页已改用新 tokens/UI 组件和独立 room-detail.css：紧凑概览、状态条、成员与邀请、对齐规则表单、整包高级校验详情、全宽快照历史与可展开托管工具。
-- 普通视图收起UUID/设备ID/公钥/完整哈希；所有原有签名/同步/托管/恢复 handler保留，未改变权限和写权语义。
-- 已复查真实Electron深色五页、960宽规则表单和浅色成员页；无横向溢出。邀请只打开表单未生成；未修改规则/存档或启动服务端。
-- 主线新增实例本地JAR导入/打开mods目录，继续复用InstanceModsService。3个导入边界测试通过；合并增量18文件71测试通过，renderer类型/构建/scoped lint通过；真实文件选择与安装尚待验收。
-- 最后读到本机状态：游戏0、下载任务0、服务端stopped、手动会话failed；没有打断活动世界。SDP重复应用曾报signaling state stable，留待联机主线诊断。
+本批代码已实现、检查并提交（提交哈希以 `git log -1` 为准）。恢复开发时：
 
-## 临时界面修复已完成，接续主线
+1. `git status --short`，确认工作区干净；
+2. 读取本文件“剩余与阻塞”；
+3. 不重新调查已完成实现，直接从下一可执行任务继续。
 
-- 网格/列表旧菜单受父容器 overflow 裁切，改为 Teleport 独立浮层并根据视口定位；7项操作与删除完整可见，支持Esc/方向键。
-- 列表改固定Grid列对齐、窄窗口适配，修正搜索图标；首页最近实例和游戏卡片增加操作菜单与删除确认。
-- 3个定位测试 + 6个既有删除安全测试通过；renderer类型/构建与scoped lint通过。
-- 实际Electron：网格、列表、首页删除确认均可打开并取消；960×640菜单未裁切，列表启动列横坐标一致，实例保持4、游戏/任务均0。未删除用户数据。
-- alpha.8 Core/桌面 CI 均已通过。临时修复提交后继续主线本地模组导入、批量启禁与重复ID提示。
+## 本批已完成（CORE_DELIVERY 范围内）
 
-## alpha.8 已实现与实际验证
+### Batch 1
+- **B04 加载器升级/更换/移除**：当前加载器识别、兼容版本查询、升级、指定版本、更换、原版转换；运行中拒绝、未完成整合包事务拒绝、同族模组确认（不删模组）、Forge+OptiFine 组合保留、先安装文件后写 runtime 的失败安全顺序、安装后版本匹配刷新。Vanilla/Fabric/Forge/NeoForge/Quilt/OptiFine。
+- **整合包导出向导**：名称/作者/版本/描述/目录/客户端或服务端/文件范围/格式（MRPACK、CurseForge、离线、Packwiz）；不导出存档、令牌、设备私钥、邀请。
+- **资源包**：本地导入、真实 options.txt 启用/禁用与优先级、pack_format 兼容提示、Modrinth 更新检查/安装/旧文件替换，写入后回读校验。
+- **光影包**：导入/删除、OptiFine/Iris/Oculus 检测、真实配置切换（写前备份、失败恢复、回读校验）；无后端时明确说明不自动切换。
+- **数据包**：按世界列出/导入/删除；读取与修改 level.dat 的 DataPacks.Enabled/Disabled；运行中拒绝；隔离文件写入 + 时间戳备份 + 失败回滚；无法解析时显示未知而非伪造状态。
+- 模组系统维持既有实现，未重复开发。
 
-- 新增运行中游戏页面：事件驱动客户端列表、独立结束/强制结束确认；在运行时核对 launchId，避免旧 PID 误操作和服务端混入。
-- 新增默认游戏设置：内存模式/边界、JVM/游戏参数、窗口/全屏、隐藏/日志行为；保留表单以外设置，独立实例覆盖继续有效。
-- 新增 3 文件 / 11 测试通过；合并增量 16 文件 / 65 测试通过，runtime/renderer/Electron 类型检查通过，renderer 构建通过，新增文件 lint 0/0。
-- 两个真实原版客户端 PID32223/32471 同时就绪，经UI逐个确认结束，关闭第一个后第二个仍运行；最终本批进程全部退出。未进入世界。
-- 实际 Electron 全局日志开关修改→保存→重载持久化通过；内存设置保持；已恢复原日志偏好。
-- alpha.7 GitHub Core CI `47711105369`、Desktop checks `47711105314` 均 success（含Runtime/Renderer/Electron/秘密扫描）。
+### Java 与游戏库
+- **J04**：Java 实时使用状态（运行中、实例引用、全局默认、受管目录大小）、更新查询/下载/校验/切换、安全卸载；外部/系统 Java 仅移出列表，受管 Java 被引用或运行中拒绝删除。
+- **B07**：收藏持久化并置顶、分组持久化与筛选、自定义图标/封面（复制进实例目录）、搜索/排序。
+- **B08**：沿用进程生命周期记账的累计时长，并在详情页显示；崩溃退出同样记账。
+- **B09**：启动器目录导入前只读预览（实例、版本、加载器、同名冲突、共享目录），导入仍复用 InstanceIOService。
+- 游戏库筛选/排序补充游戏时长排序。
 
-## alpha.7 已实现（不等于全部验收通过）
+### 下载、备份与存储
+- **下载历史**：本机持久化（重启保留），状态筛选、搜索、清空；持久化来源仅保留 scheme/host/path，剥离查询参数与哈希，避免令牌泄漏。暂停仍明确为底层不支持，未伪造。
+- **自动备份**：复用 BackupService/RestoreTransaction；UI 支持开关/间隔/目标/实例与类别、保留数量、保留天数、容量上限（后两者为本批新增后端轮换）、立即备份、清单预览、恢复（冲突策略）与删除。
+- **存储清理**：真实目录统计；safe/shared/user/authority/review 分类；任务或游戏运行中拒绝；仅清理日志、旧更新包、无引用的叶子版本；符号链接不跟随；权威数据（设备身份、房间授权、快照、存档）不进入清理范围。
 
-- 统一 AGENTS/CLAUDE/PROMPT/README 当前规则、公开仓库与恢复入口；71 项功能矩阵见 `docs/FEATURE-MATRIX.md`。
-- Java 独立管理页：真实扫描/添加/验证、供应商元数据目录下载、更新查询、全局/实例偏好及上游兼容性诊断。卸载仍未实现。
-- 加载器：动态 Quilt/独立 OptiFine，创建前后端兼容核验；不显示手填未知版本，不伪造未知总量进度。新增实际游戏启动尚待验收。
-- 实例启动设置拆组件：全局继承/独立内存、参数、窗口与启动器行为；复用 XMCL 全局启动配置生成器。
-- 普通整合包中心：Modrinth 搜索/排序/分页/版本/更新说明/安装，本地文件和目录预览后导入，补齐运行依赖后才报告成功，MRPACK 导出；CurseForge/FTB 在线入口未完成。
-- 下载中心：真实全量任务、会话历史、状态筛选、取消/清除、字节速度/ETA；统一 app feed，仅活动期间轮询，活动通知驱动；暂停/通用重试/持久历史未实现。
-- 更新：默认匿名公开下载，旧 PAT 不自动复用；保留 Ed25519/SHA256，增加大小/来源/tag约束；下载纳入任务中心，取消/校验失败清理临时文件且保留旧产物。无自动安装。
-- 本地日志：复用 crash analyzer，补 JVM/认证/文件/网络线索、搜索、脱敏复制与导出，不声称确定根因。
-- 正式 Electron 启动删除 5 个非产品插件和 2 个 AI 服务入口；删除 AgentControl 24 文件/6,488 行，依赖数量不变；本地空能力配置替代远程 Flights，禁用遥测。共享依赖 DEFER 见 `docs/12-runtime-scope.md`。
-- 版本检查：VERSION 权威，check-version 可同步包元数据并拒绝 tag/输入不一致；分层 desktop CI 和秘密扫描；Release 禁止覆盖已有版本，Alpha prerelease，macOS ARM64 原生运行器。
+### 私人世界
+- **整合包自动准备**：发布/授权后自动向已认证对端共享签名清单；进入世界前 `ensureRoomInstance` 计算真实 diff，游客自动通过既有 packTransaction 拉取、校验、提交，再确认 READY；主机侧缺文件明确拒绝。
+- **主机移交**：提案、接受证书、释放、激活四步通过已认证 P2P 通道自动交换；最终快照先同步校验；手动令牌保留为高级备用；旧主机释放后停止共享旧快照。
+- **自动信令**：未实现公网信令/中继（见阻塞），继续保留手工 SDP；没有伪造自动发现。
 
-## 当前验证证据（持续补充）
+### 软件更新与发行
+- 平台/架构识别与安装包选择（Windows setup/portable、macOS dmg/zip、Linux AppImage），自动检查（既有）与可选自动下载。
+- 安装前再次 SHA-256 校验；游戏、私人世界、联机会话、整合包同步、活动任务存在时拒绝安装。
+- Windows NSIS 静默安装并退出；macOS/Linux 在校验后显示安装包，明确为手动安装，不关闭系统安全机制。
+- 签名私钥/Secret 缺失：本批**未执行正式 Release**，未生成替代信任链。
 
-- 根 `pnpm test`：18 文件 / 74 测试通过；本批上游增量 13 文件 / 54 测试通过。根 `pnpm exec tsc --noEmit` 通过。
-- Runtime/API/Electron/Renderer 类型检查通过；Renderer build 和 Electron compile 通过，verify-bundle 无 orphan helpers。
-- 更新传输与真实临时文件/开发版本：11 测试通过；Java/加载器/设置/包安装的针对测试通过；日志诊断 3 测试通过。
-- 实际 Electron 开发页 `http://localhost:3000/index.html`：Java 扫描显示完成；Modrinth 包市场真实返回 12 项与总数；无横向溢出。匿名更新真实返回“暂无公开版本”，当前软件版本正确为 alpha.7。原版1.20.1已真实到达主菜单并截图，测试进程已退出。
-- 最新主进程启动段无 AgentControl/MCP listener、Flights、Telemetry 日志；不会把这项当成全部遥测依赖清理完成。
-- 截图位于 `/tmp/frees-craft-v17-*.png`，仅本机临时证据、不提交。详细命令/限制/清理结果见 `docs/13-v17-validation.md`。
+## 当前验证证据
 
-## 首个恢复任务
+- `pnpm --prefix xmcl-runtime-api check`、`pnpm --prefix xmcl-runtime check`、`pnpm --prefix xmcl-keystone-ui check`：通过（提交前最终执行）。
+- 新增/相关单测：加载器变更 11、存储统计 5+、自动备份保留 5、下载历史 7、更新资产选择 5、数据包切换、资源包管理、Java 管理与 JavaService 共 55+34 通过；`packages/instance` 218 通过。
+- 未执行：真实游戏启动、真实跨公网双机、真实数据包游戏内、真实安装包安装、正式 Release。
 
-- 本批账户/皮肤、合法 Microsoft 配置门禁、显式单人账户选择、离线房间身份隔离、本地存档/截图面板均已实现；真实 Microsoft 登录/上传与完整本地世界操作尚待验收。
-- 设置实际验证 512/1536 MB 保存和重载通过；发现并修复路由旧实例引用/重名保存清空名称，3个服务回归通过；原有实例已恢复，本批临时实例已清理，实例数恢复4。
-- alpha.7/alpha.8 Core与Desktop CI均success；alpha.9临时修复已推送。alpha.10提交后先核对对应CI结果；签名Secret缺失不触发安装包发布。
-- 下一批先验收已接入的真实JAR导入，再补批量启禁、依赖诊断/模组更新与版本详情，继续矩阵未完成功能。B13多实例运行/停止和全局默认设置已实现并做上述真实测试，平台优先级等仍未实现。普通整合包完整真实安装/PCL-HMCL导入、新增加载器实际启动分批验证。
-- 明确下一条命令：`git status --short`，然后 `gh run list --repo Frees-Ling/frees-craft --limit 6` 检查本批提交的 CI（若尚无推送，则先完成已授权提交/推送）。不要重做接管调查。
+## 剩余与阻塞（CORE_DELIVERY）
 
-## 外部阻塞与最终未验收
+1. **正式公开发行 BLOCKED**：GitHub Secret `FREES_UPDATE_SIGNING_KEY` 未配置，本地环境也不存在；不得生成替代私钥。授权配置 Secret 后可触发 `release.yml`（版本已同步 alpha.11）。
+2. **真实自动信令 BLOCKED**：缺合法授权的信令/STUN/TURN 与第二台跨网络设备；现有手工 SDP 与自动整合包/移交可用。
+3. **最终集中验收 BLOCKED（本次按要求停止）**：真实游戏、真实多人、跨平台安装、数据包游戏内行为尚待执行。
+4. 延期功能统一见 `docs/ROADMAP-DEFERRED.md`；不参与当前里程碑完成率。
 
-- 受信任更新签名 Secret、合法 Microsoft public-client 配置、授权第三方信令/TURN、第二台跨网络真实设备、Windows x64 实机条件。
-- 多成员 session 仍需完成；房间整合包 staging/恢复事务、权威链/移交/故障恢复需最终真实多机验证。
-- 全新安装、所有声明加载器游戏启动、真实包导入/更新、Windows/macOS 升级、性能及全部 UI 状态仍未完成集中验收，禁止 COMPLETE。
+## 下一条具体开发任务（恢复时）
 
----
+- 若获得签名授权：配置 `FREES_UPDATE_SIGNING_KEY` → 推送/打 tag `v0.1.0-alpha.11` → 验证 Release、签名清单、SHA256SUMS 与匿名更新。
+- 若获得设备与信令授权：按 `docs/ROADMAP-DEFERRED.md` 的 D-SIGNAL-1 接入自动信令，并执行真实双机验收。
+- 否则：先进行真实游戏验收：B04 六种加载器切换、数据包启停、资源包/光影生效、备份恢复、私人世界自动准备与移交。
 
 # 历史记录（只作当时证据；旧恢复命令与仓库可见性不再适用）
 

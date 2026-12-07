@@ -240,7 +240,13 @@ describe('JavaService discovery', () => {
       app: {
         platform: { os: 'windows' },
         mutex: { of: () => ({ runExclusive: (action: () => Promise<unknown>) => action() }) },
-        registry: { getOrCreate: async () => ({ getGameProcesses }) },
+        registry: {
+          getOrCreate: async () => ({
+            getGameProcesses,
+            getSharedInstancesState: async () => ({ instances: [] }),
+          }),
+          get: async () => ({ globalJava: '' }),
+        },
       },
       getPath: () => 'C:\\xmcl\\jre',
       log: vi.fn(),
@@ -457,6 +463,45 @@ describe('JavaService discovery', () => {
     getGameProcesses.mockResolvedValue([{ options: { java: join(root, 'managed-runtime', 'bin', 'javaw') } }])
     await expect(service.removeJava(java, true)).rejects.toThrow('game is using it')
     expect(remove).not.toHaveBeenCalled()
+  })
+
+  it('refuses to uninstall a runtime still explicitly selected by an instance', async () => {
+    const root = '/tmp/xmcl/jre'
+    const java = join(root, 'managed-runtime', 'bin', 'java')
+    service = Object.assign(service, { getPath: () => root })
+    Object.assign(service.app.registry, {
+      getOrCreate: async () => ({
+        getGameProcesses,
+        getSharedInstancesState: async () => ({ instances: [{ path: '/profile', java }] }),
+      }),
+    })
+    await expect(service.removeJava(java, true)).rejects.toThrow('instances still use it')
+    expect(remove).not.toHaveBeenCalled()
+  })
+
+  it('reports running games, references and global default usage', async () => {
+    const root = '/tmp/xmcl/jre'
+    const java = join(root, 'managed-runtime', 'bin', 'java')
+    service = Object.assign(service, { getPath: () => root, initialize: async () => {} })
+    getGameProcesses.mockResolvedValue([{ options: { java: join(root, 'managed-runtime', 'bin', 'javaw') } }])
+    Object.assign(service.app.registry, {
+      getOrCreate: async () => ({
+        getGameProcesses,
+        getSharedInstancesState: async () => ({
+          instances: [
+            { path: '/referenced', java },
+            { path: '/other', java: '/tmp/other/bin/java' },
+          ],
+        }),
+      }),
+      get: async () => ({ globalJava: java }),
+    })
+
+    await expect(service.getJavaUsage(java)).resolves.toMatchObject({
+      running: true,
+      referencedBy: ['/referenced'],
+      globalDefault: true,
+    })
   })
 
   it('removes every cached executable belonging to an uninstalled runtime component', async () => {

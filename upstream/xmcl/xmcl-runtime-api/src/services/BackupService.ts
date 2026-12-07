@@ -25,6 +25,10 @@ export interface AutoBackupConfig {
   instancePaths: string[]
   intervalMinutes: number
   maxBackups: number
+  /** Delete auto backups older than this many days. 0 disables the age limit. */
+  maxAgeDays: number
+  /** Delete oldest auto backups until total size fits. 0 disables the size limit. Never removes the newest backup. */
+  maxSizeBytes: number
   destinationDir: string
   includeSaves: boolean
   includeConfigs: boolean

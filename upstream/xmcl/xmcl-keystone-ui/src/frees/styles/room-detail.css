@@ -487,3 +487,10 @@
     grid-template-columns: 1fr;
   }
 }
+
+.handoff-auto {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}

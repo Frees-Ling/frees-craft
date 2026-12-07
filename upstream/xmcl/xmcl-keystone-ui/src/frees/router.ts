@@ -12,6 +12,7 @@ export const router = createRouter({
     { path: '/packs', component: () => import('./pages/PacksPage.vue'), meta: { title: '整合包' } },
     { path: '/sync', component: () => import('./pages/SyncPage.vue'), meta: { title: '同步与备份' } },
     { path: '/downloads', component: () => import('./pages/DownloadsPage.vue'), meta: { title: '下载中心' } },
+    { path: '/storage', component: () => import('./pages/StoragePage.vue'), meta: { title: '备份与存储' } },
     { path: '/running', component: () => import('./pages/RunningGamesPage.vue'), meta: { title: '运行中的游戏' } },
     { path: '/settings/game', component: () => import('./pages/GlobalLaunchSettingsPage.vue'), meta: { title: '默认游戏设置' } },
     { path: '/accounts', component: () => import('./pages/AccountPage.vue'), meta: { title: '账户与皮肤' } },

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { JavaRecord } from '@xmcl/runtime-api'
-import { findJavaRuntimeUpdate, promptJavaUpdate, resolveJavaUpdatePrompt } from './javaUpdate'
+import { applyJavaRuntimeUpdate, findJavaRuntimeUpdate, promptJavaUpdate, resolveJavaUpdatePrompt } from './javaUpdate'
 
 const java = (overrides: Partial<JavaRecord> = {}): JavaRecord => ({
   path: '/jre/java-runtime-delta/bin/java',
@@ -18,6 +18,71 @@ const runtime = (displayVersion: string, runtimeUrl: string, name = 'java-runtim
   name,
   vendor: 'eclipse',
   path: '/jre/java-runtime-delta',
+})
+
+describe('applyJavaRuntimeUpdate', () => {
+  const update = {
+    vendor: 'net.adoptium.java',
+    version: 'java21',
+    majorVersion: 21,
+    runtimeUrl: 'https://example.test/21.0.6',
+  }
+
+  it('installs a separate runtime and switches the default only after verification', async () => {
+    const install = vi.fn().mockResolvedValue({ path: '/jre/new/bin/java', majorVersion: 21 })
+    const verify = vi.fn().mockResolvedValue({ majorVersion: 21 })
+    const setDefault = vi.fn().mockResolvedValue(undefined)
+
+    await expect(applyJavaRuntimeUpdate(update, install, verify, setDefault)).resolves.toBe('/jre/new/bin/java')
+    expect(install).toHaveBeenCalledExactlyOnceWith({
+      type: 'java',
+      vendor: 'net.adoptium.java',
+      version: 'java21',
+      majorVersion: 21,
+      runtimeUrl: 'https://example.test/21.0.6',
+    })
+    expect(verify).toHaveBeenCalledWith('/jre/new/bin/java')
+    expect(setDefault).toHaveBeenCalledWith('/jre/new/bin/java')
+  })
+
+  it('keeps the old default and the old runtime when installation fails', async () => {
+    const install = vi.fn().mockRejectedValue(new Error('download failed'))
+    const verify = vi.fn()
+    const setDefault = vi.fn()
+
+    await expect(applyJavaRuntimeUpdate(update, install, verify, setDefault)).rejects.toThrow('download failed')
+    expect(verify).not.toHaveBeenCalled()
+    expect(setDefault).not.toHaveBeenCalled()
+  })
+
+  it('keeps the old default when the installed Java cannot be verified', async () => {
+    const install = vi.fn().mockResolvedValue({ path: '/jre/new/bin/java', majorVersion: 21 })
+    const verify = vi.fn().mockResolvedValue(undefined)
+    const setDefault = vi.fn()
+
+    await expect(applyJavaRuntimeUpdate(update, install, verify, setDefault)).rejects.toThrow('无法验证')
+    expect(setDefault).not.toHaveBeenCalled()
+  })
+
+  it('keeps the old default when the installed major version does not match', async () => {
+    const install = vi.fn().mockResolvedValue({ path: '/jre/new/bin/java', majorVersion: 17 })
+    const verify = vi.fn().mockResolvedValue({ majorVersion: 17 })
+    const setDefault = vi.fn()
+
+    await expect(applyJavaRuntimeUpdate(update, install, verify, setDefault)).rejects.toThrow('主版本')
+    expect(setDefault).not.toHaveBeenCalled()
+  })
+
+  it('never asks the installer to replace the old runtime, so it is kept', async () => {
+    const install = vi.fn().mockResolvedValue({ path: '/jre/new/bin/java', majorVersion: 21 })
+    const verify = vi.fn().mockResolvedValue({ majorVersion: 21 })
+
+    await applyJavaRuntimeUpdate(update, install, verify, vi.fn())
+
+    const request = install.mock.calls[0][0] as Record<string, unknown>
+    expect(request).not.toHaveProperty('replaceJava')
+    expect(request).not.toHaveProperty('replaceRuntime')
+  })
 })
 
 describe('findJavaRuntimeUpdate', () => {

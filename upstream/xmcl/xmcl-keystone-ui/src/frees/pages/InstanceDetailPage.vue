@@ -15,7 +15,7 @@
         </div>
         <div v-if="menuOpen" class="ui-menu" style="position: absolute; margin-top: 54px">
           <button @click="repair">校验修复</button>
-          <button @click="exportPack">导出整合包</button>
+          <button @click="openExportWizard">导出整合包</button>
           <button class="danger" @click="deleteOpen = true">删除实例</button>
         </div>
         <p v-if="error" class="ui-error" style="margin-top: 10px">{{ error }}</p>
@@ -34,6 +34,7 @@
           <dt>Minecraft</dt><dd>{{ instance.runtime?.minecraft || instance.version || '—' }}</dd>
           <dt>加载器</dt><dd>{{ loaderName }}</dd>
           <dt>最近游玩</dt><dd>{{ instance.lastPlayedDate ? relativeTime(instance.lastPlayedDate) : '尚未游玩' }}</dd>
+          <dt>累计游玩</dt><dd>{{ instance.playtime ? formatPlaytime(instance.playtime) : '尚无记录' }}</dd>
           <dt>内存</dt><dd>{{ instance.maxMemory ? `${instance.maxMemory} MB` : '自动分配' }}</dd>
         </dl>
       </div>
@@ -42,8 +43,8 @@
         <div class="settings-actions">
           <button class="ui-btn secondary" @click="openDirectory">打开游戏目录</button>
           <button class="ui-btn secondary" @click="repair">校验游戏文件</button>
-          <button class="ui-btn secondary" @click="exportPack">导出为 MRPACK</button>
-          <button class="ui-btn secondary" @click="loaderOpen = true">更换加载器</button>
+          <button class="ui-btn secondary" @click="openExportWizard">导出整合包</button>
+          <button class="ui-btn secondary" @click="openLoaderDialog">更换加载器</button>
         </div>
       </div>
     </section>
@@ -97,8 +98,8 @@
       <div class="ui-dialog" role="dialog" aria-modal="true" aria-labelledby="loader-dialog-title">
         <div class="ui-dialog-head">
           <div>
-            <h2 id="loader-dialog-title">更换加载器</h2>
-            <p>当前：{{ loaderName }}。更换后将重新安装加载器文件；mods 目录内容不会自动清除，请手动检查兼容性。</p>
+            <h2 id="loader-dialog-title">加载器升级 / 更换</h2>
+            <p>当前：{{ loaderName }}。可升级到新版本、切换到其他加载器或转换为原版。切换前会检查游戏是否运行及未完成的整合包事务；mods 目录内容不会被自动删除。</p>
           </div>
           <button class="ui-icon-btn" aria-label="关闭" @click="loaderOpen = false">✕</button>
         </div>
@@ -116,22 +117,89 @@
           </div>
           <div v-if="loaderChoice !== 'vanilla'" class="ui-field">
             <label for="loader-version-select">版本</label>
-            <select id="loader-version-select" v-model="loaderVersion" class="ui-select">
+            <select id="loader-version-select" v-model="loaderVersion" class="ui-select" :disabled="loaderBusy">
               <option value="">选择版本…</option>
               <option v-for="v in loaderVersions" :key="v" :value="v">{{ v }}</option>
             </select>
           </div>
-          <p v-if="loaderError" class="ui-error">{{ loaderError }}</p>
+          <p v-if="loaderChoice === 'forge' && instance.runtime?.optifine" class="ui-muted" style="font-size: 12px">将保留现有 OptiFine，安装为 Forge + OptiFine 组合。</p>
+          <p v-if="loaderChoice === 'optifine' && instance.runtime?.forge" class="ui-muted" style="font-size: 12px">将保留 Forge，安装为 Forge + OptiFine 组合。</p>
+          <p v-if="loaderNeedsConfirm" class="ui-error">{{ loaderError }}</p>
+          <p v-else-if="loaderError" class="ui-error">{{ loaderError }}</p>
         </div>
         <div class="ui-dialog-actions">
-          <button class="ui-btn secondary" @click="loaderOpen = false">取消</button>
+          <button class="ui-btn secondary" :disabled="loaderBusy" @click="loaderOpen = false">取消</button>
           <button
             class="ui-btn primary"
+            :class="{ danger: loaderNeedsConfirm }"
             :disabled="loaderBusy || (loaderChoice !== 'vanilla' && !loaderVersion)"
-            @click="applyLoaderChange"
+            @click="applyLoaderChange()"
           >
-            {{ loaderBusy ? '安装中…' : '确认更换' }}
+            {{ loaderBusy ? '安装中…' : loaderNeedsConfirm ? '仍然更换' : '确认更换' }}
           </button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="exportOpen" class="ui-overlay" @click.self="exportOpen = false">
+      <div class="ui-dialog export-dialog" role="dialog" aria-modal="true" aria-labelledby="export-dialog-title">
+        <div class="ui-dialog-head">
+          <div>
+            <h2 id="export-dialog-title">导出整合包</h2>
+            <p>只导出所选范围的模组与配置。存档、账户令牌、设备私钥、房间邀请和私人认证资料不会写入整合包。</p>
+          </div>
+          <button class="ui-icon-btn" aria-label="关闭" @click="exportOpen = false">✕</button>
+        </div>
+        <div class="ui-dialog-body">
+          <div class="export-grid">
+            <div class="ui-field"><label>名称</label><input v-model="exportName" class="ui-input" maxlength="120"></div>
+            <div class="ui-field"><label>作者</label><input v-model="exportAuthor" class="ui-input" maxlength="120" placeholder="默认使用当前玩家名"></div>
+            <div class="ui-field"><label>版本号</label><input v-model="exportVersion" class="ui-input" maxlength="64" placeholder="例如 1.0.0"></div>
+          </div>
+          <div class="ui-field"><label>描述</label><textarea v-model="exportDescription" class="ui-input" rows="3" maxlength="4000" placeholder="可选；写入导出目录下的 README 说明文件。"></textarea></div>
+          <div class="ui-field">
+            <label>导出位置</label>
+            <div style="display: flex; gap: 8px">
+              <input :value="exportDirectory || '系统下载目录'" class="ui-input" readonly>
+              <button class="ui-btn secondary" type="button" @click="chooseExportDirectory">选择目录</button>
+            </div>
+          </div>
+          <div class="export-grid">
+            <div class="ui-field">
+              <label>类型</label>
+              <select v-model="exportSide" class="ui-select">
+                <option value="client">客户端</option>
+                <option value="server">服务端（不含资源包与光影）</option>
+              </select>
+            </div>
+            <div class="ui-field">
+              <label>格式</label>
+              <div class="export-checks">
+                <label><input v-model="exportFormats" type="checkbox" value="modrinth"> MRPACK</label>
+                <label><input v-model="exportFormats" type="checkbox" value="curseforge"> CurseForge ZIP</label>
+                <label><input v-model="exportFormats" type="checkbox" value="offline"> 离线整包</label>
+                <label><input v-model="exportFormats" type="checkbox" value="packwiz"> Packwiz</label>
+              </div>
+            </div>
+          </div>
+          <div class="ui-field">
+            <label>文件范围</label>
+            <div class="export-checks">
+              <label><input v-model="exportInclude.mods" type="checkbox"> 模组</label>
+              <label><input v-model="exportInclude.config" type="checkbox"> 配置</label>
+              <label><input v-model="exportInclude.resourcepacks" type="checkbox"> 资源包</label>
+              <label><input v-model="exportInclude.shaderpacks" type="checkbox"> 光影</label>
+              <label><input v-model="exportInclude.datapacks" type="checkbox"> 数据包</label>
+              <label><input v-model="exportInclude.scripts" type="checkbox"> 脚本</label>
+              <label><input v-model="exportInclude.structures" type="checkbox"> 结构</label>
+            </div>
+          </div>
+          <p class="ui-note" style="font-size: 11.5px">无法再分发的文件会被导出器跳过；服务端类型会自动排除资源包和光影目录。描述不会写入标准整合包清单，而是另存为同目录 README 文件。</p>
+          <p v-if="exportError" class="ui-error">{{ exportError }}</p>
+        </div>
+        <div class="ui-dialog-actions">
+          <button class="ui-btn secondary" :disabled="exportBusy" @click="exportOpen = false">取消</button>
+          <button class="ui-btn primary" :disabled="exportBusy || !exportFormats.length" @click="applyExport">{{ exportBusy ? '导出中…' : '开始导出' }}</button>
         </div>
       </div>
     </div>
@@ -196,30 +264,87 @@ const menuOpen = ref(false)
 const error = ref('')
 const message = ref('')
 const deleteOpen = ref(false)
+type LoaderName = 'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt' | 'optifine'
 const loaderOpen = ref(false)
-const loaderChoice = ref<'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt' | 'optifine'>('fabric')
+const loaderChoice = ref<LoaderName>('fabric')
 const loaderVersion = ref('')
 const loaderVersions = ref<string[]>([])
 const loaderBusy = ref(false)
 const loaderError = ref('')
+const loaderNeedsConfirm = ref(false)
 
-watch([loaderOpen, loaderChoice], async ([open]) => {
-  if (!open) return
+function activeLoader(): LoaderName {
+  const runtime = instance.value?.runtime
+  if (!runtime) return 'vanilla'
+  if (runtime.forge) return 'forge'
+  if (runtime.neoForged) return 'neoforge'
+  if (runtime.fabricLoader) return 'fabric'
+  if (runtime.quiltLoader) return 'quilt'
+  if (runtime.optifine) return 'optifine'
+  return 'vanilla'
+}
+
+function activeLoaderVersion(loader: LoaderName) {
+  const runtime = instance.value?.runtime
+  if (!runtime) return ''
+  if (loader === 'forge') return runtime.forge ?? ''
+  if (loader === 'neoforge') return runtime.neoForged ?? ''
+  if (loader === 'fabric') return runtime.fabricLoader ?? ''
+  if (loader === 'quilt') return runtime.quiltLoader ?? ''
+  if (loader === 'optifine') return runtime.optifine ?? ''
+  return ''
+}
+
+let loaderRequest = 0
+
+async function loadLoaderVersions(choice: LoaderName) {
+  const request = ++loaderRequest
+  loaderNeedsConfirm.value = false
   loaderError.value = ''
   loaderVersions.value = []
   loaderVersion.value = ''
-  if (loaderChoice.value === 'vanilla') return
+  if (choice === 'vanilla') return
   const minecraft = instance.value?.runtime?.minecraft
-  if (!minecraft) return
-  try {
-    loaderVersions.value = await frees.getInstanceLoaderVersions(minecraft, loaderChoice.value as any)
-    if (loaderVersions.value[0]) loaderVersion.value = loaderVersions.value[0]
-  } catch (e: any) {
-    loaderError.value = e?.message ?? String(e)
+  if (!minecraft) {
+    loaderError.value = '该实例缺少 Minecraft 版本信息，无法查询加载器。'
+    return
   }
+  try {
+    const versions = await frees.getInstanceLoaderVersions(minecraft, choice as any)
+    if (request !== loaderRequest) return
+    loaderVersions.value = versions
+    const currentVersion = activeLoaderVersion(choice)
+    if (currentVersion && versions.includes(currentVersion)) loaderVersion.value = currentVersion
+    else if (versions[0]) loaderVersion.value = versions[0]
+    if (!versions.length) loaderError.value = `没有找到适用于 ${minecraft} 的 ${choice} 版本。`
+  } catch (e: any) {
+    if (request !== loaderRequest) return
+    loaderError.value = formatLoaderError(e?.message ?? String(e))
+  }
+}
+
+function openLoaderDialog() {
+  loaderNeedsConfirm.value = false
+  loaderError.value = ''
+  loaderOpen.value = true
+  loaderChoice.value = activeLoader()
+  void loadLoaderVersions(loaderChoice.value)
+}
+
+watch(loaderChoice, (choice) => {
+  if (loaderOpen.value) void loadLoaderVersions(choice)
 })
 
-async function applyLoaderChange() {
+function formatLoaderError(raw: string) {
+  if (raw.includes('loader_change_instance_running')) return '该实例正在运行，请先退出游戏再更换加载器。'
+  if (raw.includes('loader_version_incompatible')) return '该加载器版本不支持当前 Minecraft 版本。'
+  if (raw.includes('loader_version_invalid')) return '加载器版本格式无效。'
+  if (raw.includes('loader_minecraft_version_missing')) return '实例缺少 Minecraft 版本信息，无法更换加载器。'
+  if (raw.includes('pack_transaction_pending') || raw.includes('pending')) return '该实例有未完成的整合包事务，请稍后重试。'
+  return raw
+}
+
+async function applyLoaderChange(confirmMods = false) {
   if (!instance.value) return
   loaderBusy.value = true
   loaderError.value = ''
@@ -227,11 +352,18 @@ async function applyLoaderChange() {
     await frees.updateInstanceLoader(instance.value.path, {
       name: loaderChoice.value,
       version: loaderChoice.value === 'vanilla' ? undefined : loaderVersion.value,
-    })
+    }, { confirmMods: confirmMods || loaderNeedsConfirm.value })
     loaderOpen.value = false
     message.value = `加载器已更换为 ${loaderChoice.value === 'vanilla' ? '原版' : `${loaderChoice.value} ${loaderVersion.value}`}。`
   } catch (e: any) {
-    loaderError.value = e?.message ?? String(e)
+    const raw = e?.message ?? String(e)
+    const mods = /^loader_change_mods_confirmation_required:(\d+)/.exec(raw)
+    if (mods) {
+      loaderNeedsConfirm.value = true
+      loaderError.value = `该实例已有 ${mods[1]} 个模组。切换到其他加载器后它们可能无法使用，Frees Craft 不会自动删除模组。请确认继续。`
+    } else {
+      loaderError.value = formatLoaderError(raw)
+    }
   } finally {
     loaderBusy.value = false
   }
@@ -251,17 +383,26 @@ const loaderName = computed(() => {
   const i = instance.value
   if (!i) return ''
   const runtime = i.runtime ?? i
-  if (runtime.forge) return `Forge ${runtime.forge}`
-  if (runtime.neoForged) return `NeoForge ${runtime.neoForged}`
-  if (runtime.fabricLoader) return `Fabric ${runtime.fabricLoader}`
-  if (runtime.quiltLoader) return `Quilt ${runtime.quiltLoader}`
-  if (runtime.optifine) return `OptiFine ${runtime.optifine}`
-  return '原版'
+  const parts: string[] = []
+  if (runtime.forge) parts.push(`Forge ${runtime.forge}`)
+  else if (runtime.neoForged) parts.push(`NeoForge ${runtime.neoForged}`)
+  else if (runtime.fabricLoader) parts.push(`Fabric ${runtime.fabricLoader}`)
+  else if (runtime.quiltLoader) parts.push(`Quilt ${runtime.quiltLoader}`)
+  if (runtime.optifine) parts.push(`OptiFine ${runtime.optifine}`)
+  return parts.length ? parts.join(' + ') : '原版'
 })
 function relativeTime(value: number) {
   const delta = Date.now() - value
   if (delta < 86_400_000) return `${Math.max(1, Math.floor(delta / 3_600_000))} 小时前`
   return `${Math.floor(delta / 86_400_000)} 天前`
+}
+
+function formatPlaytime(ms: number) {
+  const h = Math.floor(ms / 3_600_000)
+  const m = Math.floor((ms % 3_600_000) / 60_000)
+  if (h > 0) return `${h} 小时 ${m} 分`
+  if (m > 0) return `${m} 分钟`
+  return '< 1 分钟'
 }
 
 async function launch() {
@@ -291,13 +432,74 @@ async function repair() {
     error.value = e?.message ?? String(e)
   }
 }
-async function exportPack() {
+type ExportFormat = 'modrinth' | 'curseforge' | 'offline' | 'packwiz'
+const exportOpen = ref(false)
+const exportBusy = ref(false)
+const exportError = ref('')
+const exportName = ref('')
+const exportAuthor = ref('')
+const exportVersion = ref('')
+const exportDescription = ref('')
+const exportDirectory = ref('')
+const exportSide = ref<'client' | 'server'>('client')
+const exportFormats = ref<ExportFormat[]>(['modrinth'])
+const exportInclude = ref({ mods: true, config: true, resourcepacks: true, shaderpacks: true, datapacks: true, scripts: true, structures: true })
+
+function openExportWizard() {
   if (!instance.value) return
+  exportName.value = instance.value.name || 'Frees Craft Instance'
+  exportAuthor.value = ''
+  exportVersion.value = instance.value.version || '1.0.0'
+  exportDescription.value = ''
+  exportDirectory.value = ''
+  exportSide.value = 'client'
+  exportFormats.value = ['modrinth']
+  exportInclude.value = { mods: true, config: true, resourcepacks: true, shaderpacks: true, datapacks: true, scripts: true, structures: true }
+  exportError.value = ''
+  exportOpen.value = true
+}
+
+async function chooseExportDirectory() {
+  const result = await windowController.showOpenDialog({ title: '选择导出位置', properties: ['openDirectory', 'createDirectory'] })
+  if (result.canceled || !result.filePaths[0]) return
+  exportDirectory.value = result.filePaths[0]
+}
+
+async function applyExport() {
+  if (!instance.value || exportBusy.value) return
+  if (!exportFormats.value.length) {
+    exportError.value = '请至少选择一种导出格式。'
+    return
+  }
+  exportBusy.value = true
+  exportError.value = ''
   try {
-    const result = await frees.exportModpack(instance.value.path)
-    message.value = result.path ? `已导出：${result.path}` : '没有可导出的文件。'
+    const result = await frees.exportModpack(instance.value.path, {
+      name: exportName.value,
+      author: exportAuthor.value || undefined,
+      version: exportVersion.value,
+      description: exportDescription.value,
+      destinationDirectory: exportDirectory.value || undefined,
+      side: exportSide.value,
+      formats: exportFormats.value,
+      include: exportInclude.value,
+    })
+    exportOpen.value = false
+    if (result.path) {
+      message.value = `已导出 ${result.paths.length} 个文件：${result.paths.join('、')}${result.skipped ? `；跳过 ${result.skipped} 个文件` : ''}${result.descriptionPath ? `；说明写入 ${result.descriptionPath}` : ''}`
+    } else {
+      message.value = `没有生成导出文件${result.skipped ? `；跳过 ${result.skipped} 个文件` : ''}。`
+    }
   } catch (e: any) {
-    error.value = e?.message ?? String(e)
+    const raw = e?.message ?? String(e)
+    exportError.value =
+      raw.includes('modpack_export_empty') ? '按当前文件范围没有可导出的内容。'
+        : raw.includes('modpack_version_invalid') ? '版本号只能包含字母、数字和 . _ + -。'
+          : raw.includes('modpack_name_invalid') ? '名称过长。'
+            : raw.includes('modpack_description_too_long') ? '描述过长（最多 4000 字）。'
+              : raw
+  } finally {
+    exportBusy.value = false
   }
 }
 async function removeInstance() {
@@ -371,5 +573,10 @@ watch(() => instance.value?.path, async (target) => {
 .settings-actions { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .logs-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
 .log-view { margin: 0; padding: 14px; min-height: 340px; max-height: 60vh; overflow: auto; border: 1px solid var(--border-soft); border-radius: var(--radius-lg); background: var(--bg-window); color: var(--text-2); font: 11.5px/1.6 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
+.export-dialog { width: min(640px, calc(100vw - 32px)); }
+.export-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+.export-checks { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 12.5px; color: var(--text-2); }
+.export-checks label { display: inline-flex; align-items: center; gap: 6px; }
+.export-dialog textarea.ui-input { resize: vertical; min-height: 68px; font: inherit; padding: 8px 10px; }
 @media (max-width: 760px) { .detail-hero { grid-template-columns: 1fr; } .detail-art { min-height: 150px; } }
 </style>

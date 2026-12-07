@@ -1,7 +1,7 @@
 <template>
   <div>
     <div class="ui-page-head">
-      <div><h1>Java 管理</h1><p>扫描本机运行环境，或从可信元数据目录安装适合当前设备的 Java。</p></div>
+      <div><h1>Java 管理</h1><p>扫描本机运行环境，或从可信元数据目录安装适合当前设备的 Java。卸载前会检查实例引用与运行中的游戏。</p></div>
       <div class="ui-page-actions">
         <button class="ui-btn secondary" :disabled="busy" @click="run(scan)">扫描本机</button>
         <button class="ui-btn secondary" :disabled="busy" @click="run(browse)">添加 Java</button>
@@ -26,8 +26,26 @@
     <div v-else-if="!all.length" class="ui-empty"><h3>尚未发现 Java</h3><p>扫描本机、手动选择 java 可执行文件，或打开下载目录。</p></div>
     <div v-else class="java-list">
       <article v-for="java in all" :key="java.path" class="ui-card pad java-runtime">
-        <div><strong>Java {{ java.version }}</strong> <span class="ui-chip" :class="{ brand: java.valid }">{{ java.valid ? '可用' : '路径无效' }}</span><p class="ui-muted">{{ java.arch || '架构待扫描' }} · {{ java.installVendor || (java.isInternal ? '启动器管理' : '本机安装') }}</p><p class="java-path ui-mono">{{ java.path }}</p></div>
-        <div class="java-actions"><button class="ui-btn ghost" :disabled="busy" @click="run(() => validate(java.path))">验证路径</button><button v-if="java.isInternal" class="ui-btn ghost" :disabled="busy" @click="run(() => checkUpdate(java))">检查更新</button></div>
+        <div class="java-info">
+          <div class="java-title">
+            <strong>Java {{ java.version }}</strong>
+            <span class="ui-chip" :class="{ brand: java.valid }">{{ java.valid ? '可用' : '路径无效' }}</span>
+            <span class="ui-chip" :class="{ brand: java.isInternal }">{{ describeJavaOrigin(java) }}</span>
+            <span v-if="usageOf(java.path)?.globalDefault" class="ui-chip brand">全局默认</span>
+            <span v-if="usageOf(java.path)?.running" class="ui-chip warning">游戏运行中</span>
+          </div>
+          <p class="ui-muted">架构：{{ java.arch || '未知' }} · 供应商：{{ java.installVendor || (java.isInternal ? 'Frees Craft' : '未知') }}</p>
+          <p class="java-path ui-mono">{{ java.path }}</p>
+          <p class="ui-muted">占用空间：{{ formatJavaSize(usageOf(java.path)?.size) }}<span v-if="recommendedFor(java.path).length"> · 推荐给 {{ recommendedFor(java.path).join('、') }}</span><span v-else> · 暂无推荐</span></p>
+          <p class="ui-muted">实例引用：{{ referencesOf(java.path) }}</p>
+          <p v-if="usageErrors[java.path]" class="ui-error">无法读取使用状态：{{ usageErrors[java.path] }}</p>
+        </div>
+        <div class="java-actions">
+          <button class="ui-btn ghost" :disabled="busy" @click="run(() => validate(java.path))">验证路径</button>
+          <button class="ui-btn ghost" :disabled="busy || !java.valid || usageOf(java.path)?.globalDefault" @click="run(() => setDefault(java))">设为默认</button>
+          <button v-if="java.isInternal" class="ui-btn ghost" :disabled="busy" @click="run(() => checkUpdate(java))">检查更新</button>
+          <button class="ui-btn ghost danger" :disabled="busy" @click="requestRemove(java)">{{ java.isInternal ? '卸载' : '移除' }}</button>
+        </div>
       </article>
     </div>
 
@@ -41,17 +59,46 @@
         <div v-for="runtime in vendor.versions" :key="runtime.runtimeUrl" class="java-build"><div><strong>{{ runtime.displayVersion }}</strong><span class="ui-muted"> {{ runtime.name }} · {{ runtime.releaseTime?.slice(0, 10) }}</span></div><button class="ui-btn secondary" :disabled="installing.has(runtime.runtimeUrl)" @click="install(vendor.id, runtime)">{{ installing.has(runtime.runtimeUrl) ? '安装中…' : '安装' }}</button></div>
       </div>
     </section>
+
+    <div v-if="removal" class="ui-overlay" @click.self="!busy && (removal = undefined)">
+      <div class="ui-dialog" role="dialog" aria-modal="true" aria-labelledby="java-removal-title">
+        <div class="ui-dialog-head"><h2 id="java-removal-title">{{ removal.kind === 'delete-managed' ? '卸载受管 Java？' : '从列表移除 Java？' }}</h2></div>
+        <div class="ui-dialog-body">
+          <p>Java {{ removal.java.version }} · {{ removal.java.path }}</p>
+          <p v-if="removal.kind === 'delete-managed'" class="ui-muted">将从磁盘删除 Frees Craft 管理的运行环境目录（占用 {{ formatJavaSize(usageOf(removal.java.path)?.size) }}）。此操作无法撤销，但不会影响本机其他 Java。</p>
+          <p v-else class="ui-muted">仅从管理列表移除，不会删除磁盘上的 Java。本机安装或手动添加的 Java 保持原样。</p>
+        </div>
+        <div class="ui-dialog-actions">
+          <button class="ui-btn secondary" :disabled="busy" @click="removal = undefined">取消</button>
+          <button class="ui-btn primary" :disabled="busy" @click="run(confirmRemove)">{{ busy ? '处理中…' : (removal.kind === 'delete-managed' ? '确认卸载' : '确认移除') }}</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="updateTarget" class="ui-overlay" @click.self="!busy && (updateTarget = undefined)">
+      <div class="ui-dialog" role="dialog" aria-modal="true" aria-labelledby="java-update-title">
+        <div class="ui-dialog-head"><h2 id="java-update-title">更新 Java？</h2></div>
+        <div class="ui-dialog-body">
+          <p>Java {{ updateTarget.java.version }} 可更新至 {{ updateTarget.update.displayVersion }}。</p>
+          <p class="ui-muted">安装并验证成功后会切换全局默认 Java；旧版本会保留，不会自动删除，仍引用旧版本的实例不受影响。</p>
+        </div>
+        <div class="ui-dialog-actions">
+          <button class="ui-btn secondary" :disabled="busy" @click="updateTarget = undefined">取消</button>
+          <button class="ui-btn primary" :disabled="busy" @click="run(confirmUpdate)">{{ busy ? '正在更新…' : '下载并切换' }}</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { BaseServiceKey, InstanceServiceKey, InstanceState, JavaServiceKey, JavaState, LocalVersions, Settings, VersionInstallServiceKey, VersionServiceKey, findMatchedVersion, type JavaRecord } from '@xmcl/runtime-api'
+import { BaseServiceKey, InstanceServiceKey, InstanceState, JavaServiceKey, JavaState, LocalVersions, Settings, VersionInstallServiceKey, VersionServiceKey, findMatchedVersion, getAutoSelectedJava, type JavaRecord, type JavaUsage } from '@xmcl/runtime-api'
 import { useService } from '@/composables/service'
 import { useState } from '@/composables/syncableState'
 import { useJavaInstallerCatalog, type JavaInstallerRuntime } from '@/composables/javaInstallerCatalog'
-import { findJavaRuntimeUpdate } from '@/composables/javaUpdate'
-import { describeJavaCompatibility } from '../composables/javaManagement'
+import { applyJavaRuntimeUpdate, findJavaRuntimeUpdate, type JavaRuntimeUpdate } from '@/composables/javaUpdate'
+import { decideJavaRemoval, describeJavaCompatibility, describeJavaOrigin, formatJavaSize, removeJavaWithDecision } from '../composables/javaManagement'
 
 const javaService = useService(JavaServiceKey)
 const installer = useService(VersionInstallServiceKey)
@@ -71,6 +118,11 @@ const error = ref(''), message = ref(''), busy = ref(false)
 const showCatalog = ref(false)
 const installing = ref(new Set<string>())
 const diagnostic = ref(''), diagnosticError = ref(''), diagnosing = ref(false)
+const usage = ref<Record<string, JavaUsage>>({})
+const usageErrors = ref<Record<string, string>>({})
+const removal = ref<{ java: JavaRecord; kind: 'delete-managed' | 'remove-record' }>()
+const updateTarget = ref<{ java: JavaRecord; update: JavaRuntimeUpdate }>()
+const javaVendors = ['net.minecraft.java', 'net.adoptium.java', 'com.azul.java', 'com.ibm.java']
 const catalog = useJavaInstallerCatalog(installer, [
   { uid: 'net.minecraft.java', title: 'Mojang', icon: '' },
   { uid: 'net.adoptium.java', title: 'Adoptium', icon: '' },
@@ -78,16 +130,53 @@ const catalog = useJavaInstallerCatalog(installer, [
   { uid: 'com.ibm.java', title: 'IBM Semeru', icon: '' },
 ])
 const describeError = (e: unknown) => e instanceof Error ? e.message : String(e)
+const usageOf = (path: string) => usage.value[path]
+const instanceLabel = (path: string) => instances.value.find(target => target.path === path)?.name || path
+const referencesOf = (path: string) => {
+  const references = usage.value[path]?.referencedBy ?? []
+  if (!references.length) return '无'
+  return references.map(instanceLabel).join('、')
+}
+const recommendations = computed(() => {
+  const result = new Map<string, string[]>()
+  for (const target of instances.value) {
+    const auto = getAutoSelectedJava(all.value, target.runtime?.minecraft || target.version, target.runtime?.forge, undefined, target.java || settings.value?.globalJava || '')
+    if (!auto.java?.path) continue
+    const names = result.get(auto.java.path) ?? []
+    names.push(target.name)
+    result.set(auto.java.path, names)
+  }
+  return result
+})
+const recommendedFor = (path: string) => recommendations.value.get(path) ?? []
+async function loadUsages() {
+  const entries = await Promise.all(all.value.map(async (java) => {
+    try {
+      return [java.path, await javaService.getJavaUsage(java.path)] as const
+    } catch (e) {
+      return [java.path, describeError(e)] as const
+    }
+  }))
+  const next: Record<string, JavaUsage> = {}
+  const nextErrors: Record<string, string> = {}
+  for (const [path, value] of entries) {
+    if (typeof value === 'string') nextErrors[path] = value
+    else next[path] = value
+  }
+  usage.value = next
+  usageErrors.value = nextErrors
+}
 async function run(action: () => Promise<unknown>) {
   if (busy.value) return
   busy.value = true; error.value = ''; message.value = ''
   try { await action() } catch (e) { error.value = describeError(e) } finally { busy.value = false }
 }
-async function scan() { await javaService.refreshLocalJava(true); message.value = '本机扫描完成。' }
+async function scan() { await javaService.refreshLocalJava(true); message.value = '本机扫描完成。'; await loadUsages() }
 async function validate(path: string) {
   const java = await javaService.resolveJava(path)
   if (!java) throw new Error('无法运行此 Java，请检查可执行文件、权限和系统架构。')
   message.value = `已验证 Java ${java.version}`
+  return java
 }
 async function browse() {
   const result = await windowController.showOpenDialog({ title: '选择 Java 可执行文件（java 或 java.exe）', properties: ['openFile'] })
@@ -101,7 +190,15 @@ async function setPreference(path: string) {
     else if (settings.value) await settings.value.globalJavaSet(path)
     else throw new Error('全局配置尚未加载，请稍后重试。')
     message.value = 'Java 偏好已保存。'
+    await loadUsages()
   })
+}
+async function setDefault(java: JavaRecord) {
+  if (!settings.value) throw new Error('全局配置尚未加载，请稍后重试。')
+  await validate(java.path)
+  await settings.value.globalJavaSet(java.path)
+  message.value = `已将 Java ${java.version} 设为全局默认。`
+  await loadUsages()
 }
 async function loadCatalog() { showCatalog.value = true; await catalog.reload(true, true) }
 async function install(vendor: string, runtime: JavaInstallerRuntime) {
@@ -110,14 +207,66 @@ async function install(vendor: string, runtime: JavaInstallerRuntime) {
   try {
     const java = await installer.install({ type: 'java', vendor, version: runtime.version, metadataSha256: runtime.sha256, runtimeUrl: runtime.runtimeUrl })
     message.value = `Java ${java.version} 安装完成。现有游戏配置保持不变，可在上方选择运行环境。`
+    await loadUsages()
   } catch (e) { error.value = describeError(e) } finally {
     const pending = new Set(installing.value); pending.delete(runtime.runtimeUrl); installing.value = pending
   }
 }
 async function checkUpdate(java: JavaRecord) {
-  const update = await findJavaRuntimeUpdate(java, ['net.minecraft.java', 'net.adoptium.java', 'com.azul.java', 'com.ibm.java'], installer.getJavaRuntimes)
-  message.value = update ? `Java ${java.version} 可更新至 ${update.displayVersion}。请在下载目录安装新版本，再切换偏好；原运行环境会保留。` : `Java ${java.version} 未发现同供应商的更新。`
-  if (update) await loadCatalog()
+  const update = await findJavaRuntimeUpdate(java, javaVendors, installer.getJavaRuntimes)
+  if (!update) {
+    message.value = `Java ${java.version} 未发现同供应商的更新。`
+    return
+  }
+  updateTarget.value = { java, update }
+}
+async function confirmUpdate() {
+  const target = updateTarget.value
+  if (!target) return
+  await applyJavaRuntimeUpdate(
+    target.update,
+    request => installer.install(request),
+    async (path) => {
+      const resolved = await javaService.resolveJava(path)
+      return resolved ? { majorVersion: resolved.majorVersion } : undefined
+    },
+    async (path) => {
+      if (!settings.value) throw new Error('全局配置尚未加载，请稍后重试。')
+      await settings.value.globalJavaSet(path)
+    },
+  )
+  updateTarget.value = undefined
+  message.value = `Java ${target.java.version} 已更新至 ${target.update.displayVersion} 并设为全局默认；旧版本已保留。`
+  await javaService.refreshLocalJava(true)
+  await loadUsages()
+}
+async function requestRemove(java: JavaRecord) {
+  error.value = ''; message.value = ''
+  try {
+    const info = await javaService.getJavaUsage(java.path)
+    usage.value = { ...usage.value, [java.path]: info }
+    const decision = decideJavaRemoval(java, {
+      ...info,
+      referencedBy: info.referencedBy.map(instanceLabel),
+    })
+    if (decision.kind === 'blocked') {
+      error.value = decision.reason
+      return
+    }
+    removal.value = { java, kind: decision.kind }
+  } catch (e) { error.value = describeError(e) }
+}
+async function confirmRemove() {
+  const target = removal.value
+  if (!target) return
+  const info = usage.value[target.java.path]
+  await removeJavaWithDecision(target.java, info ?? { unavailable: true }, (path, uninstall) => javaService.removeJava(path, uninstall))
+  removal.value = undefined
+  message.value = target.kind === 'delete-managed'
+    ? '已删除 Frees Craft 管理的 Java 目录并从列表移除。'
+    : '已从管理列表移除，磁盘上的 Java 未被删除。'
+  if (target.kind === 'delete-managed') await javaService.refreshLocalJava(true)
+  await loadUsages()
 }
 let diagnosisGeneration = 0
 watch([instance, selectedPath, all, () => settings.value?.globalJava, () => versions.value?.local], async () => {
@@ -133,6 +282,7 @@ watch([instance, selectedPath, all, () => settings.value?.globalJava, () => vers
   } catch (e) { if (generation === diagnosisGeneration) diagnosticError.value = describeError(e) }
   finally { if (generation === diagnosisGeneration) diagnosing.value = false }
 }, { immediate: true })
+watch(() => all.value.map(java => java.path).join('\n'), () => { void loadUsages() }, { immediate: true })
 </script>
 
 <style scoped>
@@ -145,11 +295,12 @@ watch([instance, selectedPath, all, () => settings.value?.globalJava, () => vers
 .java-runtime, .java-build { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .java-runtime > div:first-child { min-width: 0; }
 .java-runtime p { margin: 8px 0 0; }
+.java-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .java-path { overflow-wrap: anywhere; font-size: 12px; }
-.java-actions { display: flex; flex-shrink: 0; }
+.java-actions { display: flex; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; }
 .java-catalog { margin-top: 28px; }
 .java-vendor { margin-bottom: 12px; }
 .java-build { padding: 12px 0; border-bottom: 1px solid var(--border); }
 .java-build:last-child { border: 0; }
-@media (max-width: 1000px) { .java-runtime { align-items: flex-start; flex-direction: column; } }
+@media (max-width: 1000px) { .java-runtime { align-items: flex-start; flex-direction: column; } .java-actions { justify-content: flex-start; } }
 </style>

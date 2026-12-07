@@ -112,6 +112,53 @@ export interface JavaUpdatePromptPayload {
   nextVersion: string
 }
 
+export interface JavaRuntimeUpdateInstallRequest {
+  type: 'java'
+  vendor: string
+  version: string
+  majorVersion?: number
+  runtimeUrl: string
+}
+
+export interface JavaRuntimeUpdateInstalled {
+  path: string
+  majorVersion?: number
+}
+
+/**
+ * Install a Java update as a separate runtime, verify it, then switch the
+ * default. The old runtime is intentionally never passed as `replaceJava`, so
+ * it stays installed until the user explicitly removes it.
+ */
+export async function applyJavaRuntimeUpdate(
+  update: Pick<JavaRuntimeUpdate, 'vendor' | 'version' | 'majorVersion' | 'runtimeUrl'>,
+  install: (request: JavaRuntimeUpdateInstallRequest) => Promise<JavaRuntimeUpdateInstalled>,
+  verify: (path: string) => Promise<{ majorVersion: number } | undefined>,
+  setDefault: (path: string) => Promise<unknown>,
+): Promise<string> {
+  const installed = await install({
+    type: 'java',
+    vendor: update.vendor,
+    version: update.version,
+    majorVersion: update.majorVersion,
+    runtimeUrl: update.runtimeUrl,
+  })
+  if (!installed?.path) {
+    throw new Error('Java 安装未返回可执行文件，原默认 Java 保持不变。')
+  }
+  const verified = await verify(installed.path)
+  if (!verified) {
+    throw new Error('新安装的 Java 无法验证，原默认 Java 保持不变。')
+  }
+  if (update.majorVersion && verified.majorVersion !== update.majorVersion) {
+    throw new Error(
+      `新安装的 Java 主版本为 ${verified.majorVersion}，与目标 ${update.majorVersion} 不符，未切换默认 Java。`,
+    )
+  }
+  await setDefault(installed.path)
+  return installed.path
+}
+
 type PromptWaiter = {
   resolve(update: boolean): void
   signal: AbortSignal

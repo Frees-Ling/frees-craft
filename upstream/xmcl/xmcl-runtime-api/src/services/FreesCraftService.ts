@@ -189,6 +189,80 @@ export interface FreesCraftTaskSummary {
   error: string
 }
 
+export interface FreesCraftExportModpackOptions {
+  /** Pack display name. Defaults to the instance name. */
+  name?: string
+  author?: string
+  version?: string
+  description?: string
+  /** Directory the archive is written to. Defaults to the system downloads folder. */
+  destinationDirectory?: string
+  /** `client` keeps every selected category; `server` drops client-only overrides. */
+  side?: 'client' | 'server'
+  formats?: Array<'modrinth' | 'curseforge' | 'offline' | 'packwiz'>
+  include?: {
+    mods?: boolean
+    config?: boolean
+    resourcepacks?: boolean
+    shaderpacks?: boolean
+    datapacks?: boolean
+    scripts?: boolean
+    structures?: boolean
+  }
+}
+
+export interface FreesCraftExportModpackResult {
+  /** Primary archive for the first requested format. */
+  path?: string
+  paths: string[]
+  skipped: number
+  /** Sidecar description/readme path when a description was provided. */
+  descriptionPath?: string
+}
+
+export type FreesCraftStorageMode = 'safe' | 'shared' | 'user' | 'authority' | 'review'
+
+export interface FreesCraftStorageCategory {
+  id: string
+  label: string
+  path: string
+  bytes: number
+  files: number
+  /** `safe` may be cleaned; `shared`/`user` are only reported; `authority` is protected. */
+  mode: FreesCraftStorageMode
+  /** Bytes a cleanup can actually free for this category. */
+  cleanableBytes: number
+  description: string
+}
+
+export interface FreesCraftStorageUsage {
+  categories: FreesCraftStorageCategory[]
+  totalBytes: number
+  cleanableBytes: number
+  orphanVersions: string[]
+  computedAt: string
+}
+
+export interface FreesCraftStorageCleanupResult {
+  removedBytes: number
+  removedFiles: number
+  categories: string[]
+  orphanVersions: string[]
+  skipped: string[]
+}
+
+export interface FreesCraftLauncherPreview {
+  instances: Array<{
+    name: string
+    path: string
+    minecraft: string
+    loader: string
+    /** True when an instance with the same folder name already exists. */
+    collides: boolean
+  }>
+  shared: { assets: boolean, libraries: boolean, versions: boolean, jre: boolean }
+}
+
 export interface FreesCraftModHit {
   projectId: string
   slug: string
@@ -405,6 +479,13 @@ export interface FreesCraftService {
     loader: FreesCraftPackSummary['loader'],
   ): Promise<FreesCraftPackPublishResult>
   diffPack(roomId: string, instancePath: string): Promise<FreesCraftPackDiff>
+  /**
+   * Ensure the instance matches the signed room pack before entering. An
+   * authenticated guest automatically pulls and commits missing files; the
+   * call rejects with `pack_sync_requires_host` when only the host can supply
+   * them. Never returns a partially synced environment.
+   */
+  ensureRoomInstance(roomId: string, instancePath: string): Promise<FreesCraftPackDiff>
   /** Advertise the signed latest pack and its files to the authenticated peer. */
   preparePackTransfer(roomId: string, instancePath: string): Promise<FreesCraftPackSummary>
   /** Pull missing/outdated pack files from the authenticated host over the peer channel. */
@@ -420,8 +501,17 @@ export interface FreesCraftService {
     loader: { name: 'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt' | 'optifine'; version?: string },
   ): Promise<string>
   getInstanceLoaderVersions(minecraft: string, loader: 'fabric' | 'forge' | 'neoforge' | 'quilt' | 'optifine'): Promise<string[]>
-  /** Change or remove a loader on an existing instance. Pass name 'vanilla' to remove the loader. */
-  updateInstanceLoader(instancePath: string, loader: { name: 'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt' | 'optifine'; version?: string }): Promise<void>
+  /**
+   * Change, upgrade or remove a loader on an existing instance. Pass name
+   * 'vanilla' to remove the loader. When installed mods belong to a different
+   * loader family the call rejects with `loader_change_mods_confirmation_required:<n>`
+   * unless `options.confirmMods` is true; mods are never deleted automatically.
+   */
+  updateInstanceLoader(
+    instancePath: string,
+    loader: { name: 'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt' | 'optifine'; version?: string },
+    options?: { confirmMods?: boolean },
+  ): Promise<void>
   searchMods(query: string, instancePath: string, limit?: number): Promise<FreesCraftModHit[]>
   installMod(instancePath: string, projectId: string): Promise<string[]>
   searchMarket(
@@ -439,8 +529,19 @@ export interface FreesCraftService {
     options?: { versionId?: string; filename?: string; optionalProjects?: string[] },
   ): Promise<string[]>
   importModpack(filePath: string): Promise<{ instancePath: string }>
+  /** Inspect a PCL/HMCL/MultiMC directory without writing anything. */
+  previewLauncherDirectory(directoryPath: string): Promise<FreesCraftLauncherPreview>
   importLauncherDirectory(directoryPath: string): Promise<{ instances: number }>
-  exportModpack(instancePath: string): Promise<{ path?: string; skipped: number }>
+  exportModpack(instancePath: string, options?: FreesCraftExportModpackOptions): Promise<FreesCraftExportModpackResult>
+  /** Human-readable reasons an update installer must wait. Empty means safe to install. */
+  getUpdateInstallBlockers(): Promise<string[]>
+  /** Real on-disk usage grouped by safe/shared/user/authority categories. */
+  getStorageUsage(): Promise<FreesCraftStorageUsage>
+  /**
+   * Clean only `safe` categories. Refuses while a task or game is running and
+   * never touches identity keys, room authority, snapshots, saves or user data.
+   */
+  cleanStorage(categories: string[]): Promise<FreesCraftStorageCleanupResult>
   getActiveTask(): Promise<FreesCraftTaskSummary | null>
   repairInstance(instancePath: string): Promise<{ version: string }>
   stopRoomServer(): Promise<void>
@@ -454,6 +555,22 @@ export interface FreesCraftService {
     token: string
     snapshot: FreesCraftSnapshotSummary
   }>
+  /** Target: pull the signed proposal + final snapshot over the authenticated peer and sign acceptance. */
+  acceptHandoffFromPeer(roomId: string): Promise<{
+    token: string
+    roomId: string
+    nextTerm: number
+    snapshotDigest: string
+    snapshotSequence: number
+  }>
+  /** Old host: pull the signed acceptance over the peer and persist the release. */
+  finalizeHandoffFromPeer(roomId: string): Promise<{
+    token: string
+    roomId: string
+    nextTerm: number
+  }>
+  /** Target: pull the signed release over the peer and activate the new host term. */
+  activateHandoffFromPeer(roomId: string): Promise<FreesCraftHostStatus>
   acceptHandoff(token: string): Promise<{
     token: string
     roomId: string

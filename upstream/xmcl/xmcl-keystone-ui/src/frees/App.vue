@@ -134,6 +134,7 @@ import { useService } from '@/composables/service'
 import { useFreesCraft } from '@/composables/freesCraft'
 import { kDownloadCenter } from './composables/downloadCenter'
 import { applyStoredTheme, theme, toggleTheme } from './composables/theme'
+import { selectUpdateAsset } from './composables/updateAssets'
 import FcIcon from '@/components/frees-craft/FcIcon.vue'
 import SetupPage from './pages/SetupPage.vue'
 import { fatalError, reportFatal } from './fatal'
@@ -178,6 +179,7 @@ const navGroups = [
     label: '系统',
     items: [
       { path: '/downloads', label: '下载中心', icon: 'download' },
+      { path: '/storage', label: '备份与存储', icon: 'archive' },
       { path: '/accounts', label: '账户与皮肤', icon: 'users' },
       { path: '/java', label: 'Java 管理', icon: 'settings' },
       { path: '/settings', label: '设置', icon: 'settings' },
@@ -228,7 +230,14 @@ function onSetupDone() {
 async function checkUpdateQuietly() {
   try {
     const result = await updateService.checkUpdate()
-    if (!result.error && result.available) updateVersion.value = result.latestVersion
+    if (!result.error && result.available) {
+      updateVersion.value = result.latestVersion
+      if (localStorage.getItem('frees-craft.auto-download-update') === '1') {
+        const target = await updateService.getUpdateTarget()
+        const asset = selectUpdateAsset(result.assets, target.platform, target.arch)
+        if (asset) await updateService.downloadUpdate(asset.name).catch(() => undefined)
+      }
+    }
   } catch {
     // Background checks stay quiet; settings exposes actionable feed errors.
   }

@@ -11,6 +11,12 @@ import {
   type FreesCraftJoinResult,
   type FreesCraftMember,
   type FreesCraftModHit,
+  type FreesCraftExportModpackOptions,
+  type FreesCraftExportModpackResult,
+  type FreesCraftStorageUsage,
+  type FreesCraftStorageCategory,
+  type FreesCraftStorageCleanupResult,
+  type FreesCraftLauncherPreview,
   MarketType,
   type FreesCraftPackDiff,
   type FreesCraftPackPublishResult,
@@ -106,7 +112,7 @@ import {
 } from 'node:fs'
 import { totalmem } from 'node:os'
 import { createServer } from 'node:net'
-import { dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import { generateArgumentsServer, MinecraftFolder } from '@xmcl/core'
 import { Inject, kGameDataPath, LauncherApp, LauncherAppKey, type PathResolver } from '~/app'
 import { kTasks } from '~/infra'
@@ -120,6 +126,8 @@ import { LaunchService, VersionService } from '~/launch'
 import { VersionInstallService, VersionMetadataService } from '~/install'
 import { SessionManager, type ManagedSession } from './SessionManager'
 import { getInstanceLoaderVersions, type InstanceLoader } from './instanceLoaders'
+import { buildLoaderRuntime, isSameLoaderRuntime, loaderFamilyChanges } from './instanceLoaderChange'
+import { computeOrphanVersions, directoryUsage } from './storageUsage'
 import { resolveGameLaunchUser } from './gameLaunchUser'
 import { UserService, kUserTokenStorage } from '~/user'
 import { ExposeServiceKey, ServiceStateManager, StatefulService } from '~/service'
@@ -132,6 +140,12 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
   private get session() { return this.sessions.get(this.selectedConnectionId) }
   private packShare: { roomId: string; instancePath: string; pack: SignedPackManifest } | undefined
   private worldShare: { roomId: string; snapshot: SignedWorldSnapshot; digest: string } | undefined
+  private handoffShare: {
+    roomId: string
+    proposal?: HandoffProposal
+    certificate?: HandoffCertificate
+    release?: HandoffRelease & { authority?: HostAuthorityProof }
+  } | undefined
   private serverRuntime: {
     roomId: string
     process: ServerProcess
@@ -273,8 +287,39 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     const scan = scanPackDirectory(instancePath)
     const pack = this.store.publishPack(roomId, { minecraft, loader }, scan.files)
     this.packShare = { roomId, instancePath: realpathSync(resolve(instancePath)), pack }
+    // Advertise immediately so an already authenticated guest can fetch the
+    // signed manifest without the host performing a second manual step.
+    const manifest = this.sharedManifest(roomId)
+    if (manifest) for (const session of this.sessions.list(roomId)) session.manual.share(manifest)
     await this.reload()
     return { pack: mapPack(pack), skipped: scan.skipped }
+  }
+
+  /**
+   * Prepare an instance for entering a room world. If the local diff is not
+   * clean, an authenticated guest pulls and commits the signed host pack
+   * through the existing pack transaction before returning. Never launches a
+   * mixed or partially staged environment.
+   */
+  async ensureRoomInstance(roomId: string, instancePath: string): Promise<FreesCraftPackDiff> {
+    await this.initialize()
+    await this.assertInstance(instancePath)
+    const pack = this.store.latestPack(roomId)
+    if (!pack) throw new Error('pack_not_published')
+    verifyPack(pack)
+    const first = diffPackCore(pack, scanPackDirectory(instancePath))
+    if (first.entries.every(entry => entry.action === 'ok')) {
+      await this.assertRoomInstanceReady(roomId, instancePath)
+      return this.mapDiff(first)
+    }
+    const session = this.roomSession(roomId)
+    if (!session || session.role !== 'guest') throw new Error('pack_sync_requires_host')
+    if (!session.authorized) throw new Error('session_not_authenticated')
+    await this.syncPackFromPeer(roomId, instancePath)
+    const finalDiff = diffPackCore(pack, scanPackDirectory(instancePath))
+    if (finalDiff.entries.some(entry => entry.action !== 'ok')) throw new Error('pack_sync_incomplete')
+    await this.assertRoomInstanceReady(roomId, instancePath)
+    return this.mapDiff(finalDiff)
   }
 
   async diffPack(roomId: string, instancePath: string): Promise<FreesCraftPackDiff> {
@@ -671,31 +716,63 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
   async updateInstanceLoader(
     instancePath: string,
     loader: { name: 'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt' | 'optifine'; version?: string },
+    options: { confirmMods?: boolean } = {},
   ): Promise<void> {
     await this.initialize()
-    await this.assertInstance(instancePath)
+    // findInstance also rejects a pending pack transaction, so a loader swap can
+    // never interleave with an in-flight instance pack commit.
+    const instance = await this.findInstance(instancePath)
     if (!['vanilla', 'fabric', 'forge', 'neoforge', 'quilt', 'optifine'].includes(loader.name)) throw new Error('loader_invalid')
+    const minecraft = instance.runtime?.minecraft ?? ''
+    if (!minecraft) throw new Error('loader_minecraft_version_missing')
     const loaderVersion = (loader.version ?? '').trim()
     if (loader.name !== 'vanilla' && !/^[0-9A-Za-z._+-]{1,64}$/.test(loaderVersion)) throw new Error('loader_version_invalid')
-    const instanceService = await this.app.registry.getOrCreate(InstanceService)
-    const state = await instanceService.getSharedInstancesState()
-    const instance = state.instances.find(candidate => resolve(candidate.path) === resolve(instancePath))
-    if (!instance) throw new Error('instance_not_found')
-    if (loader.name !== 'vanilla' && !(await this.getInstanceLoaderVersions(instance.runtime.minecraft, loader.name as any)).includes(loaderVersion)) throw new Error('loader_version_incompatible')
-    const runtime: any = { minecraft: instance.runtime.minecraft }
-    if (loader.name === 'fabric') runtime.fabricLoader = loaderVersion
-    if (loader.name === 'forge') runtime.forge = loaderVersion
-    if (loader.name === 'neoforge') runtime.neoForged = loaderVersion
-    if (loader.name === 'quilt') runtime.quiltLoader = loaderVersion
-    if (loader.name === 'optifine') runtime.optifine = loaderVersion
-    await instanceService.editInstance({ instancePath, runtime })
+    if (loader.name !== 'vanilla' && !(await this.getInstanceLoaderVersions(minecraft, loader.name as any)).includes(loaderVersion)) {
+      throw new Error('loader_version_incompatible')
+    }
+
+    const runtime = buildLoaderRuntime(instance.runtime, loader.name, loaderVersion)
+    if (isSameLoaderRuntime(instance.runtime, runtime)) return
+
+    const launch = await this.app.registry.getOrCreate(LaunchService)
+    const running = (await launch.getGameProcesses()).some(process => resolve(process.options.gameDirectory) === resolve(instancePath))
+    if (running) throw new Error('loader_change_instance_running')
+
+    const modCount = this.countInstanceMods(instancePath)
+    if (modCount > 0 && loaderFamilyChanges(instance.runtime, loader.name, loaderVersion) && !options.confirmMods) {
+      throw new Error(`loader_change_mods_confirmation_required:${modCount}`)
+    }
+
+    // Install first: the coordinator resolves the target runtime from this
+    // request. Only after the files are ready do we persist the new runtime, so
+    // a failed install leaves the old working loader untouched.
     const installService = await this.app.registry.getOrCreate(VersionInstallService)
     await installService.install({
       type: 'instance',
       instancePath,
       runtime,
-      selectedVersion: loader.name === 'vanilla' ? instance.runtime.minecraft : '',
+      selectedVersion: loader.name === 'vanilla' ? minecraft : '',
     })
+
+    const versionService = await this.app.registry.getOrCreate(VersionService)
+    const local = await versionService.getLocalVersions()
+    const matched = findMatchedVersion(local.local, '', runtime)
+    const instanceService = await this.app.registry.getOrCreate(InstanceService)
+    await instanceService.editInstance({
+      instancePath,
+      runtime,
+      ...(matched ? { version: matched.id } : {}),
+    })
+  }
+
+  private countInstanceMods(instancePath: string): number {
+    try {
+      return readdirSync(join(instancePath, 'mods'), { withFileTypes: true })
+        .filter(entry => entry.isFile() && /\.jar(\.disabled)?$/i.test(entry.name))
+        .length
+    } catch {
+      return 0
+    }
   }
 
   async importModpack(filePath: string): Promise<{ instancePath: string }> {
@@ -719,6 +796,41 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     }
     await this.reload()
     return { instancePath: result.instancePath }
+  }
+
+  async previewLauncherDirectory(directoryPath: string): Promise<FreesCraftLauncherPreview> {
+    await this.initialize()
+    const resolved = resolve(directoryPath)
+    if (!existsSync(resolved) || !statSync(resolved).isDirectory()) throw new Error('launcher_directory_missing')
+    const instanceIO = await this.app.registry.getOrCreate(InstanceIOService)
+    const data = await instanceIO.parseLauncherData(resolved)
+    if (!data.instances.length) throw new Error('launcher_instances_not_found')
+    const instanceService = await this.app.registry.getOrCreate(InstanceService)
+    const state = await instanceService.getSharedInstancesState()
+    const existing = new Set(state.instances.map(instance => basename(instance.path).toLowerCase()))
+    const loaderOf = (runtime: { forge?: string, neoForged?: string, fabricLoader?: string, quiltLoader?: string, optifine?: string }) => {
+      if (runtime.forge) return `Forge ${runtime.forge}`
+      if (runtime.neoForged) return `NeoForge ${runtime.neoForged}`
+      if (runtime.fabricLoader) return `Fabric ${runtime.fabricLoader}`
+      if (runtime.quiltLoader) return `Quilt ${runtime.quiltLoader}`
+      if (runtime.optifine) return `OptiFine ${runtime.optifine}`
+      return '原版'
+    }
+    return {
+      instances: data.instances.map(instance => ({
+        name: instance.options.name || basename(instance.path),
+        path: instance.path,
+        minecraft: instance.options.runtime?.minecraft ?? '',
+        loader: loaderOf(instance.options.runtime ?? {}),
+        collides: existing.has(basename(instance.path).toLowerCase()),
+      })),
+      shared: {
+        assets: Boolean(data.folder?.assets),
+        libraries: Boolean(data.folder?.libraries),
+        versions: Boolean(data.folder?.versions),
+        jre: Boolean(data.folder?.jre),
+      },
+    }
   }
 
   async importLauncherDirectory(directoryPath: string): Promise<{ instances: number }> {
@@ -761,27 +873,260 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     }
   }
 
-  async exportModpack(instancePath: string): Promise<{ path?: string; skipped: number }> {
+  async exportModpack(instancePath: string, options: FreesCraftExportModpackOptions = {}): Promise<FreesCraftExportModpackResult> {
     await this.initialize()
     const instance = await this.findInstance(instancePath)
+    const name = (options.name ?? '').trim() || instance.name || 'Frees Craft Instance'
+    const author = (options.author ?? '').trim() || this.store.getIdentity().gameName || 'Frees Craft'
+    const version = (options.version ?? '').trim() || instance.version || '1.0.0'
+    const description = (options.description ?? '').trim()
+    if (name.length > 120) throw new Error('modpack_name_invalid')
+    if (author.length > 120) throw new Error('modpack_author_invalid')
+    if (!/^[0-9A-Za-z._+-]{1,64}$/.test(version)) throw new Error('modpack_version_invalid')
+    if (description.length > 4000) throw new Error('modpack_description_too_long')
+
+    const requested = options.formats?.length ? [...new Set(options.formats)] : ['modrinth' as const]
+    if (requested.some(format => !['modrinth', 'curseforge', 'offline', 'packwiz'].includes(format))) {
+      throw new Error('modpack_format_unsupported')
+    }
+
+    const include = {
+      mods: true,
+      config: true,
+      resourcepacks: true,
+      shaderpacks: true,
+      datapacks: true,
+      scripts: true,
+      structures: true,
+      ...options.include,
+    }
+    const side = options.side ?? 'client'
+    const prefixes: string[] = []
+    if (include.mods) prefixes.push('mods/')
+    if (include.config) prefixes.push('config/', 'defaultconfigs/')
+    if (include.resourcepacks && side === 'client') prefixes.push('resourcepacks/')
+    if (include.shaderpacks && side === 'client') prefixes.push('shaderpacks/')
+    if (include.datapacks) prefixes.push('datapacks/')
+    if (include.scripts) prefixes.push('kubejs/', 'scripts/')
+    if (include.structures) prefixes.push('structures/')
+
     const manifestService = await this.app.registry.getOrCreate(InstanceManifestService)
     const manifest = await manifestService.getInstanceManifest({ path: instance.path })
-    const allowed = ['mods/', 'config/', 'defaultconfigs/', 'kubejs/', 'scripts/', 'resourcepacks/', 'shaderpacks/', 'datapacks/', 'structures/']
     const files = manifest.files
       .map((file) => file.path)
-      .filter((path) => allowed.some((prefix) => path.startsWith(prefix)))
+      .filter((path) => prefixes.some((prefix) => path.startsWith(prefix)))
+    if (!files.length) throw new Error('modpack_export_empty')
+
+    let destinationDirectory = options.destinationDirectory
+      ? resolve(options.destinationDirectory)
+      : this.app.host.getPath('downloads')
+    mkdirSync(destinationDirectory, { recursive: true })
+
     const modpackService = await this.app.registry.getOrCreate(ModpackService)
     const result = await modpackService.exportModpack({
-      name: instance.name || 'Frees Craft Instance',
-      version: '1.0.0',
-      author: 'Frees Craft',
+      name,
+      version,
+      author,
       gameVersion: instance.version || instance.runtime.minecraft,
       files: files.map((path) => ({ path })),
       instancePath: instance.path,
-      destinationDirectory: this.app.host.getPath('downloads'),
-      emitModrinth: true,
+      destinationDirectory,
+      emitModrinth: requested.includes('modrinth'),
+      emitCurseforge: requested.includes('curseforge'),
+      emitOffline: requested.includes('offline'),
+      emitPackwiz: requested.includes('packwiz'),
     })
-    return { path: result.modrinth, skipped: result.skippedFiles?.length ?? 0 }
+
+    const byFormat: Record<string, string | undefined> = {
+      modrinth: result.modrinth,
+      curseforge: result.curseforge,
+      offline: result.offline,
+      packwiz: result.packwiz,
+    }
+    const paths = requested.map(format => byFormat[format]).filter((path): path is string => Boolean(path))
+    if (result.curseforgeServer) paths.push(result.curseforgeServer)
+    const primary = paths[0]
+
+    let descriptionPath: string | undefined
+    if (description && primary) {
+      descriptionPath = primary.replace(/\.(mrpack|zip)$/i, '') + '.README.txt'
+      writeFileSync(descriptionPath, [
+        `Name: ${name}`,
+        `Author: ${author}`,
+        `Version: ${version}`,
+        '',
+        description,
+        '',
+      ].join('\n'), 'utf8')
+    }
+
+    return { path: primary, paths, skipped: result.skippedFiles?.length ?? 0, descriptionPath }
+  }
+
+  async getUpdateInstallBlockers(): Promise<string[]> {
+    await this.initialize()
+    const blockers: string[] = []
+    const launch = await this.app.registry.getOrCreate(LaunchService)
+    if ((await launch.getGameProcesses()).length) blockers.push('有 Minecraft 进程正在运行')
+    if (this.serverRuntime || this.state.serverStatus === 'starting' || this.state.serverStatus === 'running' || this.state.serverStatus === 'stopping') {
+      blockers.push('私人世界服务端正在运行或停止中')
+    }
+    if (this.sessions.list().length) blockers.push('存在联机会话')
+    if (this.state.packTransferStatus === 'preparing' || this.state.packTransferStatus === 'transferring' || this.state.packTransferStatus === 'verifying') {
+      blockers.push('整合包正在同步')
+    }
+    if (this.handoffShare) blockers.push('主机移交尚未完成')
+    const tasks = await this.app.registry.get(kTasks)
+    if (tasks.getActiveTask()) blockers.push('有下载或安装任务正在运行')
+    return blockers
+  }
+
+  async getStorageUsage(): Promise<FreesCraftStorageUsage> {
+    await this.initialize()
+    const instanceService = await this.app.registry.getOrCreate(InstanceService)
+    const versionService = await this.app.registry.getOrCreate(VersionService)
+    const [instanceState, localState] = await Promise.all([
+      instanceService.getSharedInstancesState(),
+      versionService.getLocalVersions(),
+    ])
+    const local = localState.local as Array<{ id: string, path: string, inheritances?: string[] }>
+    const versionsRoot = resolve(this.getGamePath('versions'))
+    const used = instanceState.instances.flatMap((instance) => {
+      const matched = findMatchedVersion(local as any, '', instance.runtime)
+      return matched ? [matched.id] : []
+    })
+    const orphanVersions = computeOrphanVersions(local, used).filter((version) => {
+      const path = resolve(version.path)
+      return dirname(path) === versionsRoot && existsSync(path)
+    })
+    let orphanBytes = 0
+    let orphanFiles = 0
+    for (const version of orphanVersions) {
+      const usage = await directoryUsage(version.path)
+      orphanBytes += usage.bytes
+      orphanFiles += usage.files
+    }
+
+    const definitions: Array<{
+      id: string
+      label: string
+      path: string
+      mode: FreesCraftStorageCategory['mode']
+      description: string
+      cleanable?: number
+    }> = [
+      {
+        id: 'orphan-versions',
+        label: '未使用的游戏版本',
+        path: versionsRoot,
+        mode: 'safe',
+        description: '没有任何实例引用、也不是其他保留版本父级的版本目录。删除后可重新安装。',
+        cleanable: orphanBytes,
+      },
+      { id: 'game-versions', label: '游戏版本文件', path: versionsRoot, mode: 'shared', description: '被实例引用的版本及其继承链；不在自动清理范围。' },
+      { id: 'assets', label: '游戏资源 Assets', path: this.getGamePath('assets'), mode: 'shared', description: '多个版本共享；没有完整引用分析前不删除。' },
+      { id: 'libraries', label: '依赖库 Libraries', path: this.getGamePath('libraries'), mode: 'shared', description: '多版本共享的原生库；不自动删除。' },
+      { id: 'shared-mods', label: '共享模组目录', path: this.getGamePath('mods'), mode: 'shared', description: '可能被多个实例链接使用；不自动删除。' },
+      { id: 'java', label: 'Java 运行时', path: this.getGamePath('jre'), mode: 'shared', description: '请在 Java 管理中按引用与运行状态安全卸载。' },
+      { id: 'auto-backups', label: '自动备份', path: this.getAppDataPath('backups'), mode: 'user', description: '备份可在备份页按保留策略删除；不要当作普通缓存清理。' },
+      { id: 'private-worlds', label: '私人世界与快照', path: this.getAppDataPath('worlds'), mode: 'authority', description: '权威世界数据与快照，禁止作为缓存删除。' },
+      { id: 'private-rooms', label: '房间托管与权威记录', path: this.getAppDataPath('rooms'), mode: 'authority', description: '服务端目录、房间授权与快照引用；禁止作为缓存删除。' },
+      { id: 'app-logs', label: '启动器日志', path: this.getAppDataPath('logs'), mode: 'safe', description: '诊断日志；清理后不影响世界或实例。' },
+      { id: 'game-logs', label: '游戏日志', path: this.getGamePath('logs'), mode: 'safe', description: '游戏运行日志；清理后会丢失历史诊断线索。' },
+      { id: 'update-packages', label: '软件更新安装包', path: join(this.app.host.getPath('downloads'), 'Frees Craft Updates'), mode: 'safe', description: '已下载的安装包，可在需要时重新下载。' },
+    ]
+
+    const categories: FreesCraftStorageCategory[] = []
+    for (const definition of definitions) {
+      if (!definition.path) continue
+      const usage = definition.id === 'orphan-versions'
+        ? { bytes: orphanBytes, files: orphanFiles }
+        : await directoryUsage(definition.path)
+      categories.push({
+        id: definition.id,
+        label: definition.label,
+        path: definition.path,
+        bytes: usage.bytes,
+        files: usage.files,
+        mode: definition.mode,
+        cleanableBytes: definition.cleanable ? Math.min(definition.cleanable, usage.bytes) : 0,
+        description: definition.description,
+      })
+    }
+
+    return {
+      categories,
+      totalBytes: categories.reduce((sum, category) => sum + category.bytes, 0),
+      cleanableBytes: categories.reduce((sum, category) => sum + category.cleanableBytes, 0),
+      orphanVersions: orphanVersions.map(version => version.id),
+      computedAt: new Date().toISOString(),
+    }
+  }
+
+  async cleanStorage(categories: string[]): Promise<FreesCraftStorageCleanupResult> {
+    await this.initialize()
+    const tasks = await this.app.registry.get(kTasks)
+    if (tasks.getActiveTask()) throw new Error('storage_cleanup_task_active')
+    const launch = await this.app.registry.getOrCreate(LaunchService)
+    if ((await launch.getGameProcesses()).length) throw new Error('storage_cleanup_game_running')
+
+    const allowed = new Set(['app-logs', 'game-logs', 'update-packages', 'orphan-versions'])
+    const selected = [...new Set(Array.isArray(categories) ? categories.filter(value => typeof value === 'string') : [])]
+    const result: FreesCraftStorageCleanupResult = {
+      removedBytes: 0,
+      removedFiles: 0,
+      categories: [],
+      orphanVersions: [],
+      skipped: selected.filter(category => !allowed.has(category)),
+    }
+
+    const emptyDirectory = async (path: string) => {
+      if (!path || !existsSync(path)) return
+      const info = lstatSync(path)
+      if (info.isSymbolicLink() || !info.isDirectory()) return
+      const before = await directoryUsage(path)
+      for (const entry of readdirSync(path)) {
+        rmSync(join(path, entry), { recursive: true, force: true })
+      }
+      mkdirSync(path, { recursive: true })
+      result.removedBytes += before.bytes
+      result.removedFiles += before.files
+    }
+
+    for (const category of selected) {
+      if (!allowed.has(category)) continue
+      if (category === 'app-logs') {
+        await emptyDirectory(this.getAppDataPath('logs'))
+      } else if (category === 'game-logs') {
+        await emptyDirectory(this.getGamePath('logs'))
+      } else if (category === 'update-packages') {
+        await emptyDirectory(join(this.app.host.getPath('downloads'), 'Frees Craft Updates'))
+      } else if (category === 'orphan-versions') {
+        const instanceService = await this.app.registry.getOrCreate(InstanceService)
+        const versionService = await this.app.registry.getOrCreate(VersionService)
+        const instanceState = await instanceService.getSharedInstancesState()
+        const local = (await versionService.getLocalVersions()).local as Array<{ id: string, path: string, inheritances?: string[] }>
+        const versionsRoot = resolve(this.getGamePath('versions'))
+        const used = instanceState.instances.flatMap((instance) => {
+          const matched = findMatchedVersion(local as any, '', instance.runtime)
+          return matched ? [matched.id] : []
+        })
+        for (const version of computeOrphanVersions(local, used)) {
+          const path = resolve(version.path)
+          // Only direct children of the versions folder, never symlinks.
+          if (dirname(path) !== versionsRoot || !existsSync(path)) continue
+          const info = lstatSync(path)
+          if (info.isSymbolicLink() || !info.isDirectory()) continue
+          const usage = await directoryUsage(path)
+          rmSync(path, { recursive: true, force: true })
+          result.removedBytes += usage.bytes
+          result.removedFiles += usage.files
+          result.orphanVersions.push(version.id)
+        }
+      }
+      result.categories.push(category)
+    }
+    return result
   }
 
   private async resolveInstanceVersion(instance: { version: string; runtime: any }) {
@@ -1043,6 +1388,9 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       session.remoteOfflineUuid = auth.remote.offlineUuid
       session.provisional = authorization.provisional
       this.updateSession(session, 'authorized')
+      // An authenticated peer may now fetch the signed pack/world manifest.
+      const manifest = this.sharedManifest(session.roomId)
+      if (manifest) session.manual.share(manifest)
       await this.startGuestGateway(session)
     } catch (error) {
       // A duplicate/conflicting token must not tear down an already valid member.
@@ -1123,10 +1471,77 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       created.digest,
       created.snapshot.sequence,
     )
+    // The final signed snapshot and the proposal travel over the authenticated
+    // peer channel, so the target never has to copy a token for the normal path.
+    this.worldShare = { roomId, snapshot: created.snapshot, digest: created.digest }
+    this.handoffShare = { roomId, proposal }
+    const manifest = this.sharedManifest(roomId)
+    if (manifest) for (const session of this.sessions.list(roomId)) session.manual.share(manifest)
     return {
       token: encodeHandoffToken(proposal),
       snapshot: this.mapSnapshot(created.snapshot, created.digest),
     }
+  }
+
+  /** Target side: pull the verified proposal + final snapshot and sign acceptance. */
+  async acceptHandoffFromPeer(roomId: string) {
+    await this.initialize()
+    const session = this.roomSession(roomId)
+    if (!session || session.role !== 'guest') throw new Error('handoff_requires_guest_session')
+    if (!session.authorized) throw new Error('session_not_authenticated')
+    await withTimeout(session.manual.auth, 30_000, 'session_not_authenticated')
+    const shared = await withTimeout(session.manual.fetchShare(), 30_000, 'handoff_share_timeout')
+    const proposal = (shared as any)?.freesHandoff?.proposal as HandoffProposal | undefined
+    if (!proposal) throw new Error('handoff_proposal_missing')
+    if (proposal.roomId !== roomId) throw new Error('handoff_room_mismatch')
+    verifyHandoffProposal(proposal)
+    const identity = this.store.getIdentity()
+    if (proposal.toDeviceId !== identity.deviceId || proposal.toPublicKey !== identity.publicKey) {
+      throw new Error('handoff_not_for_this_device')
+    }
+    // The acceptance path requires the final snapshot objects locally; sync and
+    // verify them before signing anything.
+    await this.syncWorldSnapshot(roomId)
+    const result = await this.acceptHandoff(encodeHandoffToken(proposal))
+    this.handoffShare = { roomId, certificate: decodeHandoffToken<HandoffCertificate>(result.token) }
+    const manifest = this.sharedManifest(roomId)
+    if (manifest) session.manual.share(manifest)
+    return result
+  }
+
+  /** Old host side: pull the signed certificate and persist the release. */
+  async finalizeHandoffFromPeer(roomId: string) {
+    await this.initialize()
+    const session = this.roomSession(roomId)
+    if (!session || session.role !== 'host') throw new Error('handoff_requires_host_session')
+    if (!session.authorized) throw new Error('session_not_authenticated')
+    const shared = await withTimeout(session.manual.fetchShare(), 30_000, 'handoff_share_timeout')
+    const certificate = (shared as any)?.freesHandoff?.certificate as HandoffCertificate | undefined
+    if (!certificate) throw new Error('handoff_certificate_missing')
+    const result = await this.finalizeHandoff(roomId, encodeHandoffToken(certificate))
+    // The old host is no longer the authority: stop advertising its snapshot.
+    if (this.worldShare?.roomId === roomId) this.worldShare = undefined
+    this.handoffShare = {
+      roomId,
+      release: decodeHandoffToken<HandoffRelease & { authority?: HostAuthorityProof }>(result.token),
+    }
+    const manifest = this.sharedManifest(roomId)
+    if (manifest) for (const member of this.sessions.list(roomId)) member.manual.share(manifest)
+    return result
+  }
+
+  /** Target side: pull the signed release and activate the new term. */
+  async activateHandoffFromPeer(roomId: string) {
+    await this.initialize()
+    const session = this.roomSession(roomId)
+    if (!session || session.role !== 'guest') throw new Error('handoff_requires_guest_session')
+    if (!session.authorized) throw new Error('session_not_authenticated')
+    const shared = await withTimeout(session.manual.fetchShare(), 30_000, 'handoff_share_timeout')
+    const release = (shared as any)?.freesHandoff?.release as (HandoffRelease & { authority?: HostAuthorityProof }) | undefined
+    if (!release) throw new Error('handoff_release_missing')
+    const status = await this.activateHandoff(encodeHandoffToken(release))
+    if (this.handoffShare?.roomId === roomId) this.handoffShare = undefined
+    return status
   }
 
   async acceptHandoff(token: string) {
@@ -1580,7 +1995,8 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
   private sharedManifest(roomId: string) {
     const share = this.packShare?.roomId === roomId ? this.packShare : undefined
     const world = this.worldShare?.roomId === roomId ? this.worldShare : undefined
-    if (!share && !world) return undefined
+    const handoff = this.handoffShare?.roomId === roomId ? this.handoffShare : undefined
+    if (!share && !world && !handoff) return undefined
     const files: Array<{ path: string; size: number; hashes: { sha256: string } }> = []
     if (share) {
       for (const file of share.pack.files) {
@@ -1602,6 +2018,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       fingerprint: share ? packDigest(share.pack) : world?.digest,
       ...(share ? { freesPack: share.pack } : {}),
       ...(world ? { freesWorld: { digest: world.digest, snapshot: world.snapshot, lease: loadHostLease(this.getAppDataPath(), roomId), proof: loadHostAuthority(this.getAppDataPath(), roomId), history: listWorldSnapshots(this.worldStore(roomId)).filter(entry => entry.sequence < world.snapshot.sequence).sort((a, b) => a.sequence - b.sequence).map(entry => readSnapshot(entry.file)) } } : {}),
+      ...(handoff ? { freesHandoff: handoff } : {}),
     } as any
   }
 

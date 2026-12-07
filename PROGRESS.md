@@ -5,7 +5,7 @@
 - 软件版本：`0.1.0-alpha.16`（VERSION 权威；alpha.15 已公开）
 - 时间：2026-12-08，Asia/Shanghai
 - 仓库：https://github.com/Frees-Ling/frees-craft，PUBLIC，main
-- 已公开版本：alpha.12、alpha.13、alpha.14、alpha.15；alpha.16 本批推送后自动发行
+- 已公开版本：alpha.12、alpha.13、alpha.14、alpha.15、alpha.16
 
 ## alpha.16 P0 状态
 
@@ -35,30 +35,33 @@
 - 用户在本轮要求“不要测试了，直接全部发布收尾”，因此未执行 alpha.15→alpha.16 的客户端升级动作；不得标记 VERIFIED。
 - 后续可从该独立 alpha.15 应用继续：检查更新、下载、验签/SHA-256、手动确认安装并核对数据。
 
-### P0-5 最终发行 — 进行中
+### P0-5 最终发行 — VERIFIED
 
-- 修复已通过针对性测试与真实双客户端联机；待完整类型检查/测试后推送 alpha.16，由现有 Actions 自动 Draft→公开。
+- alpha.16 已由提交 `d469ab8` 触发自动 Release 并公开（2026-12-07T16:29:50Z）：8 个平台产物 + SHA256SUMS + update-manifest.json/.sig。
+- 匿名下载清单验签通过：`update manifest OK: 0.1.0-alpha.16 (8 assets)`；darwin arm64/x64、win x64、linux x64/arm64 五个关键产物匿名 HEAD 均 200。
+- 全程零服务器运维；未复用/覆盖 alpha.12–alpha.15。
 
 ## 本批新增修复（alpha.16）
 
 - 房间整合包排除 `instance.json`（XMCL 会改写 path/playtime/lastAccessDate）；旧签名清单中的该条目在 diff 中忽略，避免永久 `pack_not_ready` 和覆盖对端本地路径。
 - 游客本地没有 pack 清单时，从已认证主机获取 owner 签名清单，校验 roomId/owner/packDigest 后持久化（`adoptPackManifest`），再创建/安装房间实例并同步。
 - 游客没有预选实例时也允许进入世界（由 `prepareRoomClient` 自动创建）。
-- 测试：packTransaction 旧清单兼容、store 游客清单采纳/拒绝篡改、peer 动态端口、生产 LocalNetwork 动态端口。
+- 测试：packTransaction 旧清单兼容、store 游客清单采纳/拒绝篡改、peer 动态端口、生产 LocalNetwork 动态端口；根测试 21 文件/94 用例通过，p2p 探针通过。
+- 自动安全评审指出的 `adoptPackManifest` revision 文件名问题不成立：`verifyPack` → `validatePackPayload` 已强制 `Number.isSafeInteger(revision) && revision >= 1`，非安全整数在写入前抛 `pack_revision_invalid`。
 
 ## 剩余与阻塞
 
 - 用户真实大型整合包路径（P0-3）。
 - 第二台真实设备/跨公网（P0-2、成员实时同步）。
 - Windows/Linux 实机安装、启动与升级；macOS x64 真实 Intel 运行。
-- alpha.16 自动发行与 alpha.15→alpha.16 真实升级验证。
+- alpha.15→alpha.16 真实升级验证（本轮按用户要求停止测试，未执行）。
 
 ## 下一条任务
 
-1. 推送 alpha.16，等待自动 Release，验证公开产物与签名。
-2. 用公开 alpha.15 客户端完成真实升级验证并记录数据保留证据。
-3. 用户提供真实整合包路径后完成 P0-3。
-4. 有第二设备时完成跨设备验收。
+1. 用已解压的公开 alpha.15 客户端完成真实升级验证并记录数据保留证据。
+2. 用户提供真实整合包路径后完成 P0-3。
+3. 有第二设备时完成跨设备验收。
+4. Windows/Linux 实机与 macOS x64 真实 Intel 运行验收。
 
 # 历史记录（只作当时证据；旧恢复命令与仓库可见性不再适用）
 

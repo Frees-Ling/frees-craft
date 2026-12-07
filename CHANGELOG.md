@@ -3,6 +3,15 @@
 All notable changes to the Frees Craft launcher are recorded here. Development
 specification versions (V1.x) are not application versions.
 
+## 0.1.0-alpha.10 — 2026-12-07
+
+- Refined all five private-world detail tabs with a compact world summary,
+  consistent forms, full-width snapshot history and expandable hosting tools.
+- Moved UUIDs, public keys and integrity hashes into advanced details; migrated
+  the page from legacy fc styles to the current tokens and components.
+- Local JAR import and a mod-folder action now use InstanceModsService directly;
+  invalid selections and installer failures are surfaced without false success.
+
 ## 0.1.0-alpha.9 — 2026-12-07
 
 - Fixed clipped instance menus in grid/list layouts using a viewport-positioned

@@ -1,39 +1,40 @@
 <template>
-  <div>
-    <div class="fc-page-head">
-      <button class="fc-icon-btn" aria-label="返回" @click="$emit('back')">
+  <div class="room-detail">
+    <div class="room-header">
+      <button class="ui-icon-btn" aria-label="返回" @click="$emit('back')">
         <FcIcon name="back" />
       </button>
-      <div style="min-width: 0">
-        <h1 style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+      <div class="room-header-copy">
+        <h1>
           {{ detail?.summary.name || '正在加载…' }}
         </h1>
         <p v-if="detail">
-          私人世界 · {{ detail.summary.authMode === 'official-online' ? '正版认证' : '私人离线' }} · 房主
+          私人世界 · {{ detail.summary.authMode === 'official-online' ? '正版认证' : '私人离线' }} ·
+          房主
           {{ detail.members.find((m) => m.role === 'owner')?.gameName || '未知' }}
         </p>
       </div>
-      <div class="fc-head-actions">
-        <button class="fc-btn secondary" :disabled="loading" @click="load">
+      <div class="ui-page-actions">
+        <button class="ui-btn secondary" :disabled="loading" @click="load">
           <FcIcon name="refresh" :size="16" />
           刷新
         </button>
-        <button class="fc-btn" :disabled="enterBusy || !enterEnabled" @click="enterWorld">
+        <button class="ui-btn primary" :disabled="enterBusy || !enterEnabled" @click="enterWorld">
           <FcIcon name="play" :size="16" />
           {{ enterBusy ? '正在准备…' : enterLabel }}
         </button>
       </div>
     </div>
 
-    <p v-if="error" class="fc-error">{{ error }}</p>
-    <div v-if="loading && !detail" class="fc-loading">正在读取签名房间…</div>
+    <p v-if="error" class="ui-error">{{ error }}</p>
+    <div v-if="loading && !detail" class="ui-muted">正在读取签名房间…</div>
 
     <template v-if="detail">
-      <div class="fc-tabs" role="tablist">
+      <div class="room-tabs" role="tablist">
         <button
           v-for="tab in tabs"
           :key="tab.key"
-          class="fc-tab"
+          class="room-tab"
           :class="{ active: currentTab === tab.key }"
           role="tab"
           :aria-selected="currentTab === tab.key"
@@ -43,79 +44,114 @@
         </button>
       </div>
 
-      <div v-if="currentTab === 'overview'" class="fc-cols">
-        <div class="fc-card">
-          <h2 class="fc-panel-title">概览</h2>
-          <dl class="fc-kv">
-            <dt>房主</dt>
-            <dd>{{ owner?.gameName || '未知' }}</dd>
-            <dt>验证模式</dt>
-            <dd>{{ detail.summary.authMode === 'official-online' ? '正版认证' : '私人离线' }}</dd>
-            <dt>成员</dt>
-            <dd>{{ detail.members.length }} 人</dd>
-            <dt>托管方式</dt>
-            <dd>{{ detail.hostPolicy.allowMemberHost ? '受信任成员可托管世界' : '仅房主可托管世界' }}</dd>
-            <dt>备份</dt>
-            <dd>{{ detail.hostPolicy.allowMemberBackup ? '成员可以保存世界快照' : '仅房主保存世界快照' }}</dd>
-            <dt>整合包</dt>
-            <dd>{{ detail.summary.packDigest === zeroDigest ? '尚未发布' : '已发布并签名' }}</dd>
-          </dl>
-        </div>
-        <div class="fc-card">
-          <h3 class="fc-panel-title">当前状态</h3>
-          <div class="fc-list">
-            <div class="fc-list-item">
-              <div class="fc-list-icon"><FcIcon name="check" :size="18" /></div>
-              <div class="fc-grow">
-                <strong>签名清单有效</strong>
-                <span>本地已校验房主签名与修订链</span>
-              </div>
-              <span class="fc-chip success">通过</span>
-            </div>
-            <div class="fc-list-item">
-              <div class="fc-list-icon"><FcIcon name="network" :size="18" /></div>
-              <div class="fc-grow">
-                <strong>主机会话</strong>
-                <span v-if="fcState?.sessionStatus === 'authorized'">
-                  已认证{{ fcState.sessionRole === 'host' ? '成员' : '主机' }}：{{ fcState.sessionRemoteGameName }}
-                  <template v-if="fcState.sessionJoinPort"> · 代理端口 {{ fcState.sessionJoinPort }}</template>
-                </span>
-                <span v-else>尚未连接；可在下方 P2P 会话中使用手动连接令牌</span>
-              </div>
-              <span class="fc-chip" :class="fcState?.sessionStatus === 'authorized' ? 'success' : 'plain'">
-                {{ fcState?.sessionStatus === 'authorized' ? '已连接' : '未连接' }}
-              </span>
-            </div>
-            <div class="fc-list-item">
-              <div class="fc-list-icon"><FcIcon name="archive" :size="18" /></div>
-              <div class="fc-grow">
-                <strong>权威存档快照</strong>
-                <span>{{ snapshots.length ? `最近快照 #${snapshots[0].sequence} · ${formatTime(snapshots[0].createdAt)}` : '还没有快照；安全停服会自动备份' }}</span>
-              </div>
-              <span class="fc-chip" :class="snapshots.length ? 'success' : 'plain'">{{ snapshots.length ? '可用' : '未创建' }}</span>
+      <div v-if="currentTab === 'overview'" class="room-overview">
+        <section class="room-world-summary">
+          <img :src="worldArtwork" alt="" class="room-world-art" />
+          <div class="room-world-copy">
+            <span class="room-eyebrow">世界概况</span>
+            <h2>{{ pack ? `Minecraft ${pack.minecraft}` : '准备好后，和好友一起进入世界' }}</h2>
+            <p>
+              {{
+                pack
+                  ? `${pack.loader.name === 'vanilla' ? '原版' : pack.loader.name} ${pack.loader.version || ''}`
+                  : '先发布房间整合包，再准备游戏环境。'
+              }}
+            </p>
+            <div class="room-badges">
+              <span class="ui-chip plain">{{ detail.members.length }} 位成员</span
+              ><span class="ui-chip plain">{{
+                detail.hostPolicy.allowMemberHost ? '成员可托管' : '房主托管'
+              }}</span
+              ><span class="ui-chip" :class="serverStatusClass">{{ serverStatusLabel }}</span>
             </div>
           </div>
+        </section>
+        <div class="room-status-strip">
+          <div>
+            <FcIcon name="check" :size="18" /><span
+              ><strong>世界规则已验证</strong><small>已通过房主签名校验</small></span
+            >
+          </div>
+          <div>
+            <FcIcon name="network" :size="18" /><span
+              ><strong>{{
+                isSessionReady ? '好友连接已建立' : '尚未连接好友'
+              }}</strong
+              ><small>{{ isSessionReady ? fcState?.sessionRemoteGameName : '连接后即可共同进入世界' }}</small></span
+            >
+          </div>
+          <div>
+            <FcIcon name="archive" :size="18" /><span
+              ><strong>{{
+                snapshots.length ? `${snapshots.length} 份存档快照` : '尚未创建快照'
+              }}</strong
+              ><small>{{
+                snapshots.length
+                  ? `最近保存 ${formatTime(snapshots[0].createdAt)}`
+                  : '安全停服时会自动备份'
+              }}</small></span
+            >
+          </div>
+        </div>
+        <div class="room-overview-bottom">
+          <section class="room-section">
+            <h2 class="room-title">一起开始</h2>
+            <div class="room-start-steps">
+              <button @click="currentTab = 'members'">
+                <span>1</span>
+                <div><strong>邀请好友</strong><small>把邀请凭据发给信任的人</small></div>
+                <FcIcon name="chevron" :size="16" /></button
+              ><button @click="currentTab = 'pack'">
+                <span>2</span>
+                <div>
+                  <strong>准备整合包</strong
+                  ><small>{{
+                    detail.summary.packDigest === zeroDigest
+                      ? '发布这个世界使用的游戏内容'
+                      : '检查本机游戏与房间版本是否一致'
+                  }}</small>
+                </div>
+                <FcIcon name="chevron" :size="16" /></button
+              ><button @click="currentTab = 'world'">
+                <span>3</span>
+                <div><strong>连接与托管</strong><small>查看服务端、好友连接和备份</small></div>
+                <FcIcon name="chevron" :size="16" />
+              </button>
+            </div>
+          </section>
+          <section class="room-section room-secondary">
+            <h2 class="room-title">世界设置</h2>
+            <dl class="room-facts">
+              <dt>房主</dt>
+              <dd>{{ owner?.gameName || '未知' }}</dd>
+              <dt>验证方式</dt>
+              <dd>{{ detail.summary.authMode === 'official-online' ? '正版认证' : '私人离线' }}</dd>
+              <dt>备份权限</dt>
+              <dd>{{ detail.hostPolicy.allowMemberBackup ? '授权成员可备份' : '仅房主备份' }}</dd>
+            </dl>
+            <button class="ui-btn ghost" @click="currentTab = 'rules'">查看游戏规则</button>
+          </section>
         </div>
       </div>
 
-      <div v-else-if="currentTab === 'members'" class="fc-cols">
-        <div class="fc-card">
-          <div class="fc-toolbar">
-            <h2 class="fc-panel-title" style="margin: 0">成员</h2>
-            <span class="fc-chip plain">{{ detail.members.length }} 人</span>
+      <div v-else-if="currentTab === 'members'" class="room-columns">
+        <div class="room-section">
+          <div class="room-toolbar">
+            <h2 class="room-title" style="margin: 0">成员</h2>
+            <span class="ui-chip plain">{{ detail.members.length }} 人</span>
             <div style="flex: 1" />
-            <button v-if="isOwner" class="fc-btn" @click="showInviteForm = true">
+            <button v-if="isOwner" class="ui-btn primary" @click="showInviteForm = true">
               <FcIcon name="link" :size="16" />
               生成邀请
             </button>
           </div>
-          <table class="fc-table">
+          <table class="room-table">
             <thead>
               <tr>
                 <th>玩家</th>
                 <th>角色</th>
                 <th>权限</th>
-                <th>设备</th>
+
                 <th v-if="isOwner" />
               </tr>
             </thead>
@@ -123,22 +159,26 @@
               <tr v-for="member in detail.members" :key="member.deviceId">
                 <td>
                   <strong>{{ member.gameName }}</strong>
-                  <div class="fc-mono fc-muted">{{ member.offlineUuid }}</div>
+                  <details class="room-inline-details">
+                    <summary>设备详情</summary>
+                    <p class="ui-mono">{{ member.offlineUuid }}<br />{{ member.deviceId }}</p>
+                  </details>
                 </td>
                 <td>
-                  <span class="fc-chip" :class="member.role === 'owner' ? 'success' : 'plain'">
+                  <span class="ui-chip" :class="member.role === 'owner' ? 'success' : 'plain'">
                     {{ roleLabel(member.role) }}
                   </span>
                 </td>
                 <td>
-                  {{ member.canHost ? '可托管' : '不可托管' }} · {{ member.canBackup ? '可备份' : '不可备份' }}
+                  {{ member.canHost ? '可托管' : '不可托管' }} ·
+                  {{ member.canBackup ? '可备份' : '不可备份' }}
                 </td>
-                <td class="fc-mono">{{ member.deviceId.slice(0, 12) }}…</td>
+
                 <td v-if="isOwner">
                   <button
                     v-if="member.role !== 'owner'"
-                    class="fc-btn ghost"
-                    style="color: var(--fc-danger)"
+                    class="ui-btn ghost"
+                    style="color: var(--danger)"
                     @click="revokeMember(member)"
                   >
                     撤销
@@ -148,9 +188,9 @@
             </tbody>
           </table>
 
-          <div class="fc-divider" />
-          <h3 class="fc-panel-title">邀请</h3>
-          <table class="fc-table">
+          <div class="room-divider" />
+          <h3 class="room-title">邀请</h3>
+          <table class="room-table">
             <thead>
               <tr>
                 <th>邀请</th>
@@ -162,124 +202,170 @@
             </thead>
             <tbody>
               <tr v-for="invite in detail.invites" :key="invite.inviteId">
-                <td class="fc-mono">{{ invite.inviteId.slice(0, 10) }}…</td>
+                <td class="ui-mono">{{ invite.inviteId.slice(0, 10) }}…</td>
                 <td>{{ formatTime(invite.createdAt) }}</td>
                 <td>{{ invite.expiresAt ? formatTime(invite.expiresAt) : '永不过期' }}</td>
                 <td>
-                  <span class="fc-chip" :class="invite.revoked ? 'danger' : invite.expiresAt && new Date(invite.expiresAt) <= new Date() ? 'warning' : 'success'">
-                    {{ invite.revoked ? '已撤销' : invite.expiresAt && new Date(invite.expiresAt) <= new Date() ? '已过期' : '有效' }}
+                  <span
+                    class="ui-chip"
+                    :class="
+                      invite.revoked
+                        ? 'danger'
+                        : invite.expiresAt && new Date(invite.expiresAt) <= new Date()
+                          ? 'warning'
+                          : 'success'
+                    "
+                  >
+                    {{
+                      invite.revoked
+                        ? '已撤销'
+                        : invite.expiresAt && new Date(invite.expiresAt) <= new Date()
+                          ? '已过期'
+                          : '有效'
+                    }}
                   </span>
                 </td>
                 <td v-if="isOwner">
-                  <button class="fc-btn ghost" @click="copyInvite(invite)">复制</button>
-                  <button v-if="!invite.revoked" class="fc-btn ghost" style="color: var(--fc-danger)" @click="revokeInvite(invite)">撤销</button>
+                  <button class="ui-btn ghost" @click="copyInvite(invite)">复制</button>
+                  <button
+                    v-if="!invite.revoked"
+                    class="ui-btn ghost"
+                    style="color: var(--danger)"
+                    @click="revokeInvite(invite)"
+                  >
+                    撤销
+                  </button>
                 </td>
               </tr>
               <tr v-if="!detail.invites.length">
-                <td colspan="5" class="fc-muted">还没有生成邀请。</td>
+                <td colspan="5" class="ui-dim">还没有生成邀请。</td>
               </tr>
             </tbody>
           </table>
         </div>
 
-        <div class="fc-card">
-          <h3 class="fc-panel-title">签名与撤销</h3>
-          <p class="fc-muted" style="line-height: 1.6; margin-top: 0">
-            成员列表与邀请撤销都由房主签名并随修订递增。删除成员会自动撤销其设备、准入邀请并保留游戏名，防止新设备继承身份。
+        <div class="room-section">
+          <h3 class="room-title">访问权限</h3>
+          <p class="ui-dim" style="line-height: 1.6; margin-top: 0">
+            只有受邀好友可以加入。撤销成员后，该设备将无法再次连接；其原有玩家身份不会转交给新设备。
           </p>
-          <dl class="fc-kv">
+          <dl class="room-facts">
             <dt>已撤销设备</dt>
             <dd>{{ detail.revokedDeviceIds.length }}</dd>
             <dt>已撤销邀请</dt>
             <dd>{{ detail.revokedInviteIds.length }}</dd>
-            <dt>房主公钥</dt>
-            <dd class="fc-mono">{{ detail.ownerPublicKey.slice(0, 28) }}…</dd>
           </dl>
+          <details class="room-advanced">
+            <summary>身份校验信息</summary>
+            <p class="ui-mono">{{ detail.ownerPublicKey }}</p>
+          </details>
         </div>
       </div>
 
-      <div v-else-if="currentTab === 'rules'" class="fc-cols">
-        <div class="fc-card">
-          <h2 class="fc-panel-title">世界规则</h2>
-          <div class="fc-card" style="padding: 4px 14px; margin-bottom: 16px">
-            <label class="fc-checkline">
-              <input v-model="rules.pvp" type="checkbox" :disabled="!isOwner">
-              <span class="fc-grow">允许 PVP</span>
+      <div v-else-if="currentTab === 'rules'" class="room-columns">
+        <div class="room-section">
+          <h2 class="room-title">世界规则</h2>
+          <div class="room-rule-toggles">
+            <label class="room-toggle">
+              <input v-model="rules.pvp" type="checkbox" :disabled="!isOwner" />
+              <span class="room-grow">允许 PVP</span>
             </label>
-            <label class="fc-checkline">
-              <input v-model="rules.allowCheats" type="checkbox" :disabled="!isOwner">
-              <span class="fc-grow">允许作弊（受权命令，不自动授予 OP）</span>
+            <label class="room-toggle">
+              <input v-model="rules.allowCheats" type="checkbox" :disabled="!isOwner" />
+              <span class="room-grow">允许授权玩家使用命令</span>
             </label>
-            <label class="fc-checkline">
-              <input v-model="rules.keepInventory" type="checkbox" :disabled="!isOwner">
-              <span class="fc-grow">死亡不掉落</span>
+            <label class="room-toggle">
+              <input v-model="rules.keepInventory" type="checkbox" :disabled="!isOwner" />
+              <span class="room-grow">死亡不掉落</span>
             </label>
-            <label class="fc-checkline">
-              <input v-model="hostPolicy.allowMemberHost" type="checkbox" :disabled="!isOwner">
-              <span class="fc-grow">允许授权成员托管</span>
+            <label class="room-toggle">
+              <input v-model="hostPolicy.allowMemberHost" type="checkbox" :disabled="!isOwner" />
+              <span class="room-grow">允许授权成员托管</span>
             </label>
-            <label class="fc-checkline">
-              <input v-model="hostPolicy.allowMemberBackup" type="checkbox" :disabled="!isOwner">
-              <span class="fc-grow">允许授权成员备份</span>
+            <label class="room-toggle">
+              <input v-model="hostPolicy.allowMemberBackup" type="checkbox" :disabled="!isOwner" />
+              <span class="room-grow">允许授权成员备份</span>
             </label>
           </div>
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px">
-            <div class="fc-field">
+          <div class="room-rule-fields">
+            <div class="ui-field">
               <label for="fc-detail-difficulty">难度</label>
-              <select id="fc-detail-difficulty" v-model="rules.difficulty" class="fc-select" :disabled="!isOwner">
+              <select
+                id="fc-detail-difficulty"
+                v-model="rules.difficulty"
+                class="ui-select"
+                :disabled="!isOwner"
+              >
                 <option value="peaceful">和平</option>
                 <option value="easy">简单</option>
                 <option value="normal">普通</option>
                 <option value="hard">困难</option>
               </select>
             </div>
-            <div class="fc-field">
+            <div class="ui-field">
               <label for="fc-detail-gamemode">游戏模式</label>
-              <select id="fc-detail-gamemode" v-model="rules.gameMode" class="fc-select" :disabled="!isOwner">
+              <select
+                id="fc-detail-gamemode"
+                v-model="rules.gameMode"
+                class="ui-select"
+                :disabled="!isOwner"
+              >
                 <option value="survival">生存</option>
                 <option value="creative">创造</option>
                 <option value="adventure">冒险</option>
                 <option value="spectator">旁观</option>
               </select>
             </div>
+            <div class="ui-field">
+              <label for="fc-detail-max">人数上限</label>
+              <input
+                id="fc-detail-max"
+                v-model.number="rules.maxPlayers"
+                class="ui-input"
+                type="number"
+                min="1"
+                max="64"
+                :disabled="!isOwner"
+              />
+            </div>
           </div>
-          <div class="fc-field" style="max-width: 180px">
-            <label for="fc-detail-max">人数上限</label>
-            <input id="fc-detail-max" v-model.number="rules.maxPlayers" class="fc-input" type="number" min="1" max="64" :disabled="!isOwner">
-          </div>
-          <p v-if="rulesError" class="fc-error">{{ rulesError }}</p>
-          <button v-if="isOwner" class="fc-btn" :disabled="savingRules" @click="saveRules">
+          <p v-if="rulesError" class="ui-error">{{ rulesError }}</p>
+          <button v-if="isOwner" class="ui-btn primary" :disabled="savingRules" @click="saveRules">
             <FcIcon name="check" :size="16" />
             {{ savingRules ? '正在签名发布…' : '保存并签名发布' }}
           </button>
-          <p v-else class="fc-muted">只有房主可以修改并发布规则。</p>
+          <p v-else class="ui-dim">只有房主可以修改并发布规则。</p>
         </div>
-        <div class="fc-card">
-          <h3 class="fc-panel-title">身份验证</h3>
+        <div class="room-section">
+          <h3 class="room-title">身份验证</h3>
           <p style="margin-top: 0">
-            {{ detail.summary.authMode === 'official-online' ? '官方在线模式' : '关闭正版验证（私人离线模式）' }}
+            {{
+              detail.summary.authMode === 'official-online'
+                ? '官方在线模式'
+                : '关闭正版验证（私人离线模式）'
+            }}
           </p>
-          <div class="fc-note">
-            私人离线模式仍需要设备密钥与固定游戏身份验证；更改验证模式会造成角色 UUID 差异，必须在停服、备份并明确迁移规则后处理。本批次只读展示。
+          <div class="room-note">
+            每位成员仍须通过设备身份验证。当前验证方式只读；切换方式需要先停服、备份并处理玩家资料迁移。
           </div>
-          <p class="fc-muted" style="line-height: 1.6">
-            部分规则需要停服保存后重新启动服务端才会生效，不会在发布后虚报为已应用。
+          <p class="ui-dim" style="line-height: 1.6">
+            规则发布后，部分改动需要安全停止并重新启动世界才会生效。
           </p>
         </div>
       </div>
 
-      <div v-else-if="currentTab === 'pack'" class="fc-cols">
-        <div class="fc-card">
-          <div class="fc-toolbar">
-            <h2 class="fc-panel-title" style="margin: 0">整合包</h2>
-            <span class="fc-chip plain">{{ pack ? `r${pack.revision}` : '尚未发布' }}</span>
+      <div v-else-if="currentTab === 'pack'" class="room-columns">
+        <div class="room-section">
+          <div class="room-toolbar">
+            <h2 class="room-title" style="margin: 0">整合包</h2>
+            <span class="ui-chip plain">{{ pack ? `r${pack.revision}` : '尚未发布' }}</span>
             <div style="flex: 1" />
-            <span class="fc-muted" style="font-size: 12px">{{ pack ? formatBytes(pack.bytes) : '' }}</span>
+            <span class="ui-dim" style="font-size: 12px">{{
+              pack ? formatBytes(pack.bytes) : ''
+            }}</span>
           </div>
           <template v-if="pack">
-            <dl class="fc-kv" style="margin-bottom: 14px">
-              <dt>签名摘要</dt>
-              <dd class="fc-mono">{{ pack.digest }}</dd>
+            <dl class="room-facts" style="margin-bottom: 14px">
               <dt>Minecraft</dt>
               <dd>{{ pack.minecraft }} · {{ pack.loader.name }} {{ pack.loader.version }}</dd>
               <dt>文件数</dt>
@@ -287,376 +373,613 @@
               <dt>发布时间</dt>
               <dd>{{ formatTime(pack.createdAt) }}</dd>
             </dl>
-            <table class="fc-table">
-              <thead><tr><th>路径</th><th>范围</th><th>大小</th><th>SHA-256</th></tr></thead>
+            <table class="room-table">
+              <thead>
+                <tr>
+                  <th>路径</th>
+                  <th>范围</th>
+                  <th>大小</th>
+                </tr>
+              </thead>
               <tbody>
                 <tr v-for="file in pack.files.slice(0, 60)" :key="file.path">
-                  <td class="fc-mono">{{ file.path }}</td>
-                  <td>{{ file.side }}</td>
+                  <td class="ui-mono">{{ file.path }}</td>
+                  <td>
+                    {{
+                      file.side === 'both' ? '通用' : file.side === 'client' ? '客户端' : '服务端'
+                    }}
+                  </td>
                   <td>{{ formatBytes(file.bytes) }}</td>
-                  <td class="fc-mono" style="font-size: 11px">{{ file.sha256.slice(0, 12) }}…</td>
                 </tr>
               </tbody>
             </table>
-            <p v-if="pack.files.length > 60" class="fc-muted" style="font-size: 12px">仅展示前 60 个文件。</p>
+            <details class="room-advanced">
+              <summary>签名与文件校验</summary>
+              <p class="ui-mono">{{ pack.digest }}</p>
+              <p v-for="file in pack.files.slice(0, 60)" :key="file.path" class="ui-mono">
+                {{ file.path }}<br />{{ file.sha256 }}
+              </p>
+            </details>
+            <p v-if="pack.files.length > 60" class="ui-dim" style="font-size: 12px">
+              仅展示前 60 个文件。
+            </p>
           </template>
-          <p v-else class="fc-muted">这个房间还没有已签名的整合包版本。</p>
+          <p v-else class="ui-dim">这个房间还没有已签名的整合包版本。</p>
         </div>
-        <div class="fc-card">
-          <h3 class="fc-panel-title">发布与差异</h3>
-          <div class="fc-field">
+        <div class="room-section">
+          <h3 class="room-title">准备与同步</h3>
+          <div class="ui-field">
             <label for="fc-pack-instance">本机实例</label>
-            <select id="fc-pack-instance" v-model="selectedInstance" class="fc-select" :disabled="!isOwner || !instances.length">
+            <select
+              id="fc-pack-instance"
+              v-model="selectedInstance"
+              class="ui-select"
+              :disabled="!isOwner || !instances.length"
+            >
               <option v-for="instance in instances" :key="instance.path" :value="instance.path">
                 {{ instance.name || instance.path }} · {{ instance.version }}
               </option>
             </select>
             <small>只扫描 mods/config 等共享内容；不会读取存档、设置、截图或光影。</small>
           </div>
-          <p v-if="!instances.length" class="fc-note">还没有可用的游戏实例。</p>
-          <p v-if="packError" class="fc-error">{{ packError }}</p>
+          <p v-if="!instances.length" class="room-note">还没有可用的游戏实例。</p>
+          <p v-if="packError" class="ui-error">{{ packError }}</p>
           <div v-if="isOwner" style="display: flex; gap: 10px; flex-wrap: wrap">
-            <button class="fc-btn" :disabled="publishing || !selectedInstance" @click="publishPack">
+            <button
+              class="ui-btn primary"
+              :disabled="publishing || !selectedInstance"
+              @click="publishPack"
+            >
               <FcIcon name="upload" :size="16" />
               {{ publishing ? '正在扫描并签名…' : '扫描并发布' }}
             </button>
-            <button class="fc-btn secondary" :disabled="diffing || !selectedInstance || !pack" @click="runDiff">
+            <button
+              class="ui-btn secondary"
+              :disabled="diffing || !selectedInstance || !pack"
+              @click="runDiff"
+            >
               <FcIcon name="file" :size="16" />
               {{ diffing ? '正在比对…' : '检查本机差异' }}
             </button>
           </div>
-          <p v-else class="fc-muted">只有房主可以发布整合包版本。</p>
+          <p v-else class="ui-dim">只有房主可以发布整合包版本。</p>
           <template v-if="diff">
-            <div class="fc-divider" />
-            <div class="fc-summary-row">
-              <span class="fc-chip success">已就绪 {{ diff.ok }}</span>
-              <span class="fc-chip warning">缺失 {{ diff.missing }}</span>
-              <span class="fc-chip plain">可复用 {{ diff.reuse }}</span>
-              <span class="fc-chip danger">需更新 {{ diff.update }}</span>
+            <div class="room-divider" />
+            <div class="room-badges">
+              <span class="ui-chip success">已就绪 {{ diff.ok }}</span>
+              <span class="ui-chip warning">缺失 {{ diff.missing }}</span>
+              <span class="ui-chip plain">可复用 {{ diff.reuse }}</span>
+              <span class="ui-chip danger">需更新 {{ diff.update }}</span>
             </div>
-            <p class="fc-muted" style="font-size: 12px; line-height: 1.6">
-              需下载 {{ formatBytes(diff.missingBytes + diff.updateBytes) }} · 可复用 {{ formatBytes(diff.reuseBytes) }} ·
-              多余文件 {{ diff.extra.length }} 个（只隔离，不删除）。
+            <p class="ui-dim" style="font-size: 12px; line-height: 1.6">
+              需下载 {{ formatBytes(diff.missingBytes + diff.updateBytes) }} · 可复用
+              {{ formatBytes(diff.reuseBytes) }} · 多余文件
+              {{ diff.extra.length }} 个（只隔离，不删除）。
             </p>
-            <div v-if="diff.extra.length" class="fc-note" style="font-size: 12px">
+            <div v-if="diff.extra.length" class="room-note" style="font-size: 12px">
               多余文件示例：{{ diff.extra.slice(0, 6).join('、') }}
             </div>
           </template>
-          <div class="fc-divider" />
-          <h3 class="fc-panel-title">P2P 文件同步</h3>
-          <p class="fc-muted" style="font-size: 12px">
-            主机在本机准备签名清单后，成员可经已认证的 P2P 通道按 SHA-256 差异下载，只写入缺失或需更新的文件。
+          <div class="room-divider" />
+          <h3 class="room-title">成员同步</h3>
+          <p class="ui-dim" style="font-size: 12px">
+            先连接好友，再将所选实例同步到房间发布的版本。已有且校验通过的文件会继续复用。
           </p>
           <div style="display: flex; gap: 10px; flex-wrap: wrap">
-            <button class="fc-btn secondary" :disabled="p2pBusy || !pack || !selectedInstance" @click="prepareShare">
+            <button
+              class="ui-btn secondary"
+              :disabled="p2pBusy || !pack || !selectedInstance"
+              @click="prepareShare"
+            >
               准备共享
             </button>
-            <button class="fc-btn" :disabled="p2pBusy || !pack || !selectedInstance || !isSessionReady" @click="syncPack">
+            <button
+              class="ui-btn primary"
+              :disabled="p2pBusy || !pack || !selectedInstance || !isSessionReady"
+              @click="syncPack"
+            >
               <FcIcon name="download" :size="16" />
               {{ p2pBusy ? '正在传输…' : '从主机同步整合包' }}
             </button>
           </div>
-          <div v-if="packTransfer && packTransfer.status !== 'idle'" class="fc-note" style="margin-top: 10px">
+          <div
+            v-if="packTransfer && packTransfer.status !== 'idle'"
+            class="room-note"
+            style="margin-top: 10px"
+          >
             <template v-if="packTransfer.status === 'transferring'">
-              正在传输 {{ packTransfer.file }} · 已完成 {{ packTransfer.files }} 个文件 · {{ formatBytes(packTransfer.bytes) }} /
+              正在传输 {{ packTransfer.file }} · 已完成 {{ packTransfer.files }} 个文件 ·
+              {{ formatBytes(packTransfer.bytes) }} /
               {{ formatBytes(packTransfer.totalBytes) }}
             </template>
-            <template v-else-if="packTransfer.status === 'done'">同步完成：{{ packTransfer.files }} 个文件，{{ formatBytes(packTransfer.bytes) }}。</template>
-            <template v-else-if="packTransfer.status === 'failed'">同步失败：{{ packTransfer.error }}</template>
+            <template v-else-if="packTransfer.status === 'done'"
+              >同步完成：{{ packTransfer.files }} 个文件，{{
+                formatBytes(packTransfer.bytes)
+              }}。</template
+            >
+            <template v-else-if="packTransfer.status === 'failed'"
+              >同步失败：{{ packTransfer.error }}</template
+            >
             <template v-else>正在校验签名清单…</template>
           </div>
-          <p v-if="p2pError" class="fc-error">{{ p2pError }}</p>
-          <div class="fc-note info" style="margin-top: 14px">
-            发布只创建签名清单与摘要；文件只在成员主动同步时经已验证设备通道传输。下载后逐个校验 SHA-256 并原子替换。
-          </div>
+          <p v-if="p2pError" class="ui-error">{{ p2pError }}</p>
+          <details class="room-advanced">
+            <summary>文件安全与同步说明</summary>
+            <p>
+              发布只创建签名清单与摘要；文件只在成员主动同步时经已验证设备通道传输。下载后逐个校验
+              SHA-256 并原子替换。
+            </p>
+          </details>
         </div>
       </div>
 
-      <div v-else class="fc-cols">
-        <div class="fc-card">
-          <div class="fc-toolbar">
-            <h2 class="fc-panel-title" style="margin: 0">存档快照</h2>
-            <span class="fc-chip plain">{{ snapshots.length }} 个</span>
+      <div v-else class="room-storage">
+        <div class="room-section">
+          <div class="room-toolbar">
+            <h2 class="room-title" style="margin: 0">存档快照</h2>
+            <span class="ui-chip plain">{{ snapshots.length }} 个</span>
           </div>
-          <table v-if="snapshots.length" class="fc-table">
-            <thead><tr><th>序号</th><th>时间</th><th>文件</th><th>大小</th><th>摘要</th><th /></tr></thead>
+          <table v-if="snapshots.length" class="room-table">
+            <thead>
+              <tr>
+                <th>序号</th>
+                <th>时间</th>
+                <th>文件</th>
+                <th>大小</th>
+                <th />
+              </tr>
+            </thead>
             <tbody>
               <tr v-for="snapshot in snapshots" :key="snapshot.digest">
-                <td>#{{ snapshot.sequence }}</td>
+                <td>#{{ snapshot.sequence }}<details class="room-inline-details"><summary>校验信息</summary><code>{{ snapshot.digest }}</code></details></td>
                 <td>{{ formatTime(snapshot.createdAt) }}</td>
                 <td>{{ snapshot.files }}</td>
                 <td>{{ formatBytes(snapshot.bytes) }}</td>
-                <td class="fc-mono" style="font-size: 11px">{{ snapshot.digest.slice(0, 12) }}…</td>
+
                 <td>
                   <div style="display: flex; gap: 6px">
                     <button
                       v-if="isOwner || detail.summary.canHost"
-                      class="fc-btn ghost"
+                      class="ui-btn ghost"
                       :disabled="snapshotBusy"
                       @click="restore(snapshot)"
-                    >恢复到实例</button>
+                    >
+                      恢复到实例
+                    </button>
                     <button
-                      v-if="(isOwner || detail.summary.canHost) && server?.status !== 'running' && server?.status !== 'starting'"
-                      class="fc-btn ghost"
+                      v-if="
+                        (isOwner || detail.summary.canHost) &&
+                        server?.status !== 'running' &&
+                        server?.status !== 'starting'
+                      "
+                      class="ui-btn ghost"
                       :disabled="snapshotBusy"
                       @click="restoreServer(snapshot)"
-                    >恢复到服务端</button>
+                    >
+                      恢复到服务端
+                    </button>
                   </div>
                 </td>
               </tr>
             </tbody>
           </table>
-          <p v-else class="fc-muted">还没有快照。快照必须在服务端停止后创建。</p>
+          <p v-else class="ui-dim">还没有快照。快照必须在服务端停止后创建。</p>
         </div>
-        <div class="fc-card">
-          <h3 class="fc-panel-title">创建一致快照</h3>
-          <div class="fc-field">
-            <label for="fc-snap-instance">实例</label>
-            <select id="fc-snap-instance" v-model="selectedInstance" class="fc-select">
-              <option v-for="instance in instances" :key="instance.path" :value="instance.path">
-                {{ instance.name || instance.path }}
-              </option>
-            </select>
-          </div>
-          <div class="fc-field">
-            <label for="fc-snap-world">世界目录</label>
-            <select id="fc-snap-world" v-model="selectedWorld" class="fc-select">
-              <option v-for="world in worlds" :key="world.name" :value="world.name">{{ world.name }}</option>
-            </select>
-            <small>只列出实例 saves/ 下的真实目录；不会读取运行中的服务端目录。</small>
-          </div>
-          <div class="fc-field">
-            <label for="fc-snap-note">备注（可选）</label>
-            <input id="fc-snap-note" v-model="snapshotNote" class="fc-input" maxlength="200" placeholder="例如：停服后的稳定快照">
-          </div>
-          <label class="fc-checkline" style="border: 0">
-            <input v-model="confirmedStopped" type="checkbox">
-            <span class="fc-grow">我确认该实例的 Minecraft 服务端已停止</span>
-          </label>
-          <p v-if="snapshotError" class="fc-error">{{ snapshotError }}</p>
-          <button class="fc-btn" style="margin-top: 10px" :disabled="snapshotBusy || !selectedWorld || !confirmedStopped" @click="createSnapshot">
-            <FcIcon name="archive" :size="16" />
-            {{ snapshotBusy ? '正在校验并提交…' : '生成实例快照' }}
-          </button>
-          <div class="fc-divider" />
-          <h3 class="fc-panel-title">备份房间服务端世界</h3>
-          <p class="fc-muted" style="font-size: 12px">
-            直接读取本房间真实服务端目录下的世界存档。安全停止时会自动生成一份“安全停止自动备份”。
-          </p>
-          <label class="fc-checkline" style="border: 0">
-            <input v-model="serverSnapshotConfirmed" type="checkbox">
-            <span class="fc-grow">我确认房间服务端已停止</span>
-          </label>
-          <button
-            class="fc-btn secondary"
-            style="margin-top: 10px"
-            :disabled="snapshotBusy || !serverSnapshotConfirmed || server?.status === 'running' || server?.status === 'starting'"
-            @click="createServerSnapshot"
-          >
-            <FcIcon name="archive" :size="16" />
-            {{ snapshotBusy ? '正在校验并提交…' : '备份服务端世界' }}
-          </button>
-          <div class="fc-divider" />
-          <h3 class="fc-panel-title">托管租约</h3>
-          <template v-if="hostStatus">
-            <dl class="fc-kv">
-              <dt>当前任期</dt>
-              <dd>term {{ hostStatus.term }}</dd>
-              <dt>托管设备</dt>
-              <dd>{{ hostStatus.holderGameName || hostStatus.holderDeviceId.slice(0, 12) }}</dd>
-              <dt>已提交快照</dt>
-              <dd>{{ hostStatus.committedSnapshotDigest ? `#${hostStatus.committedSequence}` : '尚未提交' }}</dd>
-            </dl>
-          </template>
-          <template v-else>
-            <p class="fc-muted" style="font-size: 12px">尚未登记托管租约。初始登记需本机被授权托管且确认没有其他权威写入者。</p>
-            <button v-if="isOwner || detail.summary.canHost" class="fc-btn secondary" :disabled="snapshotBusy" @click="claimHost">
-              登记本机为初始托管者
-            </button>
-          </template>
-          <div class="fc-note" style="margin-top: 14px; font-size: 12px">
-            快照按内容哈希存储；恢复会先校验全部对象，暂存后再原子替换世界目录，并保留回滚备份。
-            未获得租约的一方不能写入或自动接管。
-          </div>
-          <div class="fc-divider" />
-          <h3 class="fc-panel-title">主机移交</h3>
-          <div class="fc-field">
-            <label for="fc-handoff-target">移交给</label>
-            <select id="fc-handoff-target" v-model="handoffTarget" class="fc-select">
-              <option value="">选择可托管成员</option>
-              <option v-for="member in handoffCandidates" :key="member.deviceId" :value="member.deviceId">
-                {{ member.gameName }} · {{ member.deviceId.slice(0, 12) }}…
-              </option>
-            </select>
-          </div>
-          <div style="display: flex; gap: 10px; flex-wrap: wrap">
-            <button class="fc-btn secondary" :disabled="snapshotBusy || !handoffTarget || !hostStatus" @click="prepareHandoffToken">
-              生成移交提案
-            </button>
-          </div>
-          <div class="fc-field" style="margin-top: 12px">
-            <label for="fc-handoff-token">移交令牌（在目标设备粘贴）</label>
-            <textarea id="fc-handoff-token" v-model="handoffToken" class="fc-textarea" rows="3" placeholder="fh1.…" />
-          </div>
-          <div style="display: flex; gap: 10px; flex-wrap: wrap">
-            <button class="fc-btn ghost" :disabled="snapshotBusy || !handoffToken" @click="acceptHandoffToken">接受提案</button>
-            <button class="fc-btn ghost" :disabled="snapshotBusy || !handoffToken" @click="finalizeHandoffToken">本机释放并完成</button>
-            <button class="fc-btn ghost" :disabled="snapshotBusy || !handoffToken" @click="activateHandoffToken">激活新租约</button>
-          </div>
-          <p v-if="handoffError" class="fc-error">{{ handoffError }}</p>
-          <div class="fc-note" style="margin-top: 12px; font-size: 12px">
-            顺序：旧主机生成提案 → 新主机接受并回传证书 → 旧主机释放并回传凭证 → 新主机激活。
-            新主机必须已持有最终快照，否则拒绝接受。
-          </div>
-          <div class="fc-divider" />
-          <h3 class="fc-panel-title">跨设备世界快照</h3>
-          <p class="fc-muted" style="font-size: 12px">
-            复用同一个已认证 P2P 文件通道，按内容哈希传输世界对象；全部对象校验通过后才写入本地快照库。
-          </p>
-          <div style="display: flex; gap: 8px; flex-wrap: wrap">
-            <button class="fc-btn secondary" :disabled="snapshotBusy" @click="shareWorldSnapshot">共享最新快照</button>
-            <button class="fc-btn" :disabled="snapshotBusy || !isSessionReady" @click="syncWorldSnapshot">从主机同步世界快照</button>
-          </div>
-          <p v-if="snapshotInfo" class="fc-muted" style="margin-top: 8px">{{ snapshotInfo }}</p>
-          <div class="fc-divider" />
-          <h3 class="fc-panel-title">房间服务端</h3>
-          <div class="fc-summary-row">
-            <span class="fc-chip" :class="serverStatusClass">{{ serverStatusLabel }}</span>
-            <span v-if="server?.status === 'running'" class="fc-muted" style="font-size: 12px">
-              PID {{ server.pid }} · 游戏端口 {{ server.port }} · 登录网关 {{ server.gatewayPort }}
-            </span>
-          </div>
-          <div v-if="server?.players.length" class="fc-muted" style="font-size: 12px; margin-bottom: 8px">
-            在线：{{ server.players.join('、') }}
-          </div>
-          <p v-if="serverError || server?.error || server?.clientError" class="fc-error">
-            {{ serverError || server?.error || server?.clientError }}
-          </p>
-          <p v-if="server?.clientPid" class="fc-muted" style="font-size: 12px">客户端 PID {{ server.clientPid }}</p>
-          <div style="display: flex; gap: 10px; flex-wrap: wrap">
-            <button
-              v-if="server?.status !== 'running' && server?.status !== 'starting'"
-              class="fc-btn"
-              :disabled="serverBusy"
-              @click="startServer"
-            >
-              <FcIcon name="play" :size="16" />
-              {{ serverBusy ? '正在准备服务端…' : '启动房间服务端' }}
-            </button>
-            <button
-              v-if="server?.status === 'running' || server?.status === 'starting'"
-              class="fc-btn danger"
-              :disabled="serverBusy"
-              @click="stopServer"
-            >
-              <FcIcon name="stop" :size="16" />
-              {{ serverBusy ? '正在停服…' : '安全停止' }}
-            </button>
-            <button
-              v-if="server?.status === 'running'"
-              class="fc-btn"
-              :disabled="launching || !selectedInstance"
-              @click="launchGame"
-            >
-              <FcIcon name="play" :size="16" />
-              {{ launching ? '正在启动客户端…' : '启动游戏并连接网关' }}
-            </button>
-          </div>
-          <pre v-if="server?.logs.length" class="fc-log">{{ server.logs.slice(-16).join('\n') }}</pre>
-          <div class="fc-divider" />
-          <h3 class="fc-panel-title">P2P 私人联机</h3>
-          <p class="fc-muted" style="font-size: 12px">
-            手动 SDP 令牌作为诊断和备用连接路径。主机为每个已认证成员建立独立登录网关，成员经加密 TCP 代理进入同一世界。
-          </p>
-          <div v-if="fcState?.sessionStatus && fcState.sessionStatus !== 'idle'" class="fc-summary-row">
-            <span class="fc-chip" :class="fcState.sessionStatus === 'authorized' ? 'success' : 'plain'">
-              {{ fcState.sessionStatus }}
-            </span>
-            <span v-if="fcState.sessionRemoteGameName" class="fc-muted" style="font-size: 12px">
-              {{ fcState.sessionRole === 'host' ? '成员' : '主机' }}：{{ fcState.sessionRemoteGameName }}
-            </span>
-            <span v-if="fcState.sessionJoinPort" class="fc-muted" style="font-size: 12px">
-              本地代理端口 {{ fcState.sessionJoinPort }}
-            </span>
-          </div>
-          <div class="fc-field">
-            <label for="fc-offer-token">连接令牌</label>
-            <textarea id="fc-offer-token" v-model="sessionToken" class="fc-textarea" rows="3" placeholder="主机生成后发给成员；成员在此粘贴主机令牌" />
-          </div>
-          <div class="fc-field">
-            <label for="fc-invite-input">邀请凭据（成员加入时）</label>
-            <input id="fc-invite-input" v-model="sessionInvite" class="fc-input" placeholder="成员首次连接需要邀请">
-          </div>
-          <div style="display: flex; gap: 8px; flex-wrap: wrap">
-            <button class="fc-btn secondary" :disabled="sessionBusy" @click="createSessionOffer">主机生成令牌</button>
-            <button class="fc-btn secondary" :disabled="sessionBusy || !sessionToken.trim()" @click="acceptSessionOffer">成员接受令牌</button>
-            <button class="fc-btn secondary" :disabled="sessionBusy || !sessionToken.trim()" @click="applySessionAnswer">主机应用应答</button>
-            <button class="fc-btn ghost" :disabled="sessionBusy" @click="closeSession">断开会话</button>
-            <button
-              v-if="fcState?.sessionRole === 'guest' && fcState?.sessionJoinPort"
-              class="fc-btn"
-              :disabled="launching || !selectedInstance"
-              @click="launchGame"
-            >
-              <FcIcon name="play" :size="16" />
-              进入房间世界
-            </button>
-          </div>
-          <p v-if="sessionError" class="fc-error">{{ sessionError }}</p>
-          <div class="fc-note" style="margin-top: 12px; font-size: 12px">
-            主机使用本机实时房间网关；成员只使用该房间认证后的代理端口，不复用其他房间地址。
-          </div>
+        <div class="room-tools">
+          <details class="room-tool">
+            <summary>创建实例快照<FcIcon name="chevron" :size="16" /></summary>
+            <div class="room-tool-body">
+              <div class="ui-field">
+                <label for="fc-snap-instance">实例</label>
+                <select id="fc-snap-instance" v-model="selectedInstance" class="ui-select">
+                  <option v-for="instance in instances" :key="instance.path" :value="instance.path">
+                    {{ instance.name || instance.path }}
+                  </option>
+                </select>
+              </div>
+              <div class="ui-field">
+                <label for="fc-snap-world">世界目录</label>
+                <select id="fc-snap-world" v-model="selectedWorld" class="ui-select">
+                  <option v-for="world in worlds" :key="world.name" :value="world.name">
+                    {{ world.name }}
+                  </option>
+                </select>
+                <small>只列出实例 saves/ 下的真实目录；不会读取运行中的服务端目录。</small>
+              </div>
+              <div class="ui-field">
+                <label for="fc-snap-note">备注（可选）</label>
+                <input
+                  id="fc-snap-note"
+                  v-model="snapshotNote"
+                  class="ui-input"
+                  maxlength="200"
+                  placeholder="例如：停服后的稳定快照"
+                />
+              </div>
+              <label class="room-toggle" style="border: 0">
+                <input v-model="confirmedStopped" type="checkbox" />
+                <span class="room-grow">我确认该实例的 Minecraft 服务端已停止</span>
+              </label>
+              <p v-if="snapshotError" class="ui-error">{{ snapshotError }}</p>
+              <button
+                class="ui-btn primary"
+                style="margin-top: 10px"
+                :disabled="snapshotBusy || !selectedWorld || !confirmedStopped"
+                @click="createSnapshot"
+              >
+                <FcIcon name="archive" :size="16" />
+                {{ snapshotBusy ? '正在校验并提交…' : '生成实例快照' }}
+              </button>
+            </div>
+          </details>
+          <details class="room-tool">
+            <summary>备份房间服务端世界<FcIcon name="chevron" :size="16" /></summary>
+            <div class="room-tool-body">
+              <p class="ui-dim" style="font-size: 12px">
+                直接读取本房间真实服务端目录下的世界存档。安全停止时会自动生成一份“安全停止自动备份”。
+              </p>
+              <label class="room-toggle" style="border: 0">
+                <input v-model="serverSnapshotConfirmed" type="checkbox" />
+                <span class="room-grow">我确认房间服务端已停止</span>
+              </label>
+              <button
+                class="ui-btn secondary"
+                style="margin-top: 10px"
+                :disabled="
+                  snapshotBusy ||
+                  !serverSnapshotConfirmed ||
+                  server?.status === 'running' ||
+                  server?.status === 'starting'
+                "
+                @click="createServerSnapshot"
+              >
+                <FcIcon name="archive" :size="16" />
+                {{ snapshotBusy ? '正在校验并提交…' : '备份服务端世界' }}
+              </button>
+            </div>
+          </details>
+          <details class="room-tool">
+            <summary>托管状态<FcIcon name="chevron" :size="16" /></summary>
+            <div class="room-tool-body">
+              <template v-if="hostStatus">
+                <dl class="room-facts">
+                  <dt>当前任期</dt>
+                  <dd>term {{ hostStatus.term }}</dd>
+                  <dt>托管设备</dt>
+                  <dd>{{ hostStatus.holderGameName || hostStatus.holderDeviceId.slice(0, 12) }}</dd>
+                  <dt>已提交快照</dt>
+                  <dd>
+                    {{
+                      hostStatus.committedSnapshotDigest
+                        ? `#${hostStatus.committedSequence}`
+                        : '尚未提交'
+                    }}
+                  </dd>
+                </dl>
+              </template>
+              <template v-else>
+                <p class="ui-dim" style="font-size: 12px">
+                  尚未登记托管租约。初始登记需本机被授权托管且确认没有其他权威写入者。
+                </p>
+                <button
+                  v-if="isOwner || detail.summary.canHost"
+                  class="ui-btn secondary"
+                  :disabled="snapshotBusy"
+                  @click="claimHost"
+                >
+                  登记本机为初始托管者
+                </button>
+              </template>
+              <div class="room-note" style="margin-top: 14px; font-size: 12px">
+                快照按内容哈希存储；恢复会先校验全部对象，暂存后再原子替换世界目录，并保留回滚备份。
+                未获得租约的一方不能写入或自动接管。
+              </div>
+            </div>
+          </details>
+          <details class="room-tool">
+            <summary>主机移交<FcIcon name="chevron" :size="16" /></summary>
+            <div class="room-tool-body">
+              <div class="ui-field">
+                <label for="fc-handoff-target">移交给</label>
+                <select id="fc-handoff-target" v-model="handoffTarget" class="ui-select">
+                  <option value="">选择可托管成员</option>
+                  <option
+                    v-for="member in handoffCandidates"
+                    :key="member.deviceId"
+                    :value="member.deviceId"
+                  >
+                    {{ member.gameName }} · {{ member.deviceId.slice(0, 12) }}…
+                  </option>
+                </select>
+              </div>
+              <div style="display: flex; gap: 10px; flex-wrap: wrap">
+                <button
+                  class="ui-btn secondary"
+                  :disabled="snapshotBusy || !handoffTarget || !hostStatus"
+                  @click="prepareHandoffToken"
+                >
+                  生成移交提案
+                </button>
+              </div>
+              <div class="ui-field" style="margin-top: 12px">
+                <label for="fc-handoff-token">移交令牌（在目标设备粘贴）</label>
+                <textarea
+                  id="fc-handoff-token"
+                  v-model="handoffToken"
+                  class="ui-input room-textarea"
+                  rows="3"
+                  placeholder="fh1.…"
+                />
+              </div>
+              <div style="display: flex; gap: 10px; flex-wrap: wrap">
+                <button
+                  class="ui-btn ghost"
+                  :disabled="snapshotBusy || !handoffToken"
+                  @click="acceptHandoffToken"
+                >
+                  接受提案
+                </button>
+                <button
+                  class="ui-btn ghost"
+                  :disabled="snapshotBusy || !handoffToken"
+                  @click="finalizeHandoffToken"
+                >
+                  本机释放并完成
+                </button>
+                <button
+                  class="ui-btn ghost"
+                  :disabled="snapshotBusy || !handoffToken"
+                  @click="activateHandoffToken"
+                >
+                  激活新租约
+                </button>
+              </div>
+              <p v-if="handoffError" class="ui-error">{{ handoffError }}</p>
+              <div class="room-note" style="margin-top: 12px; font-size: 12px">
+                顺序：旧主机生成提案 → 新主机接受并回传证书 → 旧主机释放并回传凭证 → 新主机激活。
+                新主机必须已持有最终快照，否则拒绝接受。
+              </div>
+            </div>
+          </details>
+          <details class="room-tool">
+            <summary>跨设备世界快照<FcIcon name="chevron" :size="16" /></summary>
+            <div class="room-tool-body">
+              <p class="ui-dim" style="font-size: 12px">
+                复用同一个已认证 P2P
+                文件通道，按内容哈希传输世界对象；全部对象校验通过后才写入本地快照库。
+              </p>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap">
+                <button
+                  class="ui-btn secondary"
+                  :disabled="snapshotBusy"
+                  @click="shareWorldSnapshot"
+                >
+                  共享最新快照
+                </button>
+                <button
+                  class="ui-btn primary"
+                  :disabled="snapshotBusy || !isSessionReady"
+                  @click="syncWorldSnapshot"
+                >
+                  从主机同步世界快照
+                </button>
+              </div>
+              <p v-if="snapshotInfo" class="ui-dim" style="margin-top: 8px">{{ snapshotInfo }}</p>
+            </div>
+          </details>
+          <details class="room-tool">
+            <summary>房间服务端<FcIcon name="chevron" :size="16" /></summary>
+            <div class="room-tool-body">
+              <div class="room-badges">
+                <span class="ui-chip" :class="serverStatusClass">{{ serverStatusLabel }}</span>
+                <span v-if="server?.status === 'running'" class="ui-dim" style="font-size: 12px">
+                  PID {{ server.pid }} · 游戏端口 {{ server.port }} · 登录网关
+                  {{ server.gatewayPort }}
+                </span>
+              </div>
+              <div
+                v-if="server?.players.length"
+                class="ui-dim"
+                style="font-size: 12px; margin-bottom: 8px"
+              >
+                在线：{{ server.players.join('、') }}
+              </div>
+              <p v-if="serverError || server?.error || server?.clientError" class="ui-error">
+                {{ serverError || server?.error || server?.clientError }}
+              </p>
+              <p v-if="server?.clientPid" class="ui-dim" style="font-size: 12px">
+                客户端 PID {{ server.clientPid }}
+              </p>
+              <div style="display: flex; gap: 10px; flex-wrap: wrap">
+                <button
+                  v-if="server?.status !== 'running' && server?.status !== 'starting'"
+                  class="ui-btn primary"
+                  :disabled="serverBusy"
+                  @click="startServer"
+                >
+                  <FcIcon name="play" :size="16" />
+                  {{ serverBusy ? '正在准备服务端…' : '启动房间服务端' }}
+                </button>
+                <button
+                  v-if="server?.status === 'running' || server?.status === 'starting'"
+                  class="ui-btn danger"
+                  :disabled="serverBusy"
+                  @click="stopServer"
+                >
+                  <FcIcon name="stop" :size="16" />
+                  {{ serverBusy ? '正在停服…' : '安全停止' }}
+                </button>
+                <button
+                  v-if="server?.status === 'running'"
+                  class="ui-btn primary"
+                  :disabled="launching || !selectedInstance"
+                  @click="launchGame"
+                >
+                  <FcIcon name="play" :size="16" />
+                  {{ launching ? '正在启动客户端…' : '启动游戏并连接网关' }}
+                </button>
+              </div>
+              <pre v-if="server?.logs.length" class="room-log">{{
+                server.logs.slice(-16).join('\n')
+              }}</pre>
+            </div>
+          </details>
+          <details class="room-tool">
+            <summary>手动连接好友<FcIcon name="chevron" :size="16" /></summary>
+            <div class="room-tool-body">
+              <p class="ui-dim" style="font-size: 12px">
+                手动 SDP
+                令牌作为诊断和备用连接路径。主机为每个已认证成员建立独立登录网关，成员经加密 TCP
+                代理进入同一世界。
+              </p>
+              <div
+                v-if="fcState?.sessionStatus && fcState.sessionStatus !== 'idle'"
+                class="room-badges"
+              >
+                <span
+                  class="ui-chip"
+                  :class="fcState.sessionStatus === 'authorized' ? 'success' : 'plain'"
+                >
+                  {{ fcState.sessionStatus }}
+                </span>
+                <span v-if="fcState.sessionRemoteGameName" class="ui-dim" style="font-size: 12px">
+                  {{ fcState.sessionRole === 'host' ? '成员' : '主机' }}：{{
+                    fcState.sessionRemoteGameName
+                  }}
+                </span>
+                <span v-if="fcState.sessionJoinPort" class="ui-dim" style="font-size: 12px">
+                  本地代理端口 {{ fcState.sessionJoinPort }}
+                </span>
+              </div>
+              <div class="ui-field">
+                <label for="fc-offer-token">连接令牌</label>
+                <textarea
+                  id="fc-offer-token"
+                  v-model="sessionToken"
+                  class="ui-input room-textarea"
+                  rows="3"
+                  placeholder="主机生成后发给成员；成员在此粘贴主机令牌"
+                />
+              </div>
+              <div class="ui-field">
+                <label for="fc-invite-input">邀请凭据（成员加入时）</label>
+                <input
+                  id="fc-invite-input"
+                  v-model="sessionInvite"
+                  class="ui-input"
+                  placeholder="成员首次连接需要邀请"
+                />
+              </div>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap">
+                <button
+                  class="ui-btn secondary"
+                  :disabled="sessionBusy"
+                  @click="createSessionOffer"
+                >
+                  主机生成令牌
+                </button>
+                <button
+                  class="ui-btn secondary"
+                  :disabled="sessionBusy || !sessionToken.trim()"
+                  @click="acceptSessionOffer"
+                >
+                  成员接受令牌
+                </button>
+                <button
+                  class="ui-btn secondary"
+                  :disabled="sessionBusy || !sessionToken.trim()"
+                  @click="applySessionAnswer"
+                >
+                  主机应用应答
+                </button>
+                <button class="ui-btn ghost" :disabled="sessionBusy" @click="closeSession">
+                  断开会话
+                </button>
+                <button
+                  v-if="fcState?.sessionRole === 'guest' && fcState?.sessionJoinPort"
+                  class="ui-btn primary"
+                  :disabled="launching || !selectedInstance"
+                  @click="launchGame"
+                >
+                  <FcIcon name="play" :size="16" />
+                  进入房间世界
+                </button>
+              </div>
+              <p v-if="sessionError" class="ui-error">{{ sessionError }}</p>
+              <div class="room-note" style="margin-top: 12px; font-size: 12px">
+                主机使用本机实时房间网关；成员只使用该房间认证后的代理端口，不复用其他房间地址。
+              </div>
+            </div>
+          </details>
         </div>
       </div>
     </template>
 
     <!-- invite creation -->
-    <div v-if="showInviteForm" class="fc-overlay" role="dialog" aria-modal="true" aria-labelledby="fc-invite-title" @click.self="showInviteForm = false">
-      <div class="fc-modal" style="max-width: 560px">
-        <div class="fc-modal-head">
+    <div
+      v-if="showInviteForm"
+      class="ui-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="fc-invite-title"
+      @click.self="showInviteForm = false"
+    >
+      <div class="ui-dialog room-invite-dialog" style="max-width: 560px">
+        <div class="ui-dialog-head">
           <div>
             <h2 id="fc-invite-title">生成邀请</h2>
             <p>邀请由房主签名，包含当前房间清单快照；默认 24 小时有效。</p>
           </div>
-          <button class="fc-icon-btn" aria-label="关闭" @click="showInviteForm = false">
+          <button class="ui-icon-btn" aria-label="关闭" @click="showInviteForm = false">
             <FcIcon name="close" />
           </button>
         </div>
-        <div class="fc-field">
-          <label for="fc-invite-role">角色</label>
-          <select id="fc-invite-role" v-model="inviteRole" class="fc-select">
-            <option value="member">成员</option>
-            <option value="admin">管理员</option>
-          </select>
+        <div class="ui-dialog-body">
+          <div class="ui-field">
+            <label for="fc-invite-role">角色</label>
+            <select id="fc-invite-role" v-model="inviteRole" class="ui-select">
+              <option value="member">成员</option>
+              <option value="admin">管理员</option>
+            </select>
+          </div>
+          <label class="room-toggle">
+            <input v-model="inviteCanHost" type="checkbox" />
+            <span class="room-grow">允许该成员托管世界</span>
+          </label>
+          <label class="room-toggle">
+            <input v-model="inviteCanBackup" type="checkbox" />
+            <span class="room-grow">允许该成员持有备份</span>
+          </label>
+          <div class="ui-field" style="margin-top: 14px">
+            <label for="fc-invite-expiry">有效期</label>
+            <select id="fc-invite-expiry" v-model="inviteExpiry" class="ui-select">
+              <option value="24h">24 小时</option>
+              <option value="7d">7 天</option>
+              <option value="never">永不过期</option>
+            </select>
+          </div>
+          <p v-if="inviteError" class="ui-error">{{ inviteError }}</p>
+          <div v-if="generatedCode" class="ui-field">
+            <label for="fc-invite-result">邀请凭据</label>
+            <textarea
+              id="fc-invite-result"
+              class="ui-input room-textarea"
+              readonly
+              :value="generatedCode"
+            />
+            <button
+              class="ui-btn secondary"
+              style="align-self: flex-start"
+              @click="copyText(generatedCode)"
+            >
+              <FcIcon name="copy" :size="16" />
+              复制邀请
+            </button>
+          </div>
         </div>
-        <label class="fc-checkline">
-          <input v-model="inviteCanHost" type="checkbox">
-          <span class="fc-grow">允许该成员托管世界</span>
-        </label>
-        <label class="fc-checkline">
-          <input v-model="inviteCanBackup" type="checkbox">
-          <span class="fc-grow">允许该成员持有备份</span>
-        </label>
-        <div class="fc-field" style="margin-top: 14px">
-          <label for="fc-invite-expiry">有效期</label>
-          <select id="fc-invite-expiry" v-model="inviteExpiry" class="fc-select">
-            <option value="24h">24 小时</option>
-            <option value="7d">7 天</option>
-            <option value="never">永不过期</option>
-          </select>
-        </div>
-        <p v-if="inviteError" class="fc-error">{{ inviteError }}</p>
-        <div v-if="generatedCode" class="fc-field">
-          <label for="fc-invite-result">邀请凭据</label>
-          <textarea id="fc-invite-result" class="fc-textarea" readonly :value="generatedCode" />
-          <button class="fc-btn secondary" style="align-self: flex-start" @click="copyText(generatedCode)">
-            <FcIcon name="copy" :size="16" />
-            复制邀请
-          </button>
-        </div>
-        <div class="fc-modal-actions">
-          <button class="fc-btn secondary" @click="showInviteForm = false">关闭</button>
-          <button class="fc-btn" :disabled="creatingInvite" @click="generateInvite">
+        <div class="ui-dialog-actions">
+          <button class="ui-btn secondary" @click="showInviteForm = false">关闭</button>
+          <button class="ui-btn primary" :disabled="creatingInvite" @click="generateInvite">
             <FcIcon name="link" :size="16" />
             {{ creatingInvite ? '正在签名…' : generatedCode ? '再生成一张' : '生成邀请' }}
           </button>
@@ -686,6 +1009,7 @@ import {
 import { useService } from '@/composables/service'
 import { useFreesCraft } from '@/composables/freesCraft'
 import { useState } from '@/composables/syncableState'
+import worldArtwork from '@/assets/frees-craft/illustrations/forest-world.svg'
 import FcIcon from '@/components/frees-craft/FcIcon.vue'
 
 const props = defineProps<{ roomId: string }>()
@@ -1279,16 +1603,4 @@ const formatTime = (iso: string) => {
 }
 </script>
 
-<style scoped>
-.fc-log {
-  margin: 12px 0 0;
-  max-height: 180px;
-  overflow: auto;
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: #0f1b2d;
-  color: #cfe0ff;
-  font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
-  white-space: pre-wrap;
-}
-</style>
+<style scoped src="../styles/room-detail.css" />

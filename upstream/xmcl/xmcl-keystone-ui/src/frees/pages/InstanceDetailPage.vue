@@ -48,6 +48,10 @@
     </section>
 
     <section v-else-if="currentTab === 'mods'">
+      <div class="mods-local-actions">
+        <button class="ui-btn secondary" :disabled="modBusy" @click="importLocalMods"><FcIcon name="upload" :size="15" />导入 JAR</button>
+        <button class="ui-btn ghost" @click="openModsDirectory"><FcIcon name="folder" :size="15" />打开模组目录</button>
+      </div>
       <div class="mods-toolbar">
         <div class="ui-search" style="flex: 1">
           <FcIcon name="search" :size="15" />
@@ -162,6 +166,7 @@ import InstanceLaunchSettings from './InstanceLaunchSettings.vue'
 import GameLogDiagnostics from '../components/GameLogDiagnostics.vue'
 import InstanceSavesPanel from '../components/InstanceSavesPanel.vue'
 import InstanceScreenshotsPanel from '../components/InstanceScreenshotsPanel.vue'
+import { importLocalModFiles } from '../composables/localModImport'
 import { redactGameLog } from '../composables/gameDiagnostics'
 
 const route = useRoute()
@@ -287,6 +292,28 @@ const modName = (mod: any) => modMetadata(mod).name || mod.fileName
 const modId = (mod: any) => modMetadata(mod).modid || modMetadata(mod).modId || modMetadata(mod).id || '—'
 const modVersion = (mod: any) => modMetadata(mod).version || '—'
 const modEnabled = (mod: any) => !String(mod.fileName || '').endsWith('.disabled')
+
+async function importLocalMods() {
+  const target = instance.value?.path
+  const generation = routeGeneration
+  if (!target || modBusy.value) return
+  modBusy.value = true; modError.value = ''
+  try {
+    const result = await windowController.showOpenDialog({ title: '导入本地模组', properties: ['openFile', 'multiSelections'], filters: [{ name: 'JAR 模组', extensions: ['jar'] }] })
+    if (result.canceled || path.value !== target || routeGeneration !== generation) return
+    const installed = await importLocalModFiles(modsService, target, result.filePaths)
+    if (path.value === target && routeGeneration === generation) {
+      await refreshMods()
+      message.value = `导入结果：${installed.length} 个文件已安装。请在游戏重启后使用。`
+    }
+  } catch (e) { if (path.value === target && routeGeneration === generation) modError.value = e instanceof Error ? e.message : '导入失败，请重试。' }
+  finally { if (path.value === target && routeGeneration === generation) modBusy.value = false }
+}
+async function openModsDirectory() {
+  if (!instance.value) return
+  try { await modsService.showDirectory(instance.value.path) }
+  catch (e) { modError.value = e instanceof Error ? e.message : '无法打开模组目录。' }
+}
 
 async function refreshMods() {
   const target = instance.value?.path
@@ -414,6 +441,7 @@ watch(() => instance.value?.path, async (target) => {
 .detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
 .detail-data-actions { margin-top: 14px; }
 .settings-actions { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.mods-local-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
 .mods-toolbar { display: flex; gap: 8px; margin-bottom: 12px; }
 .logs-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
 .log-view { margin: 0; padding: 14px; min-height: 340px; max-height: 60vh; overflow: auto; border: 1px solid var(--border-soft); border-radius: var(--radius-lg); background: var(--bg-window); color: var(--text-2); font: 11.5px/1.6 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; }

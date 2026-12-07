@@ -10,6 +10,9 @@
 - Top bar now distinguishes "新版本" from "新版本已下载" so users know the
   verified package is ready without reopening settings.
 - Built-in STUN list covered by tests; ICE config file forced to 0600.
+- Release builds are now native per architecture (macOS x64 on an Intel runner,
+  Linux ARM64 on an ARM runner). Cross-built x64 macOS bundles previously
+  embedded an arm64 `node_datachannel.node` and failed at runtime.
 
 ## 0.1.0-alpha.12 — 2026-12-07
 

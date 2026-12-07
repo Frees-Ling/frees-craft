@@ -82,21 +82,41 @@ async function buildMain(
  * @param config The electron builder config
  * @param dir Use dir mode to build
  */
+function limitToArch(config: Configuration, arch: string): Configuration {
+  const limit = (platform: any) => platform && Array.isArray(platform.target)
+    ? { ...platform, target: platform.target.map((target: any) => ({ ...target, arch: [arch] })) }
+    : platform
+  return {
+    ...config,
+    mac: limit(config.mac),
+    win: limit(config.win),
+    linux: limit(config.linux),
+  }
+}
+
 async function buildElectron(config: Configuration, dir: boolean) {
   console.log(chalk.bold.underline('Build electron'))
   const start = Date.now()
+  const buildArch = (process.env.BUILD_ARCH ?? '').trim()
+  if (buildArch && buildArch !== 'x64' && buildArch !== 'arm64') {
+    throw new Error(`BUILD_ARCH must be x64 or arm64, got ${buildArch}`)
+  }
+  const effectiveConfig = buildArch ? limitToArch(config, buildArch) : config
   const files = await electronBuilder({
     // electron-builder's `CliOptions` extends `PublishOptions` from
     // `electron-publish`, but that import fails to resolve under pnpm's
     // strict isolation (electron-builder doesn't declare it as a dep),
     // so TS erases `publish` from the type. Cast to keep the option.
     publish: 'never',
-    config,
+    config: effectiveConfig,
     ...(dir ? {
       dir: true,
       x64: true,
       arm64: process.platform !== 'win32'
     } : {}),
+    ...(buildArch === 'x64' ? { x64: true, arm64: false, universal: false }
+      : buildArch === 'arm64' ? { x64: false, arm64: true, universal: false }
+        : {}),
   } as Parameters<typeof electronBuilder>[0])
 
   for (const file of files) {

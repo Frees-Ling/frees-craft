@@ -41,6 +41,26 @@ describe('downloadHistory', () => {
     expect(done[0].endedAt).toBe(2000)
   })
 
+  it('redacts signed URLs and tokens from persisted errors', () => {
+    const history = mergeDownloadHistory([], [task({
+      state: TaskState.Failed,
+      error: { message: 'download failed https://cdn.example.com/a.jar?token=secret authorization: Bearer abc123' },
+    } as any)], 1000)
+    expect(history[0].error).toContain('https://cdn.example.com/a.jar')
+    expect(history[0].error).not.toContain('secret')
+    expect(history[0].error).not.toContain('abc123')
+  })
+
+  it('sanitizes legacy persisted errors on read', () => {
+    const storage = {
+      getItem: () => JSON.stringify([{
+        id: 'a', type: 'x', state: 3, startedAt: 1,
+        error: 'failed https://cdn.example.com/a.jar?token=legacy-secret',
+      }]),
+    }
+    expect(readDownloadHistory(storage)[0].error).not.toContain('legacy-secret')
+  })
+
   it('keeps finished tasks after they leave the feed', () => {
     const history = mergeDownloadHistory([], [task({ state: TaskState.Failed })], 1000)
     const next = mergeDownloadHistory(history, [], 5000)

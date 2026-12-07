@@ -1,4 +1,5 @@
 import { TaskState, type Tasks } from '@xmcl/runtime-api'
+import { safeTaskError } from './taskPresentation'
 
 export interface DownloadHistoryEntry {
   id: string
@@ -78,7 +79,8 @@ export function mergeDownloadHistory(
       total: total || existing?.total || 0,
       startedAt: existing?.startedAt ?? now,
       endedAt: isTerminal(task.state) ? (existing?.endedAt || now) : 0,
-      error: task.error ? String((task.error as any).message ?? task.error).slice(0, 1000) : '',
+      // Errors can embed signed URLs or auth headers; never persist them raw.
+      error: task.error ? safeTaskError(task.error) : '',
     }
     byId.set(task.id, entry)
   }
@@ -97,6 +99,8 @@ export function readDownloadHistory(storage: Pick<Storage, 'getItem'> | undefine
     return parsed.filter((entry): entry is DownloadHistoryEntry =>
       entry && typeof entry.id === 'string' && typeof entry.type === 'string' &&
       typeof entry.state === 'number' && typeof entry.startedAt === 'number')
+      // Entries written by older builds may still contain raw error text.
+      .map(entry => ({ ...entry, error: typeof entry.error === 'string' ? safeTaskError(entry.error) : '' }))
   } catch {
     return []
   }

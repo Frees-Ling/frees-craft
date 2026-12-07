@@ -21,8 +21,10 @@
 - Game library: persistent favorites pinned above the sort order, groups with
   filtering, custom icon/cover picker, playtime totals and sorting; launcher
   directory import now has a read-only preview with collisions and shared dirs.
-- Download history persists across restarts with state filters and safe source
-  redaction; pause is reported as unsupported rather than faked.
+- Download history persists across restarts with state filters and redaction of
+  task sources and error text (signed URLs/tokens are never written to local
+  storage, including legacy entries read back); pause is reported as unsupported
+  rather than faked.
 - Auto backup UI with interval/retention count/age/size limits, per-instance and
   category selection, manifest preview, transactional restore and delete.
 - Storage usage/cleanup: real directory sizes, safe/shared/user/authority modes,

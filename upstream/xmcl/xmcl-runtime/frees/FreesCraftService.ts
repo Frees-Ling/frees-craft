@@ -99,6 +99,7 @@ import {
 } from '@xmcl/frees-craft'
 import { createHash } from 'node:crypto'
 import {
+  chmodSync,
   copyFileSync,
   createWriteStream,
   existsSync,
@@ -1375,7 +1376,9 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
         await this.app.secretStorage.put('frees-network', 'turn-credential', validateTurnCredential(input.turnCredential))
       }
     }
-    writeFileSync(this.getAppDataPath('frees-network.json'), JSON.stringify(next, null, 2), { mode: 0o600 })
+    const configPath = this.getAppDataPath('frees-network.json')
+    writeFileSync(configPath, JSON.stringify(next, null, 2), { mode: 0o600 })
+    try { chmodSync(configPath, 0o600) } catch { /* best effort on platforms without POSIX modes */ }
     return this.getIceConfig()
   }
 

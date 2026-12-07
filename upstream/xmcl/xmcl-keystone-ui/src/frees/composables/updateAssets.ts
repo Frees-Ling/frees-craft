@@ -32,11 +32,11 @@ export function selectUpdateAsset(
       ?? installers.find(asset => /-win-(?:x64|arm64)-portable\.exe$/i.test(asset.name) && matchesArch(asset.name, arch))
   }
   if (platform === 'darwin') {
-    const mac = installers.filter(asset => /-mac-(?:x64|arm64)\.(?:dmg|zip)$/i.test(asset.name))
+    const mac = installers.filter(asset => /-(?:(?:mac|darwin)-)?(?:x64|arm64)\.(?:dmg|zip)$/i.test(asset.name))
     const forArch = mac.filter(asset => matchesArch(asset.name, arch))
     return forArch.find(asset => asset.name.toLowerCase().endsWith('.dmg'))
       ?? forArch.find(asset => asset.name.toLowerCase().endsWith('.zip'))
   }
-  const linux = installers.filter(asset => /-linux-(?:x64|arm64)\.AppImage$/i.test(asset.name))
+  const linux = installers.filter(asset => /-linux-(?:x64|x86_64|arm64)\.AppImage$/i.test(asset.name))
   return linux.find(asset => matchesArch(asset.name, arch))
 }

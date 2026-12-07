@@ -254,10 +254,10 @@ jobs:
           require '*-win-x64-setup.exe'
           require '*-win-x64-portable.exe'
           require '*-arm64.dmg'
-          require '*-mac-arm64.zip'
+          require '*-darwin-arm64.zip'
           require '*-x64.dmg'
-          require '*-mac-x64.zip'
-          require '*-linux-x64.AppImage'
+          require '*-darwin-x64.zip'
+          require '*-linux-x86_64.AppImage'
           duplicates="$(find dist -maxdepth 1 -type f -printf '%f\n' | sort | uniq -d)"
           if [ -n "$duplicates" ]; then echo "duplicate asset names: $duplicates" >&2; exit 1; fi
           ls -lh dist

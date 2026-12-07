@@ -955,15 +955,22 @@
                   本地代理端口 {{ fcState.sessionJoinPort }}
                 </span>
               </div>
+              <div class="room-note" style="font-size: 11.5px; margin-bottom: 8px">
+                步骤：① 主机生成连接码并复制给好友 → ② 好友粘贴后生成应答码并回传 → ③ 主机粘贴应答码完成连接。连接建立后会自动同步整合包，无需手动下载。
+              </div>
               <div class="ui-field">
-                <label for="fc-offer-token">连接令牌</label>
+                <label for="fc-offer-token">连接码 / 应答码</label>
                 <textarea
                   id="fc-offer-token"
                   v-model="sessionToken"
                   class="ui-input room-textarea"
                   rows="3"
-                  placeholder="主机生成后发给成员；成员在此粘贴主机令牌"
+                  placeholder="主机生成后发给好友；好友生成应答码后回传给主机"
                 />
+                <div style="display: flex; gap: 8px; margin-top: 6px; align-items: center">
+                  <button class="ui-btn ghost" :disabled="!sessionToken.trim()" @click="copySessionToken">复制当前连接码</button>
+                  <span class="ui-dim" style="font-size: 11px">连接码较长是正常现象，它包含加密连接信息。</span>
+                </div>
               </div>
               <div class="ui-field">
                 <label for="fc-invite-input">邀请凭据（成员加入时）</label>
@@ -980,21 +987,21 @@
                   :disabled="sessionBusy"
                   @click="createSessionOffer"
                 >
-                  主机生成令牌
+                  ① 主机生成连接码
                 </button>
                 <button
                   class="ui-btn secondary"
                   :disabled="sessionBusy || !sessionToken.trim()"
                   @click="acceptSessionOffer"
                 >
-                  成员接受令牌
+                  ② 好友生成应答码
                 </button>
                 <button
                   class="ui-btn secondary"
                   :disabled="sessionBusy || !sessionToken.trim()"
                   @click="applySessionAnswer"
                 >
-                  主机应用应答
+                  ③ 主机应用应答码
                 </button>
                 <button class="ui-btn ghost" :disabled="sessionBusy" @click="closeSession">
                   断开会话
@@ -1010,6 +1017,7 @@
                 </button>
               </div>
               <p v-if="sessionError" class="ui-error">{{ sessionError }}</p>
+              <p v-if="sessionNotice" class="ui-note" role="status">{{ sessionNotice }}</p>
               <div class="room-note" style="margin-top: 12px; font-size: 12px">
                 主机使用本机实时房间网关；成员只使用该房间认证后的代理端口，不复用其他房间地址。
               </div>
@@ -1216,6 +1224,7 @@ const sessionToken = ref('')
 const sessionInvite = ref('')
 const sessionBusy = ref(false)
 const sessionError = ref('')
+const sessionNotice = ref('')
 const iceStun = ref('')
 const iceTurnUrls = ref('')
 const iceTurnUsername = ref('')
@@ -1277,25 +1286,49 @@ async function clearTurnCredential() {
 
 void loadIceConfig()
 
+async function copySessionToken() {
+  const value = sessionToken.value.trim()
+  if (!value) return
+  try {
+    await navigator.clipboard.writeText(value)
+  } catch {
+    windowController.writeClipboard(value)
+  }
+  sessionNotice.value = '连接码已复制，发给好友即可。'
+}
+
 async function createSessionOffer() {
   sessionBusy.value = true
   sessionError.value = ''
+  sessionNotice.value = ''
   try {
     sessionToken.value = await service.createOffer(props.roomId)
+    sessionNotice.value = '已生成本机连接码。复制给好友，等好友生成应答码。'
   } catch (e: any) {
-    sessionError.value = e?.message ?? String(e)
+    sessionError.value = formatSessionError(e)
   } finally {
     sessionBusy.value = false
   }
 }
 
+function formatSessionError(e: any) {
+  const raw = e?.message ?? String(e)
+  if (raw.includes('session_offer_timeout') || raw.includes('session_answer_timeout')) return '连接码生成超时。请检查网络/STUN 后重试。'
+  if (raw.includes('session_auth_timeout') || raw.includes('session_not_authenticated')) return '身份认证超时。请确认双方在同一房间且邀请有效。'
+  if (raw.includes('session_description_conflict') || raw.includes('session_answer_state_invalid')) return '连接码已使用或状态不匹配。请重新生成后再试。'
+  if (raw.includes('update_install_in_progress')) return '软件更新正在安装，请等待应用重启后再联机。'
+  return raw
+}
+
 async function acceptSessionOffer() {
   sessionBusy.value = true
   sessionError.value = ''
+  sessionNotice.value = ''
   try {
     sessionToken.value = await service.acceptOffer(props.roomId, sessionToken.value.trim(), sessionInvite.value.trim() || undefined)
+    sessionNotice.value = '已生成应答码。复制回给主机完成连接。'
   } catch (e: any) {
-    sessionError.value = e?.message ?? String(e)
+    sessionError.value = formatSessionError(e)
   } finally {
     sessionBusy.value = false
   }
@@ -1304,12 +1337,14 @@ async function acceptSessionOffer() {
 async function applySessionAnswer() {
   sessionBusy.value = true
   sessionError.value = ''
+  sessionNotice.value = ''
   try {
     await service.applyAnswer(sessionToken.value.trim(), pendingAnswerConnectionId.value || undefined)
     pendingAnswerConnectionId.value = ''
     pendingAnswerToken.value = ''
+    sessionNotice.value = '连接已建立。接下来会自动准备整合包，然后即可进入世界。'
   } catch (e: any) {
-    sessionError.value = e?.message ?? String(e)
+    sessionError.value = formatSessionError(e)
   } finally {
     sessionBusy.value = false
   }

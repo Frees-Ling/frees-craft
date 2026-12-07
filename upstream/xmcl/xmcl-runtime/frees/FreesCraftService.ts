@@ -19,6 +19,7 @@ import {
   type FreesCraftLauncherPreview,
   type FreesCraftIceConfig,
   type FreesCraftSetIceConfigInput,
+  type FreesCraftSessionDiagnostics,
   MarketType,
   type FreesCraftPackDiff,
   type FreesCraftPackPublishResult,
@@ -1463,6 +1464,44 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     } catch (error) {
       await this.closeSessionInternal(session.connectionId)
       throw error
+    }
+  }
+
+  async getSessionDiagnostics(connectionId?: string): Promise<FreesCraftSessionDiagnostics | null> {
+    await this.initialize()
+    const session = this.sessions.get(connectionId ?? this.selectedConnectionId)
+    if (!session) return null
+    const describe = (value: unknown) => {
+      const candidate = typeof value === 'string'
+        ? value
+        : (value as any)?.candidate
+      if (typeof candidate !== 'string') return { type: 'unknown', protocol: 'unknown' }
+      const type = / typ (\w+)/.exec(candidate)?.[1] ?? 'unknown'
+      const protocol = /a=candidate:\S+ \d+ (\w+)/.exec(candidate)?.[1] ?? 'unknown'
+      return { type, protocol: protocol.toLowerCase() }
+    }
+    let selected: FreesCraftSessionDiagnostics['selected']
+    try {
+      const pair = await (session.manual as any).peer?.selectedCandidate?.()
+      if (pair) {
+        const local = describe(pair.local)
+        const remote = describe(pair.remote)
+        selected = { localType: local.type, remoteType: remote.type, protocol: local.protocol }
+      }
+    } catch {
+      // Diagnostics are best-effort; never fail the session UI.
+    }
+    const iceConfig = this.readIceConfig()
+    const iceServers = (iceConfig.stun || DEFAULT_STUN_URLS).split(',').filter(Boolean).length +
+      iceConfig.turnUrls.split(',').filter(Boolean).length
+    return {
+      connectionId: session.connectionId,
+      role: session.role,
+      status: session.status,
+      remoteGameName: session.remoteGameName ?? '',
+      joinPort: session.joinPort ?? 0,
+      iceServers,
+      selected,
     }
   }
 

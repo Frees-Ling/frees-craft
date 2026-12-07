@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.0-alpha.13 — 2026-12-07
+
+- First end-to-end automated public release completed for alpha.12: main push
+  triggered required checks, three-platform builds from one SHA, Ed25519
+  signing, anonymous asset verification and publication as a prerelease.
+- Multiplayer diagnostics: candidate-pair type/protocol and ICE server count
+  (no addresses), plus clearer connection-code copy/steps and mapped timeouts.
+- Top bar now distinguishes "新版本" from "新版本已下载" so users know the
+  verified package is ready without reopening settings.
+- Built-in STUN list covered by tests; ICE config file forced to 0600.
+
 ## 0.1.0-alpha.12 — 2026-12-07
 
 - Multiplayer: STUN is now actually passed into manual peer creation. A built-in

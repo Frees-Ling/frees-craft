@@ -94,7 +94,7 @@
               <template v-else>下载</template>
             </button>
             <button v-if="updateVersion" class="ui-chip brand" style="border: 0; cursor: pointer" @click="router.push('/settings')">
-              新版本 {{ updateVersion }}
+              {{ updateDownloaded ? '新版本已下载' : `新版本 ${updateVersion}` }}
             </button>
             <button class="ui-icon-btn" :aria-label="theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'" @click="toggleTheme">
               <FcIcon :name="theme === 'dark' ? 'sun' : 'moon'" :size="15" />
@@ -155,6 +155,7 @@ const version = __FREES_VERSION__
 const downloads = inject(kDownloadCenter)!
 const activeTask = computed(() => downloads.running.value[0])
 const updateVersion = ref('')
+const updateDownloaded = ref(false)
 let updateTimer: ReturnType<typeof setTimeout> | undefined
 let updateFailures = 0
 const UPDATE_CHECK_BASE_MS = 30 * 60 * 1000
@@ -256,7 +257,11 @@ function scheduleUpdateCheck() {
 async function checkUpdateQuietly() {
   const cached = readUpdateCache()
   if (cached) {
-    if (cached.available && cached.latestVersion) updateVersion.value = cached.latestVersion
+    if (cached.available && cached.latestVersion) {
+      updateVersion.value = cached.latestVersion
+      const record = await updateService.getDownloadedUpdate().catch(() => null)
+      if (record?.version === cached.latestVersion) updateDownloaded.value = true
+    }
     if (Date.now() - cached.at < UPDATE_CHECK_BASE_MS) { scheduleUpdateCheck(); return }
   }
   try {
@@ -279,6 +284,7 @@ async function checkUpdateQuietly() {
           if (!cachedDownload || cachedDownload.version !== result.latestVersion) {
             await updateService.downloadUpdate(asset.name).catch(() => undefined)
           }
+          updateDownloaded.value = true
         }
       }
     }

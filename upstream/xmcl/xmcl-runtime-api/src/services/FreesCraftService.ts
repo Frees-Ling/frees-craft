@@ -292,6 +292,17 @@ export interface FreesCraftModHit {
   projectType: string
 }
 
+export interface FreesCraftSessionDiagnostics {
+  connectionId: string
+  role: 'host' | 'guest'
+  status: string
+  remoteGameName: string
+  joinPort: number
+  iceServers: number
+  /** Candidate pair types only; addresses are deliberately not exposed. */
+  selected?: { localType: string; remoteType: string; protocol: string }
+}
+
 export interface FreesCraftSessionSummary {
   connectionId: string
   roomId: string
@@ -576,6 +587,8 @@ export interface FreesCraftService {
   createOffer(roomId: string): Promise<string>
   acceptOffer(roomId: string, offerToken: string, inviteCode?: string): Promise<string>
   applyAnswer(answerToken: string, connectionId?: string): Promise<void>
+  /** Safe connection diagnostics: candidate types and ICE server count, no addresses. */
+  getSessionDiagnostics(connectionId?: string): Promise<FreesCraftSessionDiagnostics | null>
   closeSession(connectionId?: string): Promise<void>
   getHostStatus(roomId: string): Promise<FreesCraftHostStatus | null>
   claimInitialHost(roomId: string, confirm: boolean): Promise<FreesCraftHostStatus>

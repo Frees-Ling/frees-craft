@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { normalizeIceUrls, sanitizeTurnUsername, validateTurnCredential } from './iceConfig'
+import { DEFAULT_STUN_URLS, normalizeIceUrls, sanitizeTurnUsername, validateTurnCredential } from './iceConfig'
 
 describe('iceConfig', () => {
   it('normalizes multiple STUN URLs', () => {
     expect(normalizeIceUrls(' stun:a.example:3478, stuns:b.example ', ['stun', 'stuns']))
       .toBe('stun:a.example:3478,stuns:b.example')
     expect(normalizeIceUrls('', ['stun'])).toBe('')
+  })
+
+  it('accepts the built-in public STUN list without user configuration', () => {
+    expect(normalizeIceUrls(DEFAULT_STUN_URLS, ['stun', 'stuns']).split(',')).toHaveLength(2)
   })
 
   it('rejects non-ICE schemes', () => {

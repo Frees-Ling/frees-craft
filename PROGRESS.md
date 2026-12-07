@@ -3,64 +3,54 @@
 - 项目状态：ACTIVE
 - 当前开发规范：V1.8.2
 - 当前里程碑：PLAYABLE_MULTIPLAYER_AND_AUTO_RELEASE — **ACTIVE / PARTIAL**
-- 软件版本：`0.1.0-alpha.12`（VERSION 权威，已同步包元数据）
+- 软件版本：`0.1.0-alpha.13`（VERSION 权威；alpha.12 已公开发行）
 - 时间：2026-12-07，Asia/Shanghai
 - 仓库：https://github.com/Frees-Ling/frees-craft，PUBLIC，main
-- 上一已推送基线：`191a0d2`；本批提交以 `git log -1` 为准。
+- 最新基线：见 `git log -1`；alpha.12 发布提交 `6184d2f`。
 
 ## 三个目标的真实状态
 
-### PLAYABLE_MULTIPLAYER — PARTIAL
+### AUTO_RELEASE — **VERIFIED（首次真实发行成功）**
 
-已完成：
-- `createOffer`/`acceptOffer` 现在真正把 ICE servers 传入 `createManualPeer`；此前 `stun` 参数从未接线。
-- 未配置时自动使用内置公共 STUN（Google/Cloudflare），普通用户无需填写；失败不作为永久可用性承诺。
-- 可选 TURN URL/用户名/凭据：凭据写入系统密钥存储，配置文件 0600；地址仅允许 stun/stuns/turn/turns，限制数量、长度与控制字符。
-- 手动 SDP、邀请凭据、多成员独立会话、独立 TCP 网关、Ed25519 设备认证、整合包事务、进入世界前自动准备与主机移交保持既有实现。
-- 房间页新增 STUN/TURN 配置区与说明；留空即用内置 STUN。
+- 本地私钥 `$HOME/.frees-craft/update-signing-key.txt`（0600）与 `tools/release/update-public-key.txt` 及客户端内置公钥一致；签名/验签往返、篡改拒绝、错误公钥拒绝均已实测。
+- GitHub Actions Secret `FREES_UPDATE_SIGNING_KEY` 已通过 stdin 配置（名称存在，未输出私钥）。
+- 提交 `6184d2f` push main 后，Release 工作流真实完成：resolve → 4 组必需检查 + 秘密扫描 → Windows/macOS/Linux 构建（同一 SHA）→ Ed25519 签名与验签 → 全局并发锁 → Tag `v0.1.0-alpha.12` → Draft 上传 → 逐文件大小核对 → 公开 prerelease。运行 `47822143755` conclusion=success。
+- 公开发布含 11 个资产：Windows setup/portable、macOS arm64/x64 DMG+ZIP、Linux x64/arm64 AppImage、SHA256SUMS、update-manifest.json(.sig)。
+- 匿名验证：manifest/sig/SHA256SUMS HTTP 200；`verify-update.mjs` 通过；manifest 为 prerelease、8 个安装包；arm64 DMG 正在做匿名 SHA-256 对照（GitHub CDN 较慢）。
+- 失败重试已验证：首跑因 macOS zip 实际名 `darwin-*`、Linux x64 实际名 `x86_64` 在发布前被门禁拒绝，未创建 Tag/Release；修正后同版本安全重试成功。
 
-尚未完成（真实外部条件）：
-- 第二台真实设备/跨公网实际进入同一世界未验证；本机没有合法通用 TURN 中继授权，严格 NAT 场景仍会失败并需如实提示。
-- 未用用户真实整合包启动客户端/服务端做实际联机；未修改或复制用户存档。需要用户提供整合包路径并允许启动游戏。
-- 自动信令（无需手工复制连接码）仍未实现：缺合法、可长期使用的公共信令/发现服务；不得盗用 XMCL/PCL 私有接口。
+### PLAYABLE_MULTIPLAYER — PARTIAL（网络层已真实连通，游戏内双机待验收）
 
-### AUTO_RELEASE — IMPLEMENTED，等待首次真实流水线验证
+- `createOffer`/`acceptOffer` 已真正传入 ICE servers；未配置时自动使用内置公共 STUN（Google/Cloudflare）。可选 TURN URL/用户名/凭据，凭据存系统密钥存储，配置文件 0600。
+- 本机 UDP 探测：两台公共 STUN 均返回 mapped address（IPv4）。
+- 仓库双进程 P2P 探测（`tools/p2p-probe`，真实 STUN）：双方均收集到 host + `srflx` 公网候选；ICE/DTLS DataChannel 状态 connected；设备 Ed25519 认证成功、metadata/files 通道打开、LAN 端口成功广播。唯一失败是本机两进程争用同一代理端口 34631（测试端口设计），非产品缺陷。
+- 手动连接码 UI 增加复制、分步说明、错误映射与“网络诊断”（候选类型/协议/ICE 数量，不显示地址）。
+- 尚未完成：第二台真实设备跨公网进入同一 Minecraft 世界；需要用户真实整合包路径与第二设备。严格 NAT 无授权 TURN 时会如实失败。
 
-- 已验证本地 `$HOME/.frees-craft/update-signing-key.txt`（0600）与 `tools/release/update-public-key.txt`、客户端内置公钥一致；签名/验签往返成功。
-- 已通过 stdin 配置 GitHub Actions Secret `FREES_UPDATE_SIGNING_KEY`（名称存在，时间 2026-12-07T12:08:19Z），未输出私钥。当前无历史 Release/Tag。
-- `release.yml` 已改为：main push 触发 → 读取/校验 VERSION → 查询 Release/Tag → 已发行跳过、同提交 Draft 恢复、Tag/提交冲突拒绝 → Core/Runtime/API/Renderer/Electron/秘密扫描门禁 → 三平台构建固定 SHA → 正式 Ed25519 签名并用内置公钥验签 → SHA256SUMS → 拒绝向更新流降级 → 创建/核对 Tag → Draft 上传 → 逐文件大小核对 → 公开 Release。
-- 全局 `release-global` 并发锁；已发行版本不覆盖；同一工作流内完成 Tag 与 Release。
-- 构建仅收集真实安装包，避免各平台 electron-updater yml 合并冲突。
-- 尚未执行：本次 push 后的真实 Actions 构建/签名/公开发布。
+### AUTO_UPDATE — IMPLEMENTED（等待 alpha.12→alpha.13 真实升级）
 
-### AUTO_UPDATE — IMPLEMENTED，等待真实升级验证
-
-- Alpha/Beta/Stable 渠道严格筛选；Stable 不会收到 Alpha，Beta 不会收到 Alpha。
-- 更新说明（Release notes）展示；启动及每约 30 分钟检查，带随机抖动与失败退避；结果缓存，避免设置页重复请求。
-- 已下载包记录持久化，重启后可复用；安装前再次 SHA-256 校验。
-- Windows 只对 `-setup.exe` 执行静默安装，Portable 仅显示位置；macOS/Linux 为校验后手动安装。
-- 新增更新维护锁：进入安装后拒绝新的启动、开服、整合包同步与会话创建，缩小检查与退出之间的竞态窗口。
-- 尚未完成：真实旧版→新版安装/升级验证（macOS ARM64 优先，Windows 实机后续）。
+- Alpha/Beta/Stable 严格筛选、更新说明、30 分钟抖动/退避/缓存、下载记录持久化与重启复用、安装前重验 SHA-256、维护锁、Windows 仅 setup 静默安装、macOS/Linux 校验后手动安装。
+- 已加入“新版本已下载”顶部提示。
+- 待验证：安装 alpha.12 → 检测 alpha.13 → 下载/验签 → 安装或确认升级 → 启动 alpha.13。
 
 ## 当前验证证据
 
-- `xmcl-runtime-api`、`xmcl-runtime`、`xmcl-keystone-ui` 类型检查通过。
-- `xmcl-runtime/frees` 11 文件 / 67 测试通过；ICE 配置、更新渠道、加载器、存储、数据包等单测通过。
-- 根 `pnpm exec tsc --noEmit` 通过；`release-decision.test.ts` 9 测试通过。
-- 未启动 Electron/真实游戏；未执行真实跨设备联机。
+- 三处类型检查通过；`xmcl-runtime/frees` 67+ 测试、frees composables、数据包/存储/备份/Java 测试通过。
+- 根 `tsc` 与 `pnpm test` 91 测试通过（含 release-decision 9 项）。
+- Release Actions 首次成功；CI/Desktop checks 对 6184d2f 通过。
+- 未启动真实 Minecraft 客户端/服务端；未执行跨设备游戏联机。
 
 ## 外部阻塞
 
-- 合法公共信令/自动发现服务与通用 TURN 中继授权：不存在符合“零服务器运维”要求且可合法长期使用的方案。
-- 第二台真实设备/跨网络环境：用于真实公网联机验收。
-- Windows/macOS 真实安装与升级实机：本次可优先验证 macOS ARM64。
-- 用户真实整合包路径与启动授权：用于真实客户端/服务端联机。
+- 第二台真实设备/跨网络环境 + 用户真实整合包路径：真实游戏联机验收。
+- 合法公共信令/通用 TURN：不存在满足“零服务器运维”的授权方案；不伪造自动发现。
+- Windows/Linux 实机安装与升级：macOS ARM64 可优先验证。
 
 ## 下一条具体任务
 
-1. 提交并推送 alpha.12，观察 GitHub Actions：resolve → checks → 三平台 build → sign → draft → publish；失败则按日志修复，不跳过门禁。
-2. Release 公开后，在本机 alpha.11/alpha.12 客户端验证匿名检查、下载、验签、安装或手动确认升级。
-3. 在用户提供真实整合包与第二设备后完成真实联机；修复实际阻塞，不只做模拟测试。
+1. 完成 alpha.12 arm64 DMG 匿名哈希核对，安装 alpha.12 测试副本。
+2. 推送 alpha.13，等待自动 Release；在 alpha.12 客户端执行真实检查/下载/验签/手动升级并启动 alpha.13。
+3. 用户提供真实整合包与第二设备后完成真实联机；修复实际阻塞。
 
 # 历史记录（只作当时证据；旧恢复命令与仓库可见性不再适用）
 

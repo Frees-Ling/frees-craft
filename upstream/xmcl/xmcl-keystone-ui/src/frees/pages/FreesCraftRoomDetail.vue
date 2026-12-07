@@ -969,6 +969,7 @@
                 />
                 <div style="display: flex; gap: 8px; margin-top: 6px; align-items: center">
                   <button class="ui-btn ghost" :disabled="!sessionToken.trim()" @click="copySessionToken">复制当前连接码</button>
+                  <button class="ui-btn ghost" @click="runSessionDiagnostics">网络诊断</button>
                   <span class="ui-dim" style="font-size: 11px">连接码较长是正常现象，它包含加密连接信息。</span>
                 </div>
               </div>
@@ -1018,6 +1019,15 @@
               </div>
               <p v-if="sessionError" class="ui-error">{{ sessionError }}</p>
               <p v-if="sessionNotice" class="ui-note" role="status">{{ sessionNotice }}</p>
+              <div v-if="sessionDiagnostics" class="room-note" style="font-size: 11.5px">
+                <div>会话：{{ sessionDiagnostics.role === 'host' ? '主机' : '成员' }} · {{ sessionDiagnostics.status }} · 远端 {{ sessionDiagnostics.remoteGameName || '未知' }}</div>
+                <div>ICE 服务器：{{ sessionDiagnostics.iceServers }} 个；本地代理端口：{{ sessionDiagnostics.joinPort || '未建立' }}</div>
+                <div v-if="sessionDiagnostics.selected">
+                  已选路径：{{ sessionDiagnostics.selected.protocol }} · {{ sessionDiagnostics.selected.localType }} ↔ {{ sessionDiagnostics.selected.remoteType }}
+                  <span v-if="sessionDiagnostics.selected.localType === 'host' || sessionDiagnostics.selected.remoteType === 'host'">（仅局域网/本机路径，公网可能需要 STUN 或 TURN）</span>
+                </div>
+                <div v-else>尚未选出候选路径。若长时间无连接，请确认双方网络允许 UDP，或在严格 NAT 下配置合法 TURN。</div>
+              </div>
               <div class="room-note" style="margin-top: 12px; font-size: 12px">
                 主机使用本机实时房间网关；成员只使用该房间认证后的代理端口，不复用其他房间地址。
               </div>
@@ -1225,6 +1235,7 @@ const sessionInvite = ref('')
 const sessionBusy = ref(false)
 const sessionError = ref('')
 const sessionNotice = ref('')
+const sessionDiagnostics = ref<any>(null)
 const iceStun = ref('')
 const iceTurnUrls = ref('')
 const iceTurnUsername = ref('')
@@ -1285,6 +1296,16 @@ async function clearTurnCredential() {
 }
 
 void loadIceConfig()
+
+async function runSessionDiagnostics() {
+  sessionError.value = ''
+  try {
+    sessionDiagnostics.value = await service.getSessionDiagnostics()
+    if (!sessionDiagnostics.value) sessionNotice.value = '当前没有活动会话。'
+  } catch (e: any) {
+    sessionError.value = formatSessionError(e)
+  }
+}
 
 async function copySessionToken() {
   const value = sessionToken.value.trim()

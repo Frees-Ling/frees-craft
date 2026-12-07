@@ -112,6 +112,45 @@
 .room-status-strip > div + div {
   border-left: 1px solid var(--border);
 }
+.room-session-list {
+  margin: 18px 0;
+}
+.room-session-list .room-title {
+  margin: 0 0 12px;
+  font-size: 13px;
+}
+.room-sessions-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 12px;
+}
+.room-session-card {
+  padding: 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--bg-surface);
+}
+.room-session-header {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.room-session-body {
+  font-size: 11px;
+}
+.room-session-body .ui-dim {
+  color: var(--text);
+}
+.room-session-meta {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-soft);
+}
+.room-session-card .ui-chip {
+  font-size: 10px;
+  padding: 2px 6px;
+}
 .room-status-strip .fc-icon {
   flex: none;
   color: var(--text-3);

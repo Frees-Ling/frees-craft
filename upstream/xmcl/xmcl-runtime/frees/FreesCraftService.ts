@@ -44,6 +44,8 @@ import {
   verifyHandoff,
   verifyLease,
   loadHostAuthority,
+  observeHostAuthority,
+  persistObservedHostAuthority,
   verifyHostAuthorityProof,
   verifyAuthoritativeSnapshot,
   type HostAuthorityProof,
@@ -790,6 +792,8 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
   async launchClient(roomId: string, instancePath: string, accountUserId?: string): Promise<number> {
     await this.initialize()
     await this.assertRoomInstanceReady(roomId, instancePath)
+    const instance = await this.findInstance(instancePath)
+    assertNoPendingPackTransaction(instance.path)
     const runtime = this.serverRuntime
     let server = runtime?.roomId === roomId
       ? { host: '127.0.0.1' as const, port: runtime.gateway.port }
@@ -809,6 +813,8 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
 
   async launchInstance(instancePath: string, accountUserId?: string): Promise<number> {
     await this.initialize()
+    const instance = await this.findInstance(instancePath)
+    assertNoPendingPackTransaction(instance.path)
     return this.launchResolved(instancePath, undefined, accountUserId)
   }
 
@@ -1272,6 +1278,23 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     const authority = loadHostAuthority(this.getAppDataPath(), roomId)
     const history = (world?.history ?? []).filter(entry => !localLatest || entry.sequence > localLatest.sequence)
     verifyAuthoritativeSnapshot({ room: room.manifest, lease: world?.lease ?? undefined, proof: world?.proof, snapshot, previous: localLatest, history, minimumTerm: authority?.highestObservedTerm })
+    // Persist observed authority to prevent accepting older terms on future syncs
+    if (world?.proof) {
+      const digest = observeHostAuthority(this.getAppDataPath(), { room: room.manifest, lease: world.lease!, proof: world.proof, snapshot, previous: localLatest, history, minimumTerm: authority?.highestObservedTerm })
+      // Also persist snapshot history for potential future recovery
+      for (const manifest of history) {
+        const manifestDigest = snapshotDigest(manifest)
+        const store = this.worldStore(roomId)
+        const snapshotDir = join(store, 'snapshots')
+        mkdirSync(snapshotDir, { recursive: true, mode: 0o700 })
+        const file = join(snapshotDir, `${String(manifest.sequence).padStart(8, '0')}-${manifestDigest.slice(0, 16)}.json`)
+        if (!existsSync(file)) {
+          const staging = file + '.part'
+          writeFileSync(staging, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 })
+          renameSync(staging, file)
+        }
+      }
+    }
     const objects = join(store, 'objects')
     mkdirSync(objects, { recursive: true, mode: 0o700 })
     const tempDir = join(store, '.transfer')

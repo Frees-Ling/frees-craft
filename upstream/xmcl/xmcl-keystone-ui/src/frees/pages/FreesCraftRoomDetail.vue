@@ -93,6 +93,44 @@
             >
           </div>
         </div>
+        <div v-if="fcState.sessions.length" class="room-session-list">
+          <h3 class="room-title">连接状态</h3>
+          <div class="room-sessions-grid">
+            <div
+              v-for="session in fcState.sessions"
+              :key="session.connectionId"
+              class="room-session-card"
+            >
+              <div class="room-session-header">
+                <span
+                  class="ui-chip"
+                  :class="session.role === 'host' ? 'success' : 'plain'"
+                >
+                  {{ session.role === 'host' ? '主机' : '成员' }}
+                </span>
+                <span
+                  class="ui-chip"
+                  :class="session.status === 'authorized' ? 'success' : session.status === 'failed' ? 'danger' : 'warning'"
+                >
+                  {{ sessionStatusLabel(session.status) }}
+                </span>
+              </div>
+              <div class="room-session-body">
+                <p class="ui-dim" style="margin: 0 0 4px">
+                  {{ session.role === 'host' ? '本机主机' : session.remoteGameName || '未知玩家' }}
+                </p>
+                <p class="ui-mono" style="font-size: 12px; margin: 0 0 8px">
+                  {{ session.connectionId.slice(0, 12) }}…
+                </p>
+                <div class="room-session-meta">
+                  <span v-if="session.joinPort > 0" class="ui-dim" style="font-size: 11px">
+                    本地端口 {{ session.joinPort }}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
         <div class="room-overview-bottom">
           <section class="room-section">
             <h2 class="room-title">一起开始</h2>
@@ -1600,6 +1638,17 @@ const roleLabel = (role: string) => role === 'owner' ? '房主' : role === 'admi
 const formatTime = (iso: string) => {
   const date = new Date(iso)
   return Number.isNaN(date.getTime()) ? '未知' : date.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+}
+const sessionStatusLabel = (status: string) => {
+  switch (status) {
+    case 'offering': return '生成令牌中'
+    case 'answering': return '等待应答'
+    case 'authenticating': return '认证中'
+    case 'authorized': return '已连接'
+    case 'failed': return '失败'
+    case 'closed': return '已断开'
+    default: return status
+  }
 }
 </script>
 

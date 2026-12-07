@@ -382,11 +382,23 @@ export function hostLeaseFile(dir: string, roomId: string) {
   return join(dir, `host-${roomId}.json`)
 }
 
+/** Load and migrate an old lease if it lacks membershipEpoch. */
 export function loadHostLease(dir: string, roomId: string): SignedHostLease | undefined {
   const file = hostLeaseFile(dir, roomId)
   const authority = loadHostAuthority(dir, roomId)
   const observed = loadObservedHostAuthority(dir, roomId)
   let lease = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) as SignedHostLease : undefined
+  // Migrate old leases without membershipEpoch: if absent but authority exists, inherit from authority
+  if (lease && typeof lease.membershipEpoch !== 'number') {
+    if (authority && typeof authority.membershipEpoch === 'number') {
+      lease.membershipEpoch = authority.membershipEpoch
+      writeHostJson(file, lease)
+    } else {
+      // Fallback: set to 1 if no authority available (first run migration scenario)
+      lease.membershipEpoch = 1
+      writeHostJson(file, lease)
+    }
+  }
   if (lease) verifyLease(lease)
   const pending = authority?.activeLease
   if (pending && pending.term > authority!.releasedTerm && (!observed || pending.term >= observed.lease.term)

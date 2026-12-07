@@ -8,7 +8,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'pat
 import { readManagedRestoreLink, validateManagedRestoreLinks, type ManagedRestoreLinks } from './managedLinks'
 
 type Identity = { dev: number; ino: number; hash: string }
-type Target = { live: string; candidate: string; rollback: string; original?: Identity; replacement?: Identity; managedLinks?: ManagedRestoreLinks }
+type Target = { live: string; candidate: string; rollback: string; original?: Identity; replacement?: Identity; managedLinks?: ManagedRestoreLinks; remove?: boolean }
 type Journal = { version: 1; id: string; root: string; phase: 'staging' | 'prepared' | 'committing' | 'publishing' | 'committed' | 'rolling-back' | 'rolled-back'; targets: Target[]; cleanupAuthorized?: boolean; intent?: string; done?: string }
 export type RestoreFault = (point: string, index: number) => void | Promise<void>
 export class RestoreRecoveryError extends Error {
@@ -115,7 +115,7 @@ function validate(j: Journal, root: string) {
   const paths = new Set<string>()
   for (const t of j.targets) {
     validateManagedRestoreLinks(t.managedLinks)
-    if (!isAbsolute(t.live) || t.live !== resolve(t.live) || t.candidate !== join(dirname(t.live), `.xmcl-restore-${j.id}-${basename(t.live)}.candidate`) || t.rollback !== join(dirname(t.live), `.xmcl-restore-${j.id}-${basename(t.live)}.rollback`) || (!['staging', 'rolling-back', 'rolled-back'].includes(j.phase) && !t.replacement?.hash)) throw new Error('Invalid restore journal target')
+    if (!isAbsolute(t.live) || t.live !== resolve(t.live) || t.candidate !== join(dirname(t.live), `.xmcl-restore-${j.id}-${basename(t.live)}.candidate`) || t.rollback !== join(dirname(t.live), `.xmcl-restore-${j.id}-${basename(t.live)}.rollback`) || (t.remove !== undefined && t.remove !== true) || (t.remove ? !!t.replacement : !['staging', 'rolling-back', 'rolled-back'].includes(j.phase) && !t.replacement?.hash)) throw new Error('Invalid restore journal target')
     for (const identity of [t.original, t.replacement]) if (identity && (!Number.isFinite(identity.dev) || !Number.isFinite(identity.ino) || !/^[a-f0-9]{64}$/.test(identity.hash))) throw new Error('Invalid restore target identity')
     for (const p of [t.live, t.candidate, t.rollback]) { if (paths.has(p)) throw new Error('Duplicate restore target'); paths.add(p) }
   }
@@ -128,7 +128,7 @@ function validate(j: Journal, root: string) {
 }
 export class RestoreTransaction {
   private constructor(readonly journalPath: string, private journal: Journal, private fault?: RestoreFault) {}
-  static async prepare(root: string, inputs: { live: string; managedLinks?: ManagedRestoreLinks; stage: (candidate: string) => Promise<void> }[], fault?: RestoreFault) {
+  static async prepare(root: string, inputs: { live: string; managedLinks?: ManagedRestoreLinks; stage?: (candidate: string) => Promise<void>; remove?: boolean }[], fault?: RestoreFault) {
     root = await canonicalizeDirectory(root)
     await assertAncestors(join(root, 'journal'))
     await mkdir(root, { recursive: true })
@@ -147,16 +147,21 @@ export class RestoreTransaction {
         const rollback = join(dirname(live), `.xmcl-restore-${id}-${basename(live)}.rollback`)
         validateManagedRestoreLinks(input.managedLinks)
         const original = await present(live) ? await identity(live, input.managedLinks) : undefined
-        const target: Target = { live, candidate, rollback, original, managedLinks: input.managedLinks }
+        const target: Target = { live, candidate, rollback, original, managedLinks: input.managedLinks, ...(input.remove ? { remove: true } : {}) }
         journal.targets.push(target)
         // Reject duplicate/nested targets before staging or touching any live data.
         validate(journal, root)
         await save(tx.journalPath, journal)
         await fault?.('staging-before', journal.targets.length - 1)
-        await input.stage(candidate)
+        if (!input.remove) {
+          if (!input.stage) throw new Error('Restore target requires staging')
+          await input.stage(candidate)
+        }
         await fault?.('staging-after', journal.targets.length - 1)
-        target.replacement = await identity(candidate, target.managedLinks)
-        await syncTree(candidate, target.managedLinks)
+        if (!input.remove) {
+          target.replacement = await identity(candidate, target.managedLinks)
+          await syncTree(candidate, target.managedLinks)
+        }
         await save(tx.journalPath, journal)
       }
       journal.phase = 'prepared'
@@ -180,10 +185,10 @@ export class RestoreTransaction {
         await assertAncestors(t.live)
         await this.fault?.('journal-before', i)
         if (t.original ? !await matches(t.live, t.original, t.managedLinks) : !!await present(t.live)) throw new Error(`Restore target changed: ${t.live}`)
-        if (!await matches(t.candidate, t.replacement, t.managedLinks)) throw new Error(`Restore candidate changed: ${t.candidate}`)
+        if (t.remove ? !!await present(t.candidate) : !await matches(t.candidate, t.replacement, t.managedLinks)) throw new Error(`Restore candidate changed: ${t.candidate}`)
         for (const step of ['old', 'new'] as const) {
           j.intent = `${i}:${step}`; await save(this.journalPath, j); await this.fault?.('journal-after', i); await this.fault?.(`${step}-before`, i)
-          if (step === 'old') { if (t.original) await durableRename(t.live, t.rollback) } else { await durableRename(t.candidate, t.live) }
+          if (step === 'old') { if (t.original) await durableRename(t.live, t.rollback) } else if (!t.remove) { await durableRename(t.candidate, t.live) }
           await this.fault?.(`${step}-after`, i)
           j.done = j.intent; await save(this.journalPath, j); await this.fault?.(`${step}-done`, i)
         }
@@ -208,7 +213,8 @@ export class RestoreTransaction {
     for (const t of this.journal.targets) {
       if (t.original ? !await matches(t.live, t.original, t.managedLinks) : !!await present(t.live)) throw new Error(`Target changed during staging: ${t.live}`)
       if (await present(t.rollback)) throw new Error(`Unexpected rollback during staging: ${t.rollback}`)
-      if (!t.replacement && await present(t.candidate)) t.replacement = await identity(t.candidate, t.managedLinks)
+      if (t.remove && await present(t.candidate)) throw new Error('Unexpected removal candidate')
+      if (!t.remove && !t.replacement && await present(t.candidate)) t.replacement = await identity(t.candidate, t.managedLinks)
     }
   }
   private async rollback() {

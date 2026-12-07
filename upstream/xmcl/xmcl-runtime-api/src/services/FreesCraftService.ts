@@ -1,3 +1,4 @@
+import type { ProjectVersion } from '@xmcl/modrinth'
 import type { SharedState } from '../util/SharedState'
 import { ServiceKey } from './Service'
 
@@ -163,6 +164,7 @@ export interface FreesCraftHostStatus {
 }
 
 export interface FreesCraftSnapshotSummary {
+  kind?: 'authoritative' | 'backup'
   digest: string
   sequence: number
   parentDigest: string | null
@@ -198,12 +200,27 @@ export interface FreesCraftModHit {
   projectType: string
 }
 
+export interface FreesCraftSessionSummary {
+  connectionId: string
+  roomId: string
+  role: 'host' | 'guest'
+  status: FreesCraftSessionStatus
+  remoteDeviceId: string
+  remoteGameName: string
+  remoteOfflineUuid: string
+  provisional: boolean
+  joinPort: number
+  error: string
+}
+
 export class FreesCraftState {
   identity: FreesCraftIdentity | null = null
   rooms: FreesCraftRoomSummary[] = []
   invalidRooms: Array<{ roomId: string; error: string }> = []
   initialized = false
   needsSetup = true
+  sessions: FreesCraftSessionSummary[] = []
+  selectedConnectionId = ''
   sessionStatus: FreesCraftSessionStatus = 'idle'
   sessionRoomId = ''
   sessionRole: 'host' | 'guest' | '' = ''
@@ -273,6 +290,11 @@ export class FreesCraftState {
 
   needsSetupSet(needsSetup: boolean) {
     this.needsSetup = needsSetup
+  }
+
+  sessionsSet(sessions: FreesCraftSessionSummary[], selectedConnectionId: string) {
+    this.sessions = sessions
+    this.selectedConnectionId = selectedConnectionId
   }
 
   sessionRoomSet(roomId: string, role: 'host' | 'guest') {
@@ -406,10 +428,13 @@ export interface FreesCraftService {
     instancePath: string,
     limit?: number,
   ): Promise<FreesCraftModHit[]>
+  getMarketVersions(projectType: 'mod' | 'resourcepack' | 'shader', instancePath: string, projectId: string): Promise<ProjectVersion[]>
+  getMarketInstallPlan(projectType: 'mod' | 'resourcepack' | 'shader', instancePath: string, projectId: string, options?: { versionId?: string; filename?: string; optionalProjects?: string[]; replaceProjectId?: string }): Promise<{ files: Array<{ projectId: string; versionId: string; name: string; filename: string; reused: boolean }>; optional: Array<{ projectId: string; versionId: string | null }> }>
   installMarket(
     projectType: 'mod' | 'resourcepack' | 'shader',
     instancePath: string,
     projectId: string,
+    options?: { versionId?: string; filename?: string; optionalProjects?: string[] },
   ): Promise<string[]>
   importModpack(filePath: string): Promise<{ instancePath: string }>
   importLauncherDirectory(directoryPath: string): Promise<{ instances: number }>
@@ -419,8 +444,8 @@ export interface FreesCraftService {
   stopRoomServer(): Promise<void>
   createOffer(roomId: string): Promise<string>
   acceptOffer(roomId: string, offerToken: string, inviteCode?: string): Promise<string>
-  applyAnswer(answerToken: string): Promise<void>
-  closeSession(): Promise<void>
+  applyAnswer(answerToken: string, connectionId?: string): Promise<void>
+  closeSession(connectionId?: string): Promise<void>
   getHostStatus(roomId: string): Promise<FreesCraftHostStatus | null>
   claimInitialHost(roomId: string, confirm: boolean): Promise<FreesCraftHostStatus>
   prepareHandoff(roomId: string, targetDeviceId: string): Promise<{

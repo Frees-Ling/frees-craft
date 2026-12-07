@@ -3,6 +3,7 @@ import {
   closeSync,
   copyFileSync,
   existsSync,
+  fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -46,6 +47,9 @@ export interface WorldSnapshotPayload {
   parentDigest: string | null
   packDigest: string
   hostPublicKey: string
+  /** Required for authority; absent legacy snapshots remain ordinary backups. */
+  hostTerm?: number
+  membershipEpoch?: number
   files: WorldFile[]
   createdAt: string
   note?: string
@@ -76,6 +80,8 @@ export interface CreateSnapshotOptions {
   packDigest: string
   parentDigest?: string | null
   host: IdentityFile
+  hostTerm?: number
+  membershipEpoch?: number
   note?: string
   now?: Date
 }
@@ -118,16 +124,15 @@ export function createWorldSnapshot(options: CreateSnapshotOptions): { file: str
     parentDigest: options.parentDigest ?? null,
     packDigest: options.packDigest,
     hostPublicKey: options.host.publicKey,
+    ...(options.hostTerm === undefined ? {} : { hostTerm: options.hostTerm }),
+    ...(options.membershipEpoch === undefined ? {} : { membershipEpoch: options.membershipEpoch }),
     files,
     createdAt: (options.now ?? new Date()).toISOString(),
     note: options.note,
   }
   const snapshot = signSnapshot(payload, options.host)
   const digest = snapshotDigest(payload)
-  const snapshotDir = join(store, 'snapshots')
-  mkdirSync(snapshotDir, { recursive: true, mode: 0o700 })
-  const file = join(snapshotDir, `${String(options.sequence).padStart(8, '0')}-${digest.slice(0, 16)}.json`)
-  writeJsonAtomic(file, snapshot)
+  const file = persistSnapshotManifest(store, snapshot)
   return { file, digest, snapshot }
 }
 
@@ -301,10 +306,28 @@ function hashFile(path: string): string {
   return hash.digest('hex')
 }
 
+/** Persist a signed manifest independently of object availability (history catch-up). */
+export function persistSnapshotManifest(storeDir: string, snapshot: SignedWorldSnapshot) {
+  verifySnapshotManifest(snapshot)
+  const snapshotDir = join(storeDir, 'snapshots')
+  mkdirSync(snapshotDir, { recursive: true, mode: 0o700 })
+  const digest = snapshotDigest(snapshot)
+  const file = join(snapshotDir, `${String(snapshot.sequence).padStart(8, '0')}-${digest.slice(0, 16)}.json`)
+  if (existsSync(file)) {
+    if (snapshotDigest(readSnapshot(file)) !== digest) throw new Error('world_snapshot_fork')
+    return file
+  }
+  writeJsonAtomic(file, snapshot)
+  return file
+}
+
 function writeJsonAtomic(file: string, value: unknown) {
   const temporary = `${file}.${randomBytes(6).toString('hex')}.tmp`
-  writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 })
+  const fd = openSync(temporary, 'wx', 0o600)
+  try { writeFileSync(fd, `${JSON.stringify(value, null, 2)}\n`); fsyncSync(fd) } finally { closeSync(fd) }
   renameSync(temporary, file)
+  const parent = openSync(join(file, '..'), 'r')
+  try { fsyncSync(parent) } finally { closeSync(parent) }
 }
 
 function fromPosixPath(path: string) {

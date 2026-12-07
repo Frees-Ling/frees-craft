@@ -47,51 +47,7 @@
       </div>
     </section>
 
-    <section v-else-if="currentTab === 'mods'">
-      <div class="mods-local-actions">
-        <button class="ui-btn secondary" :disabled="modBusy" @click="importLocalMods"><FcIcon name="upload" :size="15" />导入 JAR</button>
-        <button class="ui-btn ghost" @click="openModsDirectory"><FcIcon name="folder" :size="15" />打开模组目录</button>
-      </div>
-      <div class="mods-toolbar">
-        <div class="ui-search" style="flex: 1">
-          <FcIcon name="search" :size="15" />
-          <input v-model="modQuery" class="ui-input" placeholder="搜索 Modrinth 模组" @keyup.enter="searchMods">
-        </div>
-        <button class="ui-btn" :disabled="modBusy || !modQuery.trim()" @click="searchMods">{{ modBusy ? '搜索中…' : '搜索' }}</button>
-      </div>
-      <p v-if="modError" class="ui-error" style="margin-bottom: 10px">{{ modError }}</p>
-      <div v-if="modResults.length" class="ui-card" style="margin-bottom: 18px">
-        <div class="ui-list">
-          <div v-for="hit in modResults" :key="hit.projectId" class="ui-list-row">
-            <div class="ui-grow" style="min-width: 0">
-              <strong style="display: block; font-size: 13px">{{ hit.title }}</strong>
-              <span class="ui-dim" style="font-size: 11.5px">{{ hit.description }} · {{ hit.downloads }} 次下载</span>
-            </div>
-            <button class="ui-btn secondary" :disabled="modBusy" @click="installMod(hit.projectId)">安装</button>
-          </div>
-        </div>
-      </div>
-      <h2 class="detail-h">已安装（{{ mods.length }}）</h2>
-      <div v-if="mods.length" class="ui-card">
-        <table class="ui-table">
-          <thead><tr><th>名称</th><th>版本</th><th>状态</th><th /></tr></thead>
-          <tbody>
-            <tr v-for="mod in mods" :key="mod.path">
-              <td><strong style="color: var(--text)">{{ modName(mod) }}</strong><div class="ui-dim" style="font-size: 11px">{{ modId(mod) }}</div></td>
-              <td>{{ modVersion(mod) }}</td>
-              <td><span class="ui-chip" :class="modEnabled(mod) ? 'success' : 'plain'">{{ modEnabled(mod) ? '启用' : '禁用' }}</span></td>
-              <td>
-                <div style="display: flex; gap: 6px; justify-content: flex-end">
-                  <button class="ui-btn ghost" :disabled="modBusy" @click="toggleMod(mod)">{{ modEnabled(mod) ? '禁用' : '启用' }}</button>
-                  <button class="ui-btn ghost" :disabled="modBusy" @click="removeMod(mod)">删除</button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <div v-else class="ui-empty"><h3>还没有模组</h3><p>从上方搜索 Modrinth 并安装到当前实例。</p></div>
-    </section>
+    <InstanceModsPanel v-else-if="currentTab === 'mods'" :key="instance.path" :instance-path="instance.path" :runtime="instance.runtime" />
 
     <section v-else-if="currentTab === 'logs'">
       <div class="logs-bar">
@@ -152,10 +108,8 @@ import {
   BaseServiceKey,
   FreesCraftServiceKey,
   InstanceLogServiceKey,
-  InstanceModsServiceKey,
   InstanceServiceKey,
   InstanceState,
-  type FreesCraftModHit,
 } from '@xmcl/runtime-api'
 import { useService } from '@/composables/service'
 import { useState } from '@/composables/syncableState'
@@ -166,14 +120,13 @@ import InstanceLaunchSettings from './InstanceLaunchSettings.vue'
 import GameLogDiagnostics from '../components/GameLogDiagnostics.vue'
 import InstanceSavesPanel from '../components/InstanceSavesPanel.vue'
 import InstanceScreenshotsPanel from '../components/InstanceScreenshotsPanel.vue'
-import { importLocalModFiles } from '../composables/localModImport'
+import InstanceModsPanel from '../components/InstanceModsPanel.vue'
 import { redactGameLog } from '../composables/gameDiagnostics'
 
 const route = useRoute()
 const router = useRouter()
 const frees = useService(FreesCraftServiceKey)
 const instancesService = useService(InstanceServiceKey)
-const modsService = useService(InstanceModsServiceKey)
 const logService = useService(InstanceLogServiceKey)
 const baseService = useService(BaseServiceKey)
 const { state } = useState(() => instancesService.getSharedInstancesState(), InstanceState)
@@ -199,11 +152,6 @@ const menuOpen = ref(false)
 const error = ref('')
 const message = ref('')
 const deleteOpen = ref(false)
-const mods = ref<Array<any>>([])
-const modQuery = ref('')
-const modResults = ref<FreesCraftModHit[]>([])
-const modBusy = ref(false)
-const modError = ref('')
 const logNames = ref<string[]>([])
 const logName = ref('latest.log')
 const logContent = ref('')
@@ -278,105 +226,6 @@ async function removeInstance() {
   }
 }
 
-function modMetadata(mod: any) {
-  const metadata = mod?.metadata
-  if (!metadata || typeof metadata !== 'object') return {}
-  for (const key of ['fabric', 'forge', 'neoforge', 'quilt', 'liteloader']) {
-    const value = metadata[key]
-    if (Array.isArray(value) && value[0]) return value[0]
-    if (value && typeof value === 'object') return value
-  }
-  return {}
-}
-const modName = (mod: any) => modMetadata(mod).name || mod.fileName
-const modId = (mod: any) => modMetadata(mod).modid || modMetadata(mod).modId || modMetadata(mod).id || '—'
-const modVersion = (mod: any) => modMetadata(mod).version || '—'
-const modEnabled = (mod: any) => !String(mod.fileName || '').endsWith('.disabled')
-
-async function importLocalMods() {
-  const target = instance.value?.path
-  const generation = routeGeneration
-  if (!target || modBusy.value) return
-  modBusy.value = true; modError.value = ''
-  try {
-    const result = await windowController.showOpenDialog({ title: '导入本地模组', properties: ['openFile', 'multiSelections'], filters: [{ name: 'JAR 模组', extensions: ['jar'] }] })
-    if (result.canceled || path.value !== target || routeGeneration !== generation) return
-    const installed = await importLocalModFiles(modsService, target, result.filePaths)
-    if (path.value === target && routeGeneration === generation) {
-      await refreshMods()
-      message.value = `导入结果：${installed.length} 个文件已安装。请在游戏重启后使用。`
-    }
-  } catch (e) { if (path.value === target && routeGeneration === generation) modError.value = e instanceof Error ? e.message : '导入失败，请重试。' }
-  finally { if (path.value === target && routeGeneration === generation) modBusy.value = false }
-}
-async function openModsDirectory() {
-  if (!instance.value) return
-  try { await modsService.showDirectory(instance.value.path) }
-  catch (e) { modError.value = e instanceof Error ? e.message : '无法打开模组目录。' }
-}
-
-async function refreshMods() {
-  const target = instance.value?.path
-  const generation = routeGeneration
-  if (!target) return
-  const modState = await modsService.watch(target)
-  if (path.value !== target || routeGeneration !== generation) return
-  mods.value = [...(modState.files ?? [])]
-}
-async function searchMods() {
-  const target = instance.value?.path
-  const generation = routeGeneration
-  if (!target) return
-  modBusy.value = true
-  modError.value = ''
-  try {
-    const results = await frees.searchMods(modQuery.value.trim(), target, 10)
-    if (path.value === target && routeGeneration === generation) modResults.value = results
-  } catch (e: any) {
-    if (path.value === target && routeGeneration === generation) modError.value = e?.message ?? String(e)
-  } finally {
-    if (path.value === target && routeGeneration === generation) modBusy.value = false
-  }
-}
-async function installMod(projectId: string) {
-  if (!instance.value) return
-  modBusy.value = true
-  modError.value = ''
-  try {
-    await frees.installMod(instance.value.path, projectId)
-    await refreshMods()
-  } catch (e: any) {
-    modError.value = e?.message ?? String(e)
-  } finally {
-    modBusy.value = false
-  }
-}
-async function toggleMod(mod: any) {
-  if (!instance.value) return
-  modBusy.value = true
-  try {
-    if (modEnabled(mod)) await modsService.disable({ path: instance.value.path, files: [mod.path] })
-    else await modsService.enable({ path: instance.value.path, files: [mod.path] })
-    await refreshMods()
-  } catch (e: any) {
-    modError.value = e?.message ?? String(e)
-  } finally {
-    modBusy.value = false
-  }
-}
-async function removeMod(mod: any) {
-  if (!instance.value || !window.confirm(`删除 ${modName(mod)}？`)) return
-  modBusy.value = true
-  try {
-    await modsService.uninstall({ path: instance.value.path, files: [mod.path] })
-    await refreshMods()
-  } catch (e: any) {
-    modError.value = e?.message ?? String(e)
-  } finally {
-    modBusy.value = false
-  }
-}
-
 async function loadLogs() {
   const target = instance.value?.path
   const generation = routeGeneration
@@ -414,16 +263,11 @@ async function copyLog() {
 }
 
 watch(() => instance.value?.path, async (target) => {
-  const generation = routeGeneration
   menuOpen.value = false; deleteOpen.value = false
   error.value = ''; message.value = ''; launching.value = false
-  mods.value = []; modResults.value = []; modQuery.value = ''; modError.value = ''; modBusy.value = false
   logNames.value = []; logName.value = 'latest.log'; logContent.value = ''; logError.value = ''
   if (!target) return
-  await Promise.all([
-    refreshMods().catch((e: unknown) => { if (path.value === target && routeGeneration === generation) modError.value = e instanceof Error ? e.message : String(e) }),
-    loadLogs(),
-  ])
+  await loadLogs()
 }, { immediate: true })
 </script>
 
@@ -441,8 +285,6 @@ watch(() => instance.value?.path, async (target) => {
 .detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
 .detail-data-actions { margin-top: 14px; }
 .settings-actions { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
-.mods-local-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
-.mods-toolbar { display: flex; gap: 8px; margin-bottom: 12px; }
 .logs-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
 .log-view { margin: 0; padding: 14px; min-height: 340px; max-height: 60vh; overflow: auto; border: 1px solid var(--border-soft); border-radius: var(--radius-lg); background: var(--bg-window); color: var(--text-2); font: 11.5px/1.6 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
 @media (max-width: 760px) { .detail-hero { grid-template-columns: 1fr; } .detail-art { min-height: 150px; } }

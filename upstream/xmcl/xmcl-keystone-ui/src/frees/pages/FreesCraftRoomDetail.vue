@@ -531,7 +531,7 @@
             </thead>
             <tbody>
               <tr v-for="snapshot in snapshots" :key="snapshot.digest">
-                <td>#{{ snapshot.sequence }}<details class="room-inline-details"><summary>校验信息</summary><code>{{ snapshot.digest }}</code></details></td>
+                <td>#{{ snapshot.sequence }} <span v-if="snapshot.kind === 'backup'" class="ui-muted">本地备份</span><details class="room-inline-details"><summary>校验信息</summary><code>{{ snapshot.digest }}</code></details></td>
                 <td>{{ formatTime(snapshot.createdAt) }}</td>
                 <td>{{ snapshot.files }}</td>
                 <td>{{ formatBytes(snapshot.bytes) }}</td>
@@ -548,7 +548,7 @@
                     </button>
                     <button
                       v-if="
-                        (isOwner || detail.summary.canHost) &&
+                        snapshot.kind !== 'backup' && (isOwner || detail.summary.canHost) &&
                         server?.status !== 'running' &&
                         server?.status !== 'starting'
                       "

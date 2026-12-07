@@ -81,7 +81,7 @@ function useInstanceModsMetadataRefresh(instancePath: Ref<string>, state: Ref<Sh
   }
 }
 
-export function useInstanceMods(instancePath: Ref<string>, instanceRuntime: Ref<RuntimeVersions>, java: Ref<JavaRecord | undefined>) {
+export function useInstanceMods(instancePath: Ref<string>, instanceRuntime: Ref<RuntimeVersions>, java: Ref<JavaRecord | undefined>, options: { notifyParseErrors?: boolean; localizeErrors?: boolean } = {}) {
   const { watch: watchMods, enable: enableMods, disable: disableMods } = useService(InstanceModsServiceKey)
   const { isValidating, error, state, revalidate } = useState(async () => {
     const inst = instancePath.value
@@ -93,7 +93,7 @@ export function useInstanceMods(instancePath: Ref<string>, instanceRuntime: Ref<
     return mods as any
   }, ReactiveResourceState)
 
-  useResourceParseErrorNotifier(state)
+  if (options.notifyParseErrors !== false) useResourceParseErrorNotifier(state)
 
   const modsRaw: Ref<ModFile[]> = shallowRef([])
   const mods = refThrottled(modsRaw, 500)
@@ -242,7 +242,7 @@ export function useInstanceMods(instancePath: Ref<string>, instanceRuntime: Ref<
   })
 
   const { update: updateMetadata } = useInstanceModsMetadataRefresh(instancePath, state)
-  const { t } = useI18n()
+  const t = options.localizeErrors === false ? (_key: string, values: { count: number }) => `检测到 ${values.count} 个重复 Mod ID` : useI18n().t
 
   function waitForSnapshot(predicate?: (mods: ModFile[]) => boolean) {
     return waitForModSnapshot(
@@ -307,5 +307,6 @@ export function useInstanceMods(instancePath: Ref<string>, instanceRuntime: Ref<
     disable,
     error: computed(() => Object.keys(conflicted.value).length ? t('mod.duplicatedDetected', { count: Object.keys(conflicted.value).length }) : error.value),
     revalidate,
+    parseErrors: computed(() => state.value?.errors ?? []),
   }
 }

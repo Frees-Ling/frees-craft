@@ -164,6 +164,7 @@ export function createProbeLocalNetwork(options: ProbeLocalNetworkOptions = {}):
       if (disposed) throw new Error('probe_network_disposed')
       outboundConnections++
       const target = connectOverride ?? { host: connectAddress, port }
+      if (target.port === 0) throw new Error('probe_network_outbound_disabled')
       const socket = connectTcp({ host: target.host, port: target.port })
       socket.setNoDelay(true)
       return wrapSocket(socket)

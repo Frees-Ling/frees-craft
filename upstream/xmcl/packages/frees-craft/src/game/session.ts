@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { BlockList, isIP } from 'node:net'
 import type { AuthResult } from '../auth'
 import { authChannelLabel, authProtocol, startInitiatorAuth, startResponderAuth } from '../auth'
@@ -18,7 +18,7 @@ export interface ManualPeerOptions {
   roomId: string
   initiator: boolean
   localNetwork: LocalNetwork
-  icePort: number
+  icePort?: number
   stun?: string
   inviteCode?: string
   /** Guest-side check that the authenticated initiator is an authorized host. */
@@ -30,6 +30,7 @@ export interface ManualPeerOptions {
   /** Access to the files listed in the shared manifest. */
   sharedFiles?: SharedFiles
   /** Called when the remote advertises a LAN server and the proxy is ready. */
+  onClosed?: () => void
   onLan?: (info: { port: number; motd: string }) => void
 }
 
@@ -59,6 +60,10 @@ export interface ManualPeer {
  */
 export function createManualPeer(options: ManualPeerOptions): ManualPeer {
   const logger = options.logger ?? noopLogger
+  let closed = false
+  let started: Promise<void> | undefined
+  let remoteApplied: { type: 'offer' | 'answer'; digest: string } | undefined
+  let remoteQueue = Promise.resolve()
   let resolveToken!: (token: string) => void
   let rejectToken!: (error: unknown) => void
   const localToken = new Promise<string>((resolve, reject) => {
@@ -101,6 +106,7 @@ export function createManualPeer(options: ManualPeerOptions): ManualPeer {
     onIdentity: () => {},
     onShare: () => {},
     onLan: (_peer, info) => {
+      if (closed) return
       if (Number.isSafeInteger(info?.port) && info.port > 0 && info.port < 65536) {
         proxy.resolve(info.port)
       }
@@ -111,6 +117,8 @@ export function createManualPeer(options: ManualPeerOptions): ManualPeer {
     },
     onPing: () => {},
     onClosed: () => {
+      closed = true
+      proxy.reject(new Error('session_closed'))
       if (!tokenSettled) {
         tokenSettled = true
         rejectToken(new Error('session_closed_before_token'))
@@ -119,6 +127,7 @@ export function createManualPeer(options: ManualPeerOptions): ManualPeer {
         authSettled = true
         rejectAuth(new Error('session_closed_before_auth'))
       }
+      options.onClosed?.()
     },
     logger,
   }
@@ -173,11 +182,29 @@ export function createManualPeer(options: ManualPeerOptions): ManualPeer {
     auth,
     metadata,
     async start() {
-      if (options.initiator) await peer.initiate()
+      if (closed) throw new Error('session_closed')
+      if (!started) started = options.initiator ? peer.initiate() : Promise.resolve()
+      await started
     },
     async applyRemote(type, token) {
-      const description = await decodeDescriptionBounded(token.trim())
-      await peer.applyRemoteDescription({ type, sdp: description.sdp }, description.candidates)
+      const operation = remoteQueue.then(async () => {
+        if (closed) throw new Error('session_closed')
+        const description = await decodeDescriptionBounded(token.trim())
+        if ((type === 'answer') !== options.initiator) throw new Error('session_description_role_invalid')
+        if (closed) throw new Error('session_closed')
+        const digest = createHash('sha256').update(JSON.stringify(description)).digest('hex')
+        if (remoteApplied) {
+          if (remoteApplied.type === type && remoteApplied.digest === digest) return
+          throw new Error('session_description_conflict')
+        }
+        if (type === 'answer' && peer.connection.signalingState !== 'have-local-offer') throw new Error('session_answer_state_invalid')
+        if (type === 'offer' && peer.connection.signalingState !== 'stable') throw new Error('session_offer_state_invalid')
+        await peer.applyRemoteDescription({ type, sdp: description.sdp }, description.candidates)
+        if (closed) throw new Error('session_closed')
+        remoteApplied = { type, digest }
+      })
+      remoteQueue = operation.catch(() => {})
+      await operation
     },
     share(manifest) {
       peer.sendShare(manifest, 1)
@@ -227,6 +254,9 @@ export function createManualPeer(options: ManualPeerOptions): ManualPeer {
       return proxy.promise
     },
     close() {
+      if (closed) return
+      closed = true
+      proxy.reject(new Error('session_closed'))
       peer.close()
     },
   }

@@ -51,7 +51,9 @@ describe('manual SDP session library', () => {
       const offer = await host.localToken
       await member.applyRemote('offer', offer)
       const answer = await member.localToken
+      await Promise.all([host.applyRemote('answer', answer), host.applyRemote('answer', answer)])
       await host.applyRemote('answer', answer)
+      await expect(host.applyRemote('offer', offer)).rejects.toThrow('session_description_role_invalid')
       const [hostAuth, guestAuth] = await Promise.all([host.auth, member.auth])
       expect(hostAuth.remote.deviceId).toBe(guest.deviceId)
       expect(hostAuth.remoteInvite).toBe(code)
@@ -66,6 +68,33 @@ describe('manual SDP session library', () => {
       member.close()
       await hostNetwork.dispose()
       await guestNetwork.dispose()
+    }
+  }, 60_000)
+
+  it('keeps two independent authenticated members on dynamically allocated ICE sockets', async () => {
+    const owner = createIdentity(tempDir(), { gameName: 'FreesHost' })
+    const manifest = createRoom(owner)
+    const { code } = createInvite(manifest, owner)
+    const networks = Array.from({ length: 4 }, () => createProbeLocalNetwork())
+    networks.forEach(network => network.setAuthorized())
+    const hosts = [0, 1].map(index => createManualPeer({ identity: owner, roomId: manifest.roomId, initiator: true, localNetwork: networks[index * 2] }))
+    const members = [0, 1].map(index => createManualPeer({ identity: createIdentity(tempDir(), { gameName: `Member${index}` }), roomId: manifest.roomId, initiator: false, localNetwork: networks[index * 2 + 1], inviteCode: code }))
+    try {
+      await Promise.all(hosts.map(async (host, index) => {
+        await host.start()
+        await members[index].applyRemote('offer', await host.localToken)
+        await host.applyRemote('answer', await members[index].localToken)
+        await Promise.all([host.auth, members[index].auth])
+      }))
+      const authenticated = await Promise.all(hosts.map(host => host.auth))
+      expect(new Set(authenticated.map(auth => auth.remote.deviceId)).size).toBe(2)
+      hosts[0].close(); members[0].close()
+      expect(hosts[1].peer.connection.connectionState).toBe('connected')
+      expect(members[1].peer.connection.connectionState).toBe('connected')
+      await expect(hosts[0].applyRemote('answer', await members[0].localToken)).rejects.toThrow('session_closed')
+    } finally {
+      hosts.forEach(peer => peer.close()); members.forEach(peer => peer.close())
+      await Promise.all(networks.map(network => network.dispose()))
     }
   }, 60_000)
 

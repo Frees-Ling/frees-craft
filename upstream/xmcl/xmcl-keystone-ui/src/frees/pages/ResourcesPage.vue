@@ -30,33 +30,7 @@
       </aside>
 
       <section style="min-width: 0">
-        <div class="ui-card pad" style="margin-bottom: 16px">
-          <div style="display: flex; gap: 8px">
-            <div class="ui-search" style="flex: 1">
-              <FcIcon name="search" :size="15" />
-              <input v-model="query" class="ui-input" :placeholder="kind === 'shader' ? '搜索 Modrinth 光影' : kind === 'mod' ? '搜索 Modrinth 模组' : '搜索 Modrinth 资源包'" @keyup.enter="search">
-            </div>
-            <button class="ui-btn primary" :disabled="busy || !query.trim() || !instancePath" @click="search">
-              {{ busy ? '搜索中…' : '搜索' }}
-            </button>
-          </div>
-          <p v-if="error" class="ui-error" style="margin: 10px 0 0">{{ error }}</p>
-          <p v-if="message" class="ui-muted" style="margin: 10px 0 0; font-size: 12px">{{ message }}</p>
-          <div v-if="results.length" class="market-results">
-            <div v-for="hit in results" :key="hit.projectId" class="market-row">
-              <div class="market-icon">
-                <img v-if="hit.iconUrl" :src="hit.iconUrl" alt="" loading="lazy">
-                <FcIcon v-else name="archive" :size="20" />
-              </div>
-              <div class="ui-grow" style="min-width: 0">
-                <strong>{{ hit.title }}</strong>
-                <span>{{ hit.description }}</span>
-                <small>{{ hit.author }} · {{ hit.downloads }} 次下载</small>
-              </div>
-              <button class="ui-btn secondary" :disabled="busy" @click="install(hit.projectId)">安装</button>
-            </div>
-          </div>
-        </div>
+        <MarketBrowser :kind="kind" :instance-path="instancePath" :runtime="currentRuntime" @installed="refreshLocal" />
 
         <h2 style="margin: 0 0 10px; font-size: 15px">已安装</h2>
         <div v-if="local.length" class="ui-card">
@@ -80,20 +54,18 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
-  FreesCraftServiceKey,
   InstanceModsServiceKey,
   InstanceResourcePacksServiceKey,
   InstanceServiceKey,
   InstanceShaderPacksServiceKey,
   InstanceState,
-  type FreesCraftModHit,
 } from '@xmcl/runtime-api'
 import { useService } from '@/composables/service'
 import { useState } from '@/composables/syncableState'
 import FcIcon from '@/components/frees-craft/FcIcon.vue'
+import MarketBrowser from '../components/MarketBrowser.vue'
 
 const route = useRoute()
-const frees = useService(FreesCraftServiceKey)
 const instanceService = useService(InstanceServiceKey)
 const packService = useService(InstanceResourcePacksServiceKey)
 const shaderService = useService(InstanceShaderPacksServiceKey)
@@ -102,13 +74,12 @@ const { state: instanceState } = useState(() => instanceService.getSharedInstanc
 const instances = computed(() => instanceState.value?.instances ?? [])
 const instancePath = ref('')
 const kind = ref<'mod' | 'resourcepack' | 'shader'>('resourcepack')
-const query = ref('')
-const results = ref<FreesCraftModHit[]>([])
 const local = ref<Array<any>>([])
 const busy = ref(false)
 const error = ref('')
-const message = ref('')
 const currentInstanceName = computed(() => instances.value.find((item: any) => item.path === instancePath.value)?.name || '未选择')
+
+const currentRuntime = computed(() => instances.value.find(item => item.path === instancePath.value)?.runtime ?? { minecraft: '' })
 
 function resourceService() {
   return kind.value === 'shader' ? shaderService : kind.value === 'mod' ? modService : packService
@@ -123,36 +94,7 @@ async function refreshLocal() {
 async function switchKind(value: 'mod' | 'resourcepack' | 'shader') {
   if (kind.value === value) return
   kind.value = value
-  results.value = []
   await refreshLocal()
-}
-
-async function search() {
-  busy.value = true
-  error.value = ''
-  message.value = ''
-  try {
-    results.value = await frees.searchMarket(kind.value, query.value.trim(), instancePath.value, 10)
-  } catch (e: any) {
-    error.value = e?.message ?? String(e)
-  } finally {
-    busy.value = false
-  }
-}
-
-async function install(projectId: string) {
-  busy.value = true
-  error.value = ''
-  message.value = ''
-  try {
-    const files = await frees.installMarket(kind.value, instancePath.value, projectId)
-    message.value = `已安装 ${files.length} 个文件。`
-    await refreshLocal()
-  } catch (e: any) {
-    error.value = e?.message ?? String(e)
-  } finally {
-    busy.value = false
-  }
 }
 
 async function remove(file: any) {
@@ -170,7 +112,7 @@ async function remove(file: any) {
 }
 
 watch(instances, (list) => {
-  if (!instancePath.value && list[0]) instancePath.value = list[0].path
+  if (!instancePath.value) instancePath.value = list.find(item => item.path === route.query.instance)?.path || list[0]?.path || ''
 }, { immediate: true })
 watch(instancePath, () => void refreshLocal())
 watch(() => route.path, (path) => {
@@ -188,13 +130,5 @@ onMounted(() => { void refreshLocal() })
 .resource-tab { display: flex; align-items: center; gap: 9px; height: 36px; padding: 0 11px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-2); font-size: 12.5px; text-align: left; }
 .resource-tab:hover { background: var(--bg-control); color: var(--text); }
 .resource-tab.active { background: var(--brand-soft); color: var(--brand); }
-.market-results { display: flex; flex-direction: column; margin-top: 12px; max-height: 380px; overflow: auto; }
-.market-row { display: flex; align-items: center; gap: 12px; padding: 10px 2px; }
-.market-row + .market-row { border-top: 1px solid var(--border-soft); }
-.market-icon { width: 40px; height: 40px; flex: none; display: grid; place-items: center; border-radius: var(--radius-md); background: var(--bg-surface-2); color: var(--text-3); overflow: hidden; }
-.market-icon img { width: 100%; height: 100%; object-fit: cover; }
-.market-row strong { display: block; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.market-row span { display: block; color: var(--text-2); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.market-row small { display: block; color: var(--text-3); font-size: 10.5px; margin-top: 2px; }
 @media (max-width: 820px) { .resource-layout { grid-template-columns: 1fr; } .resource-side { flex-direction: row; } }
 </style>

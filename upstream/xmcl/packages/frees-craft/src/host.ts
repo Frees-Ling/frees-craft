@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { signWithIdentity, verifyWithPublicKey, type IdentityFile } from './identity'
-import { canonicalJson } from './rooms/room'
+import { deviceIdFor, signWithIdentity, verifyWithPublicKey, type IdentityFile } from './identity'
+import { canonicalJson, verifyRoomManifest, type SignedRoomManifest } from './rooms/room'
 
 /**
  * Persistent, single-writer host lease (D5 core).
@@ -91,6 +91,7 @@ export function verifyLease(lease: SignedHostLease) {
   if (!Number.isSafeInteger(lease.term) || lease.term < 1) throw new Error('host_term_invalid')
   if (typeof lease.holderDeviceId !== 'string' || !/^[a-f0-9]{64}$/.test(lease.holderDeviceId)) throw new Error('host_holder_invalid')
   if (typeof lease.holderPublicKey !== 'string' || lease.holderPublicKey.length === 0) throw new Error('host_key_invalid')
+  if (deviceIdFor(lease.holderPublicKey) !== lease.holderDeviceId) throw new Error('host_holder_key_mismatch')
   if (!Number.isSafeInteger(lease.membershipEpoch) || lease.membershipEpoch < 1) throw new Error('host_epoch_invalid')
   if (lease.committedSnapshotDigest !== null && !/^[a-f0-9]{64}$/.test(lease.committedSnapshotDigest)) throw new Error('host_snapshot_invalid')
   if (!Number.isSafeInteger(lease.committedSequence) || lease.committedSequence < 0) throw new Error('host_sequence_invalid')
@@ -123,6 +124,11 @@ export function updateCommittedSnapshot(
   }, holder)
 }
 
+export function assertHandoffSnapshot(lease: SignedHostLease, digest: string, sequence: number) {
+  if (!Number.isSafeInteger(sequence) || sequence < 1 || sequence < lease.committedSequence
+    || (sequence === lease.committedSequence && digest !== lease.committedSnapshotDigest)) throw new Error('host_sequence_stale')
+}
+
 export function createHandoffCertificate(
   lease: SignedHostLease,
   from: IdentityFile,
@@ -134,7 +140,7 @@ export function createHandoffCertificate(
   verifyLease(lease)
   if (lease.holderDeviceId !== from.deviceId) throw new Error('host_not_holder')
   if (!/^[a-f0-9]{64}$/.test(finalSnapshotDigest)) throw new Error('host_snapshot_invalid')
-  if (!Number.isSafeInteger(finalSequence) || finalSequence <= lease.committedSequence) throw new Error('host_sequence_stale')
+  assertHandoffSnapshot(lease, finalSnapshotDigest, finalSequence)
   const payload: HandoffPayload = {
     schemaVersion: 1,
     roomId: lease.roomId,
@@ -184,7 +190,7 @@ export function createHandoffProposal(
   if (lease.holderDeviceId !== from.deviceId) throw new Error('host_not_holder')
   if (!/^[a-f0-9]{64}$/.test(to.deviceId) || !to.publicKey) throw new Error('host_handoff_target_invalid')
   if (!/^[a-f0-9]{64}$/.test(finalSnapshotDigest)) throw new Error('host_snapshot_invalid')
-  if (!Number.isSafeInteger(finalSequence) || finalSequence <= lease.committedSequence) throw new Error('host_sequence_stale')
+  assertHandoffSnapshot(lease, finalSnapshotDigest, finalSequence)
   const payload: HandoffPayload = {
     schemaVersion: 1,
     roomId: lease.roomId,
@@ -216,6 +222,7 @@ export function verifyHandoffProposal(proposal: HandoffProposal) {
   verifyHandoffPayload(payload)
   verifyLease(proposal.lease)
   if (proposal.lease.roomId !== payload.roomId) throw new Error('host_handoff_room_mismatch')
+  if (proposal.lease.holderPublicKey !== payload.fromPublicKey) throw new Error('host_handoff_from_mismatch')
   if (proposal.lease.holderDeviceId !== payload.fromDeviceId) throw new Error('host_handoff_from_mismatch')
   if (proposal.lease.term !== payload.previousTerm) throw new Error('host_handoff_term_stale')
   if (!verifyWithPublicKey(payload.fromPublicKey, handoffSigningBytes(payload), proposal.fromSignature)) {
@@ -268,8 +275,10 @@ export function verifyHandoffRelease(release: HandoffRelease) {
   if (typeof release.releasedAt !== 'string' || Number.isNaN(Date.parse(release.releasedAt))) throw new Error('host_release_invalid')
   const certificate = release.certificate
   if (release.previousLease.roomId !== certificate.roomId) throw new Error('host_release_invalid')
+  if (release.previousLease.holderPublicKey !== certificate.fromPublicKey) throw new Error('host_release_invalid')
   if (release.previousLease.holderDeviceId !== certificate.fromDeviceId) throw new Error('host_release_invalid')
   if (release.previousLease.term !== certificate.previousTerm) throw new Error('host_release_invalid')
+  assertHandoffSnapshot(release.previousLease, certificate.finalSnapshotDigest, certificate.finalSequence)
   if (!verifyWithPublicKey(
     certificate.fromPublicKey,
     handoffReleaseBytes(releasePayload(certificate, release.previousLease, release.releasedAt)),
@@ -303,6 +312,11 @@ export function handoffReleaseBytes(payload: ReturnType<typeof releasePayload>) 
 export function deleteHostLease(dir: string, roomId: string) {
   const file = hostLeaseFile(dir, roomId)
   if (existsSync(file)) {
+    const lease = loadHostLease(dir, roomId)
+    if (!lease) throw new Error('host_authority_missing')
+    if (!loadHostAuthority(dir, roomId)) saveHostLease(dir, lease)
+    const authority = loadHostAuthority(dir, roomId)!
+    persistAuthority(dir, { ...authority, releasedTerm: lease.term })
     const tombstone = `${file}.released.json`
     writeFileSync(tombstone, `${JSON.stringify({ roomId, releasedAt: new Date().toISOString() })}\n`, { mode: 0o600 })
     unlinkSync(file)
@@ -357,6 +371,7 @@ export function verifyHandoff(certificate: HandoffCertificate) {
   if (!Number.isSafeInteger(certificate.previousTerm) || !Number.isSafeInteger(certificate.nextTerm)) throw new Error('host_term_invalid')
   if (certificate.nextTerm !== certificate.previousTerm + 1) throw new Error('host_handoff_term_invalid')
   if (!Number.isSafeInteger(certificate.finalSequence) || certificate.finalSequence < 1) throw new Error('host_sequence_invalid')
+  if (certificate.previousTerm < 1 || deviceIdFor(certificate.fromPublicKey) !== certificate.fromDeviceId || deviceIdFor(certificate.toPublicKey) !== certificate.toDeviceId) throw new Error('host_handoff_identity_invalid')
   const bytes = handoffSigningBytes(withoutHandoffSignatures(certificate))
   if (!verifyWithPublicKey(certificate.fromPublicKey, bytes, certificate.fromSignature)) throw new Error('host_handoff_from_signature_invalid')
   if (!verifyWithPublicKey(certificate.toPublicKey, bytes, certificate.toSignature)) throw new Error('host_handoff_to_signature_invalid')
@@ -369,19 +384,172 @@ export function hostLeaseFile(dir: string, roomId: string) {
 
 export function loadHostLease(dir: string, roomId: string): SignedHostLease | undefined {
   const file = hostLeaseFile(dir, roomId)
-  if (!existsSync(file)) return undefined
-  const lease = JSON.parse(readFileSync(file, 'utf8')) as SignedHostLease
-  verifyLease(lease)
+  const authority = loadHostAuthority(dir, roomId)
+  const observed = loadObservedHostAuthority(dir, roomId)
+  let lease = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) as SignedHostLease : undefined
+  if (lease) verifyLease(lease)
+  const pending = authority?.activeLease
+  if (pending && pending.term > authority!.releasedTerm && (!observed || pending.term >= observed.lease.term)
+    && (!lease || lease.term < pending.term || (lease.term === pending.term && lease.holderDeviceId === pending.holderDeviceId
+      && lease.committedSequence < pending.committedSequence))) {
+    // Complete only the exact signed commit already durably recorded before the crash.
+    writeHostJson(file, pending)
+    lease = pending
+  }
+  if (!lease) return undefined
+  if (observed && lease.term < observed.lease.term) throw new Error('host_term_stale')
+  if (observed && lease.term === observed.lease.term && (lease.holderDeviceId !== observed.lease.holderDeviceId
+    || lease.committedSequence < observed.lease.committedSequence
+    || (lease.committedSequence === observed.lease.committedSequence && lease.committedSnapshotDigest !== observed.lease.committedSnapshotDigest))) throw new Error('host_authority_recovery_required')
+  if (!authority && (lease.term > 1 || hasReleasedHostLease(dir, roomId))) throw new Error('host_authority_recovery_required')
+  if (authority && (lease.term < authority.highestActivatedTerm || lease.term <= authority.releasedTerm)) throw new Error('host_term_released')
+  if (authority && (lease.term !== authority.highestActivatedTerm || lease.holderDeviceId !== authority.holderDeviceId
+    || lease.committedSequence !== authority.committedSequence || lease.committedSnapshotDigest !== authority.committedSnapshotDigest)) throw new Error('host_authority_recovery_required')
   return lease
 }
 
-export function saveHostLease(dir: string, lease: SignedHostLease) {
-  verifyLease(lease)
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const file = hostLeaseFile(dir, lease.roomId)
+/** Journal is committed before the active lease: a crash can deny writes, never revive an old term. */
+export interface HostAuthorityRecord {
+  schemaVersion: 1
+  roomId: string
+  highestObservedTerm: number
+  highestActivatedTerm: number
+  holderDeviceId: string
+  releasedTerm: number
+  committedSnapshotDigest: string | null
+  committedSequence: number
+  membershipEpoch: number
+  consumedHandoffs: string[]
+  initialLease: SignedHostLease
+  activeLease?: SignedHostLease
+  history: HandoffRelease[]
+}
+
+export function loadHostAuthority(dir: string, roomId: string): HostAuthorityRecord | undefined {
+  const file = `${hostLeaseFile(dir, roomId)}.authority.json`
+  if (!existsSync(file)) return undefined
+  const value = JSON.parse(readFileSync(file, 'utf8')) as HostAuthorityRecord
+  if (value.schemaVersion !== 1 || value.roomId !== roomId || !Number.isSafeInteger(value.highestActivatedTerm)
+    || value.highestActivatedTerm < 1 || !Number.isSafeInteger(value.highestObservedTerm) || !Number.isSafeInteger(value.committedSequence)
+    || !Number.isSafeInteger(value.membershipEpoch) || value.membershipEpoch < 1 || !Number.isSafeInteger(value.releasedTerm)
+    || value.releasedTerm < 0 || !Array.isArray(value.history) || !Array.isArray(value.consumedHandoffs)) throw new Error('host_authority_invalid')
+  verifyLease(value.initialLease)
+  if (value.initialLease.term !== 1 || value.initialLease.roomId !== roomId) throw new Error('host_authority_invalid')
+  let term = 1
+  let holder = value.initialLease.holderDeviceId
+  let key = value.initialLease.holderPublicKey
+  let sequence = value.initialLease.committedSequence
+  for (const release of value.history) {
+    verifyHandoffRelease(release)
+    const cert = release.certificate
+    if (cert.roomId !== roomId || cert.previousTerm !== term || cert.fromDeviceId !== holder || cert.fromPublicKey !== key
+      || release.previousLease.holderPublicKey !== key || release.previousLease.committedSequence < sequence
+      || (cert.finalSequence < release.previousLease.committedSequence || (cert.finalSequence === release.previousLease.committedSequence && cert.finalSnapshotDigest !== release.previousLease.committedSnapshotDigest)) || !value.consumedHandoffs.includes(handoffCertificateDigest(cert))) throw new Error('host_authority_invalid')
+    term = cert.nextTerm; holder = cert.toDeviceId; key = cert.toPublicKey; sequence = cert.finalSequence
+  }
+  if (value.highestActivatedTerm !== term || value.highestObservedTerm < term || value.holderDeviceId !== holder
+    || value.releasedTerm > term || value.committedSequence < sequence) throw new Error('host_authority_invalid')
+  if (value.activeLease) {
+    verifyLease(value.activeLease)
+    if (value.activeLease.roomId !== roomId || value.activeLease.term !== term || value.activeLease.holderDeviceId !== holder
+      || value.activeLease.holderPublicKey !== key || value.activeLease.committedSequence !== value.committedSequence
+      || value.activeLease.committedSnapshotDigest !== value.committedSnapshotDigest) throw new Error('host_authority_invalid')
+  }
+  return value
+}
+
+function writeHostJson(file: string, value: unknown) {
   const temporary = `${file}.${randomBytes(6).toString('hex')}.tmp`
-  writeFileSync(temporary, `${JSON.stringify(lease, null, 2)}\n`, { mode: 0o600 })
+  const fd = openSync(temporary, 'wx', 0o600)
+  try { writeFileSync(fd, `${JSON.stringify(value, null, 2)}\n`); fsyncSync(fd) } finally { closeSync(fd) }
   renameSync(temporary, file)
+  const parent = openSync(join(file, '..'), 'r')
+  try { fsyncSync(parent) } finally { closeSync(parent) }
+}
+
+function persistAuthority(dir: string, authority: HostAuthorityRecord) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  writeHostJson(`${hostLeaseFile(dir, authority.roomId)}.authority.json`, authority)
+}
+
+export function handoffCertificateDigest(certificate: HandoffCertificate) {
+  return createHash('sha256').update(canonicalJson(certificate)).digest('hex')
+}
+
+export function saveHostLease(dir: string, lease: SignedHostLease, release?: HandoffRelease,
+  ancestry?: Pick<HostAuthorityRecord, 'initialLease' | 'history'>) {
+  verifyLease(lease)
+  const observed = loadObservedHostAuthority(dir, lease.roomId)
+  if (observed && lease.term < observed.lease.term) throw new Error('host_term_stale')
+  if (observed && lease.term === observed.lease.term && (lease.holderDeviceId !== observed.lease.holderDeviceId
+    || lease.committedSequence < observed.lease.committedSequence
+    || (lease.committedSequence === observed.lease.committedSequence && lease.committedSnapshotDigest !== observed.lease.committedSnapshotDigest))) throw new Error('host_authority_recovery_required')
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  let existing = loadHostAuthority(dir, lease.roomId)
+  if (ancestry) {
+    const initial = ancestry.initialLease
+    verifyLease(initial)
+    if (initial.term !== 1 || initial.roomId !== lease.roomId || ancestry.history.length > 10000) throw new Error('host_authority_chain_invalid')
+    let term = 1; let holder = initial.holderDeviceId; let key = initial.holderPublicKey; let sequence = initial.committedSequence
+    const consumed: string[] = []
+    for (const entry of ancestry.history) {
+      verifyHandoffRelease(entry)
+      const certificate = entry.certificate
+      if (certificate.roomId !== lease.roomId || certificate.previousTerm !== term || certificate.fromDeviceId !== holder
+        || certificate.fromPublicKey !== key || entry.previousLease.holderPublicKey !== key
+        || entry.previousLease.committedSequence < sequence || (certificate.finalSequence < entry.previousLease.committedSequence || (certificate.finalSequence === entry.previousLease.committedSequence && certificate.finalSnapshotDigest !== entry.previousLease.committedSnapshotDigest))) throw new Error('host_authority_chain_invalid')
+      term = certificate.nextTerm; holder = certificate.toDeviceId; key = certificate.toPublicKey; sequence = certificate.finalSequence
+      consumed.push(handoffCertificateDigest(certificate))
+    }
+    if (existing && (initial.holderPublicKey !== existing.initialLease.holderPublicKey || term < existing.highestActivatedTerm
+      || existing.consumedHandoffs.some((digest, index) => consumed[index] !== digest))) throw new Error('host_authority_chain_invalid')
+    if (!existing || term > existing.highestActivatedTerm) {
+      existing = { schemaVersion: 1, roomId: lease.roomId, initialLease: initial, history: ancestry.history,
+        consumedHandoffs: consumed, highestObservedTerm: term, highestActivatedTerm: term, holderDeviceId: holder,
+        releasedTerm: existing?.releasedTerm ?? 0, committedSequence: sequence,
+        committedSnapshotDigest: ancestry.history.at(-1)?.certificate.finalSnapshotDigest ?? initial.committedSnapshotDigest,
+        membershipEpoch: ancestry.history.at(-1)?.previousLease.membershipEpoch ?? initial.membershipEpoch }
+    }
+  }
+  let authority: HostAuthorityRecord
+  if (!existing) {
+    // Legacy higher terms and timestamp-only release markers cannot establish lineage.
+    if (hasReleasedHostLease(dir, lease.roomId)) throw new Error('host_authority_recovery_required')
+    if (lease.term !== 1 && !release) throw new Error('host_authority_history_required')
+    const initial = release?.previousLease ?? lease
+    if (initial.term !== 1) throw new Error('host_authority_history_required')
+    authority = { schemaVersion: 1, roomId: lease.roomId, highestObservedTerm: 1, highestActivatedTerm: 1,
+      holderDeviceId: initial.holderDeviceId, releasedTerm: 0, committedSnapshotDigest: initial.committedSnapshotDigest,
+      committedSequence: initial.committedSequence, membershipEpoch: initial.membershipEpoch,
+      consumedHandoffs: [], initialLease: initial, history: [] }
+  } else authority = existing
+  if (lease.term < authority.highestActivatedTerm || lease.term <= authority.releasedTerm) throw new Error('host_term_released')
+  if (lease.term > authority.highestActivatedTerm) {
+    if (!release) throw new Error('host_authority_history_required')
+    verifyHandoffRelease(release)
+    const certificate = release.certificate
+    const digest = handoffCertificateDigest(certificate)
+    if (authority.consumedHandoffs.includes(digest)) throw new Error('host_handoff_consumed')
+    const previousKey = authority.history.at(-1)?.certificate.toPublicKey ?? authority.initialLease.holderPublicKey
+    if (certificate.fromPublicKey !== previousKey || release.previousLease.holderPublicKey !== previousKey
+      || release.previousLease.committedSequence < authority.committedSequence || (certificate.finalSequence < authority.committedSequence || (certificate.finalSequence === authority.committedSequence && certificate.finalSnapshotDigest !== authority.committedSnapshotDigest))
+      || certificate.roomId !== lease.roomId || certificate.previousTerm !== authority.highestActivatedTerm
+      || certificate.fromDeviceId !== authority.holderDeviceId || certificate.nextTerm !== lease.term
+      || certificate.toDeviceId !== lease.holderDeviceId || certificate.toPublicKey !== lease.holderPublicKey
+      || certificate.finalSequence !== lease.committedSequence || certificate.finalSnapshotDigest !== lease.committedSnapshotDigest
+      || lease.membershipEpoch !== release.previousLease.membershipEpoch) throw new Error('host_authority_chain_invalid')
+    authority = { ...authority, history: [...authority.history, release], consumedHandoffs: [...authority.consumedHandoffs, digest] }
+  } else {
+    if (release && authority.consumedHandoffs.includes(handoffCertificateDigest(release.certificate))) throw new Error('host_handoff_consumed')
+    if (lease.holderDeviceId !== authority.holderDeviceId) throw new Error('host_authority_holder_conflict')
+    if (lease.committedSequence < authority.committedSequence) throw new Error('host_sequence_stale')
+    if (lease.committedSequence === authority.committedSequence && lease.committedSnapshotDigest !== authority.committedSnapshotDigest) throw new Error('host_snapshot_fork')
+  }
+  authority = { ...authority, activeLease: lease, highestObservedTerm: Math.max(authority.highestObservedTerm, lease.term), highestActivatedTerm: lease.term,
+    holderDeviceId: lease.holderDeviceId, committedSnapshotDigest: lease.committedSnapshotDigest,
+    committedSequence: lease.committedSequence, membershipEpoch: lease.membershipEpoch }
+  persistAuthority(dir, authority)
+  writeHostJson(hostLeaseFile(dir, lease.roomId), lease)
 }
 
 export function leaseSigningBytes(payload: HostLeasePayload): Buffer {
@@ -411,10 +579,11 @@ export function completeHandoff(
 ): SignedHostLease {
   verifyLease(lease)
   verifyHandoff(certificate)
-  if (certificate.fromDeviceId !== lease.holderDeviceId) throw new Error('host_handoff_from_mismatch')
+  if (certificate.roomId !== lease.roomId) throw new Error('host_handoff_room_mismatch')
+  if (certificate.fromDeviceId !== lease.holderDeviceId || certificate.fromPublicKey !== lease.holderPublicKey) throw new Error('host_handoff_from_mismatch')
   if (certificate.previousTerm !== lease.term) throw new Error('host_handoff_term_stale')
   if (certificate.nextTerm !== lease.term + 1) throw new Error('host_handoff_term_invalid')
-  if (certificate.finalSequence <= lease.committedSequence) throw new Error('host_handoff_sequence_stale')
+  assertHandoffSnapshot(lease, certificate.finalSnapshotDigest, certificate.finalSequence)
   if (certificate.toDeviceId !== target.deviceId || certificate.toPublicKey !== target.publicKey) {
     throw new Error('host_handoff_target_mismatch')
   }
@@ -429,4 +598,78 @@ export function completeHandoff(
     committedSequence: certificate.finalSequence,
     updatedAt: now.toISOString(),
   }, target)
+}
+
+export type HostAuthorityProof = Pick<HostAuthorityRecord, 'initialLease' | 'history'>
+
+/** A holder's self-signature is not an authority proof: walk releases from the room owner. */
+export function verifyHostAuthorityProof(room: SignedRoomManifest, lease: SignedHostLease, proof: HostAuthorityProof) {
+  verifyRoomManifest(room)
+  verifyLease(lease)
+  if (!proof?.initialLease || !Array.isArray(proof.history) || proof.history.length > 10000) throw new Error('host_authority_history_required')
+  let previous = proof.initialLease
+  verifyLease(previous)
+  if (previous.roomId !== room.roomId || previous.term !== 1 || previous.holderPublicKey !== room.ownerPublicKey) throw new Error('host_authority_root_invalid')
+  let holderKey = previous.holderPublicKey
+  let holderId = previous.holderDeviceId
+  let term = 1
+  let sequence = previous.committedSequence
+  for (const release of proof.history) {
+    verifyHandoffRelease(release)
+    const certificate = release.certificate
+    if (certificate.roomId !== room.roomId || certificate.previousTerm !== term || certificate.fromDeviceId !== holderId
+      || certificate.fromPublicKey !== holderKey || release.previousLease.holderPublicKey !== holderKey
+      || release.previousLease.committedSequence < sequence || (certificate.finalSequence < release.previousLease.committedSequence || (certificate.finalSequence === release.previousLease.committedSequence && certificate.finalSnapshotDigest !== release.previousLease.committedSnapshotDigest))) throw new Error('host_authority_chain_invalid')
+    term = certificate.nextTerm
+    holderId = certificate.toDeviceId
+    holderKey = certificate.toPublicKey
+    sequence = certificate.finalSequence
+  }
+  if (lease.roomId !== room.roomId || lease.term !== term || lease.holderDeviceId !== holderId || lease.holderPublicKey !== holderKey
+    || lease.committedSequence < sequence) throw new Error('host_authority_chain_invalid')
+  if (lease.membershipEpoch > room.revision) throw new Error('host_membership_epoch_invalid')
+  const member = room.members.find(member => member.deviceId === holderId && member.publicKey === holderKey)
+  if (!member?.canHost || room.revokedDeviceIds.includes(holderId)) throw new Error('world_host_not_authorized')
+}
+
+
+export interface ObservedHostAuthority {
+  highestObservedTerm: number
+  room: SignedRoomManifest
+  lease: SignedHostLease
+  proof: HostAuthorityProof
+}
+
+export function loadObservedHostAuthority(dir: string, roomId: string): ObservedHostAuthority | undefined {
+  const file = `${hostLeaseFile(dir, roomId)}.observed.json`
+  if (!existsSync(file)) return undefined
+  const observed = JSON.parse(readFileSync(file, 'utf8')) as ObservedHostAuthority
+  if (observed.room?.roomId !== roomId) throw new Error('host_authority_invalid')
+  verifyHostAuthorityProof(observed.room, observed.lease, observed.proof)
+  if (observed.highestObservedTerm !== observed.lease.term) throw new Error('host_authority_invalid')
+  return observed
+}
+
+/** Called only after the receive gate verifies the snapshot; never creates an active lease. */
+export function persistObservedHostAuthority(dir: string, observation: Omit<ObservedHostAuthority, 'highestObservedTerm'>) {
+  verifyHostAuthorityProof(observation.room, observation.lease, observation.proof)
+  const roomId = observation.room.roomId
+  const previous = loadObservedHostAuthority(dir, roomId)
+  const local = loadHostAuthority(dir, roomId)
+  if (previous && observation.room.revision < previous.room.revision) throw new Error('host_membership_epoch_stale')
+  for (const known of [previous && { lease: previous.lease, proof: previous.proof }, local && {
+    lease: { term: local.highestActivatedTerm, committedSequence: local.committedSequence, committedSnapshotDigest: local.committedSnapshotDigest },
+    proof: { initialLease: local.initialLease, history: local.history },
+  }]) {
+    if (!known) continue
+    if (observation.lease.term < known.lease.term) throw new Error('world_lease_stale')
+    if (observation.lease.committedSequence < known.lease.committedSequence) throw new Error('world_snapshot_rollback')
+    if (observation.lease.committedSequence === known.lease.committedSequence
+      && observation.lease.committedSnapshotDigest !== known.lease.committedSnapshotDigest) throw new Error('world_snapshot_fork')
+    if (observation.proof.initialLease.holderPublicKey !== known.proof.initialLease.holderPublicKey
+      || known.proof.history.some((release, index) => !observation.proof.history[index]
+        || handoffCertificateDigest(release.certificate) !== handoffCertificateDigest(observation.proof.history[index].certificate))) throw new Error('host_authority_chain_invalid')
+  }
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  writeHostJson(`${hostLeaseFile(dir, roomId)}.observed.json`, { ...observation, highestObservedTerm: observation.lease.term })
 }

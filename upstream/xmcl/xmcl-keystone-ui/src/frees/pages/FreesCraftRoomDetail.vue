@@ -1442,6 +1442,12 @@ async function load() {
     Object.assign(rules, detail.value.rules)
     Object.assign(hostPolicy, detail.value.hostPolicy)
     pack.value = await service.getPack(props.roomId)
+    // Hosting must use the exact instance the signed pack was published from,
+    // also after a launcher restart.
+    if (pack.value && (detail.value.summary.localRole === 'owner' || detail.value.summary.canHost)) {
+      const source = await service.getPackSourceInstance(props.roomId).catch(() => null)
+      if (source) selectedInstance.value = source
+    }
     snapshots.value = await service.listSnapshots(props.roomId).catch(() => [])
     hostStatus.value = await service.getHostStatus(props.roomId).catch(() => null)
   } catch (e: any) {
@@ -1571,14 +1577,22 @@ async function enterWorld() {
   enterBusy.value = true
   serverError.value = ''
   try {
-    // Validate / pull the signed room pack before any server or client starts.
-    await service.ensureRoomInstance(props.roomId, selectedInstance.value)
+    // Guests may have no instance yet: prepareRoomClient creates and installs a
+    // room-specific one, then syncs the signed pack before any launch.
+    let targetInstance = selectedInstance.value
+    if (fcState.value?.sessionRole === 'guest') {
+      const prepared = await service.prepareRoomClient(props.roomId, targetInstance || undefined)
+      targetInstance = prepared.instancePath
+      if (selectedInstance.value !== targetInstance) selectedInstance.value = targetInstance
+    } else {
+      await service.ensureRoomInstance(props.roomId, targetInstance)
+    }
     if (server.value?.status !== 'running' && !(fcState.value?.sessionJoinPort ?? 0)) {
       if (!(isOwner.value || detail.value?.summary.canHost)) throw new Error('当前没有可用主机连接。')
       await service.startRoomServer(props.roomId, true)
       await service.refresh()
     }
-    await service.launchClient(props.roomId, selectedInstance.value, readGameAccountSelection())
+    await service.launchClient(props.roomId, targetInstance, readGameAccountSelection())
   } catch (e: any) {
     const raw = e?.message ?? String(e)
     serverError.value = raw.includes('pack_sync_requires_host')
@@ -1874,7 +1888,7 @@ async function publishPack() {
     const result = await service.publishPack(
       props.roomId,
       instance.path,
-      (instance as any).version || '1.20.1',
+      (instance as any).runtime?.minecraft || (instance as any).version || '1.20.1',
       loaderFor(instance),
     )
     pack.value = result.pack
@@ -1925,10 +1939,11 @@ async function syncPack() {
 }
 
 function loaderFor(instance: any): { name: 'vanilla' | 'forge' | 'fabric' | 'neoforge'; version: string } {
-  if (instance.forge) return { name: 'forge', version: instance.forge }
-  if (instance.neoForged) return { name: 'neoforge', version: instance.neoForged }
-  if (instance.fabricLoader) return { name: 'fabric', version: instance.fabricLoader }
-  return { name: 'vanilla', version: instance.version || '' }
+  const runtime = instance.runtime ?? instance
+  if (runtime.forge) return { name: 'forge', version: runtime.forge }
+  if (runtime.neoForged) return { name: 'neoforge', version: runtime.neoForged }
+  if (runtime.fabricLoader) return { name: 'fabric', version: runtime.fabricLoader }
+  return { name: 'vanilla', version: runtime.minecraft || instance.version || '' }
 }
 
 function formatBytes(bytes: number) {

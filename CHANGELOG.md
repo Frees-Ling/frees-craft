@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.0-alpha.15 — 2026-12-07
+
+- Room pack publishing now reads `instance.runtime` instead of undefined
+  top-level fields; Fabric/Forge/NeoForge packs are no longer mislabeled as
+  vanilla and the server/client loader check passes.
+- The published pack source instance is persisted and restored after restart;
+  the host room page selects it automatically, so entering the world no longer
+  fails with `pack_sync_requires_host` or binds the wrong instance.
+- Guests without a compatible instance get a room-specific instance created and
+  installed from the signed pack metadata, then sync the pack before launch.
+- Applying an answer targets the most recently created host offer even when
+  multiple sessions exist; joined invites are marked consumed.
+- Verified in two isolated clients: authenticated sessions, owner-signed member
+  registration (host and guest both show 2 members), and a real Fabric server
+  reaching "Done" with the host client joining the world. Cross-device proxy
+  entry remains to be verified on a second machine.
+
 ## 0.1.0-alpha.14 — 2026-12-07
 
 - P0 crash fix: production renderer crashed on the game library with

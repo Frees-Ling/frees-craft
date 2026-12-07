@@ -495,6 +495,8 @@ export interface FreesCraftService {
   getRoom(roomId: string): Promise<FreesCraftRoomDetail>
   /** Pull a newer owner-signed room manifest over the current authenticated session. */
   syncRoomManifest(roomId: string): Promise<void>
+  /** Instance path remembered as the source of the room's latest pack, if any. */
+  getPackSourceInstance(roomId: string): Promise<string | null>
   createInvite(roomId: string, input: FreesCraftCreateInviteInput): Promise<FreesCraftInviteSummary>
   revokeInvite(roomId: string, inviteId: string): Promise<void>
   updateRules(roomId: string, rules: Partial<FreesCraftRules>): Promise<FreesCraftRoomSummary>
@@ -517,6 +519,12 @@ export interface FreesCraftService {
    * them. Never returns a partially synced environment.
    */
   ensureRoomInstance(roomId: string, instancePath: string): Promise<FreesCraftPackDiff>
+  /**
+   * Prepare a client instance for the room pack: reuse a compatible instance,
+   * or create/install a room-specific one, then sync the signed pack. Returns
+   * the instance path the caller should select/launch.
+   */
+  prepareRoomClient(roomId: string, instancePath?: string): Promise<{ instancePath: string }>
   /** Advertise the signed latest pack and its files to the authenticated peer. */
   preparePackTransfer(roomId: string, instancePath: string): Promise<FreesCraftPackSummary>
   /** Pull missing/outdated pack files from the authenticated host over the peer channel. */

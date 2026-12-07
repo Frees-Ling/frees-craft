@@ -73,6 +73,8 @@ export interface StoredRoomState {
   updatedAt: string
   provisional?: boolean
   inviteId?: string
+  /** Local instance path used as the source for the latest published pack. */
+  packSource?: string
 }
 
 export interface StoredRoom {
@@ -311,7 +313,14 @@ export class FreesCraftStore {
       manifest: updateRoom(room.manifest, identity, {
         members: [...room.manifest.members, member],
       }),
-      state: { ...room.state, updatedAt: new Date().toISOString() },
+      state: {
+        ...room.state,
+        // The invite is single-use; the signed member record keeps its id so
+        // authorizeJoin can reject a replay even without this local flag.
+        invites: room.state.invites.map((invite) =>
+          invite.inviteId === member.inviteId ? { ...invite, revoked: true } : invite),
+        updatedAt: new Date().toISOString(),
+      },
     }
     this.saveRoom(next)
     return next
@@ -332,11 +341,14 @@ export class FreesCraftStore {
     const identity = this.getIdentity()
     if (manifest.revokedDeviceIds.includes(identity.deviceId)) throw new Error('device_revoked')
     const member = manifest.members.find((candidate) => candidate.deviceId === identity.deviceId)
+    const memberInviteIds = new Set(manifest.members.map(candidate => candidate.inviteId).filter(Boolean))
     const next: StoredRoom = {
       manifest,
       state: {
         ...room.state,
         provisional: member ? false : room.state.provisional,
+        invites: room.state.invites.map((invite) =>
+          memberInviteIds.has(invite.inviteId) ? { ...invite, revoked: true } : invite),
         updatedAt: new Date().toISOString(),
       },
     }
@@ -405,6 +417,20 @@ export class FreesCraftStore {
     }
     this.saveRoom(nextRoom)
     return manifest
+  }
+
+  setPackSource(roomId: string, instancePath: string) {
+    const room = this.loadRoom(roomId)
+    const next: StoredRoom = {
+      manifest: room.manifest,
+      state: { ...room.state, packSource: instancePath, updatedAt: new Date().toISOString() },
+    }
+    this.saveRoom(next)
+    return next
+  }
+
+  getPackSource(roomId: string): string | undefined {
+    return this.loadRoom(roomId).state.packSource
   }
 
   joinWithInvite(code: string): { room: StoredRoom; member: RoomMember; provisional: boolean } {

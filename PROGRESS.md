@@ -2,10 +2,10 @@
 
 - 项目状态：ACTIVE
 - 当前规范：V1.8.3（EXTREME BUGFIX / PLAYABLE_MULTIPLAYER）
-- 软件版本：`0.1.0-alpha.14`（VERSION 权威）
+- 软件版本：`0.1.0-alpha.15`（VERSION 权威；alpha.14 已公开）
 - 时间：2026-12-07，Asia/Shanghai
 - 仓库：https://github.com/Frees-Ling/frees-craft，PUBLIC，main
-- 已公开版本：alpha.12、alpha.13；本批修复目标 alpha.14
+- 已公开版本：alpha.12、alpha.13、alpha.14；本批修复目标 alpha.15
 
 ## P0 实际复现与修复
 
@@ -28,15 +28,25 @@
 - 用户真实大型整合包路径尚未提供/未在本机确认；未修改任何用户整合包或存档。
 - 内存/模组冲突仍需要用户实际整合包做专项验收。
 
-### P0-4 房主看不到成员 — 已实现正式登记与实时同步
+### P0-4 房主看不到成员 — **双客户端真实验证通过**
 
 - 已认证加入后，房主（owner）将 `authorizePeer` 验证通过的新成员写入签名 manifest（`store.addMember`），revision 增加并持久化。
 - 通过已认证 P2P 共享 `freesRoom` 清单；游客重试拉取并 `adoptRoomManifest`（拒绝降级/不同 owner/被撤销设备），随后刷新。
 - 房间页订阅 `rooms[].revision` 与会话状态，成员/会话变化自动 `load()`，无需退出重进。
 - 单元测试：store 增加“游客采纳新成员清单、拒绝旧 revision/其他 owner”用例。
-- 未完成：第二台真实设备双机验收；本机无法用独立身份启动第二实例（共享 app data），因此只完成存储/协议单测与真实服务器侧路径检查。
+- 真实验证：使用 `XMCL_E2E_APP_DATA` + 独立 user-data-dir 启动第二个隔离身份的客户端。生成邀请、加入、交换 Offer/Answer 后，双方会话均为 `authorized`；房主成员表由 1 人实时变为 2 人并列出 `Frees_5d22`，游客本地清单同步为相同 revision；无需重启页面。
+- 邀请被标记为已消费；重复使用会被签名 manifest 拒绝。
+- 仍未在第二台物理设备跨公网验证。
 
-### P0-5 macOS x64 原生模块 — 构建已修复
+### P0-5 房间实际可玩 — PARTIAL（服务端真实就绪，跨设备入口待第二台机器）
+
+- 修复发布整合包读取错误字段：Fabric 实例曾被发布成 vanilla。现在按 `runtime` 发布，服务端与客户端校验一致。
+- 持久化房间整合包源实例；重启后房主页自动选中该实例，不再错误绑定游戏库第一个实例。
+- 游客无兼容实例时自动创建房间专属实例、安装对应加载器并同步缺失文件（复用 packTransaction）。
+- 真实验证：Fabric 0.16.14 服务端安装并输出 `Done (8.818s)!`，房主真实客户端加入世界（`Frees_6602 joined the game`）。
+- 本机双客户端入口仍受 TCP 代理端口冲突限制（同一 127.0.0.1）；跨设备真实入口需要第二台机器，未伪造成功。
+
+### P0-6 macOS x64 原生模块 — 构建已修复
 
 - 发现已安装 x64 应用内 `node_datachannel.node` 为 arm64，运行时报 incompatible architecture；这也会导致联机/房间功能异常。
 - `BUILD_ARCH` 限制目标架构；release 矩阵改为 macOS arm64 原生、macOS x64 原生 Intel 服务器、Linux x64/ARM64 原生服务器，并断言 runner 架构。本地 arm64 单架构构建 23 秒完成，产物只含 arm64。

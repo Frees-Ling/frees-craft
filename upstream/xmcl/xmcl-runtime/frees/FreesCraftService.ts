@@ -214,8 +214,16 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
 
   async getRoom(roomId: string): Promise<FreesCraftRoomDetail> {
     await this.initialize()
+    this.ensurePackShare(roomId)
     const room = this.store.getRoom(roomId)
     return mapDetail(room, room.state.localRole === 'owner', this.store.getPublicIdentity().deviceId)
+  }
+
+  async getPackSourceInstance(roomId: string): Promise<string | null> {
+    await this.initialize()
+    this.ensurePackShare(roomId)
+    if (this.packShare?.roomId === roomId) return this.packShare.instancePath
+    return this.store.getPackSource(roomId) ?? null
   }
 
   async syncRoomManifest(roomId: string): Promise<void> {
@@ -302,6 +310,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     const scan = scanPackDirectory(instancePath)
     const pack = this.store.publishPack(roomId, { minecraft, loader }, scan.files)
     this.packShare = { roomId, instancePath: realpathSync(resolve(instancePath)), pack }
+    this.store.setPackSource(roomId, this.packShare.instancePath)
     // Advertise immediately so an already authenticated guest can fetch the
     // signed manifest without the host performing a second manual step.
     const manifest = this.sharedManifest(roomId)
@@ -336,6 +345,48 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     if (finalDiff.entries.some(entry => entry.action !== 'ok')) throw new Error('pack_sync_incomplete')
     await this.assertRoomInstanceReady(roomId, instancePath)
     return this.mapDiff(finalDiff)
+  }
+
+  async prepareRoomClient(roomId: string, instancePath?: string): Promise<{ instancePath: string }> {
+    await this.initialize()
+    const pack = this.store.latestPack(roomId)
+    if (!pack) throw new Error('pack_not_published')
+    verifyPack(pack)
+    const instanceService = await this.app.registry.getOrCreate(InstanceService)
+    let instance = instancePath
+      ? (await instanceService.getSharedInstancesState()).instances.find(candidate => resolve(candidate.path) === resolve(instancePath!))
+      : undefined
+    const loaderName = pack.loader.name
+    const loaderMatches = (runtime: any) => loaderName === 'vanilla'
+      ? !runtime.fabricLoader && !runtime.forge && !runtime.neoForged && !runtime.quiltLoader
+      : (loaderName === 'fabric' && runtime.fabricLoader === pack.loader.version) ||
+        (loaderName === 'forge' && runtime.forge === pack.loader.version) ||
+        (loaderName === 'neoforge' && runtime.neoForged === pack.loader.version)
+    if (!instance || instance.runtime.minecraft !== pack.minecraft || !loaderMatches(instance.runtime)) {
+      const room = this.store.getRoom(roomId)
+      const runtime: any = { minecraft: pack.minecraft }
+      if (loaderName === 'fabric') runtime.fabricLoader = pack.loader.version
+      if (loaderName === 'forge') runtime.forge = pack.loader.version
+      if (loaderName === 'neoforge') runtime.neoForged = pack.loader.version
+      const path = await instanceService.createInstance({
+        name: `${room.manifest.name} · 房间`.slice(0, 60),
+        version: pack.minecraft,
+        runtime,
+      })
+      const installService = await this.app.registry.getOrCreate(VersionInstallService)
+      await installService.install({
+        type: 'instance',
+        instancePath: path,
+        runtime,
+        selectedVersion: loaderName === 'vanilla' ? pack.minecraft : '',
+      })
+      await this.reload()
+      instance = (await instanceService.getSharedInstancesState()).instances.find(candidate => resolve(candidate.path) === resolve(path))
+      if (!instance) throw new Error('room_instance_create_failed')
+      instancePath = path
+    }
+    await this.ensureRoomInstance(roomId, instance.path)
+    return { instancePath: instance.path }
   }
 
   async diffPack(roomId: string, instancePath: string): Promise<FreesCraftPackDiff> {
@@ -375,6 +426,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     verifyPack(pack)
     if (pack.roomId !== roomId) throw new Error('pack_room_mismatch')
     this.packShare = { roomId, instancePath: realpathSync(resolve(instancePath)), pack }
+    this.store.setPackSource(roomId, this.packShare.instancePath)
     const manifest = this.sharedManifest(roomId)
     if (manifest) for (const session of this.sessions.list(roomId)) session.manual.share(manifest)
     return mapPack(pack)
@@ -463,6 +515,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
 
   async startRoomServer(roomId: string, confirmed: boolean): Promise<void> {
     await this.initialize()
+    this.ensurePackShare(roomId)
     if (this.updateInstalling) throw new Error('update_install_in_progress')
     if (!confirmed) throw new Error('server_start_not_confirmed')
     if (this.serverRuntime || this.state.serverStatus === 'starting' || this.state.serverStatus === 'running') {
@@ -1568,7 +1621,11 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
 
   async applyAnswer(answerToken: string, connectionId?: string): Promise<void> {
     await this.initialize()
-    const session = this.sessions.forAnswer(connectionId ?? (this.session?.role === 'host' && this.session.authorized ? this.selectedConnectionId : undefined))
+    const selected = this.session
+    // The main "apply answer" action targets the most recently created host
+    // offer, even before it is authorized. Per-session buttons still pass an id.
+    const fallbackId = selected?.role === 'host' ? this.selectedConnectionId : undefined
+    const session = this.sessions.forAnswer(connectionId ?? fallbackId)
     if (!session.authorized) this.updateSession(session, 'authenticating')
     try {
       await session.manual.applyRemote('answer', answerToken)
@@ -2205,6 +2262,21 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
 
   private worldStore(roomId: string) {
     return this.getAppDataPath('worlds', roomId)
+  }
+
+  private ensurePackShare(roomId: string) {
+    if (this.packShare?.roomId === roomId) return
+    const pack = this.store.latestPack(roomId)
+    const source = this.store.getPackSource(roomId)
+    if (!pack || !source) return
+    try {
+      const resolved = realpathSync(resolve(source))
+      if (existsSync(join(resolved, 'instance.json'))) {
+        this.packShare = { roomId, instancePath: resolved, pack }
+      }
+    } catch {
+      // A removed source instance is not silently recreated; publishing again is required.
+    }
   }
 
   private shareRoomManifest(roomId: string) {

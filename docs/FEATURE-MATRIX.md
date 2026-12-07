@@ -1,6 +1,6 @@
 # Frees Craft V1.8.3 功能资产与验收矩阵
 
-项目状态 **ACTIVE**；当前里程碑 **PLAYABLE_MULTIPLAYER（V1.8.3 P0 修复，ACTIVE/PARTIAL）**；延期项标注 `Current milestone: DEFERRED`，详见 `docs/ROADMAP-DEFERRED.md`，不参与当前里程碑完成率。调查日期：2026-12-07；本批软件版本 `0.1.0-alpha.14`。同批次新增功能由实现者在提交前更新对应行；该基线不替代 `VERSION`、`PROGRESS.md` 的当前恢复点。
+项目状态 **ACTIVE**；当前里程碑 **PLAYABLE_MULTIPLAYER（V1.8.3 P0 修复，ACTIVE/PARTIAL）**；延期项标注 `Current milestone: DEFERRED`，详见 `docs/ROADMAP-DEFERRED.md`，不参与当前里程碑完成率。调查日期：2026-12-07；本批软件版本 `0.1.0-alpha.15`。同批次新增功能由实现者在提交前更新对应行；该基线不替代 `VERSION`、`PROGRESS.md` 的当前恢复点。
 
 ## 读法与证据边界
 

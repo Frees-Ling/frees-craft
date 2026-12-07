@@ -317,6 +317,33 @@ export class FreesCraftStore {
     return next
   }
 
+  /**
+   * Adopt a newer owner-signed room manifest received over an authenticated
+   * peer channel. Higher revisions are trusted only when the owner key matches
+   * the locally joined room; downgrades and revocations are rejected.
+   */
+  adoptRoomManifest(roomId: string, manifest: SignedRoomManifest): StoredRoom {
+    const room = this.loadRoom(roomId)
+    verifyRoomManifest(manifest)
+    if (manifest.roomId !== roomId) throw new Error('room_manifest_mismatch')
+    if (manifest.ownerPublicKey !== room.manifest.ownerPublicKey) throw new Error('room_owner_mismatch')
+    if (manifest.revision < room.manifest.revision) throw new Error('room_manifest_stale')
+    if (manifest.revision === room.manifest.revision) return room
+    const identity = this.getIdentity()
+    if (manifest.revokedDeviceIds.includes(identity.deviceId)) throw new Error('device_revoked')
+    const member = manifest.members.find((candidate) => candidate.deviceId === identity.deviceId)
+    const next: StoredRoom = {
+      manifest,
+      state: {
+        ...room.state,
+        provisional: member ? false : room.state.provisional,
+        updatedAt: new Date().toISOString(),
+      },
+    }
+    this.saveRoom(next)
+    return next
+  }
+
   revokeMember(roomId: string, deviceId: string): StoredRoom {
     const room = this.loadRoom(roomId)
     const identity = this.requireOwner(room)

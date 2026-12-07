@@ -81,6 +81,28 @@ describe('local room store', () => {
     expect(revoked.manifest.revokedDeviceIds).toContain(joined.member.deviceId)
   })
 
+  it('adopts a newer owner-signed member manifest over the join snapshot', () => {
+    const owner = new FreesCraftStore(tempDir())
+    const guest = new FreesCraftStore(tempDir())
+    const room = owner.createOwnedRoom({ name: '登记世界', authMode: 'offline-private' })
+    const invite = owner.createRoomInvite(room.manifest.roomId)
+    const joined = guest.joinWithInvite(invite.code)
+    expect(guest.getRoom(room.manifest.roomId).state.provisional).toBe(true)
+
+    const registered = owner.addMember(room.manifest.roomId, joined.member)
+    guest.adoptRoomManifest(room.manifest.roomId, registered.manifest)
+    const adopted = guest.getRoom(room.manifest.roomId)
+    expect(adopted.manifest.revision).toBe(registered.manifest.revision)
+    expect(adopted.manifest.members.some(member => member.deviceId === joined.member.deviceId)).toBe(true)
+    expect(adopted.state.provisional).toBe(false)
+
+    // Replayed/older manifests and a different owner are rejected.
+    expect(() => guest.adoptRoomManifest(room.manifest.roomId, room.manifest)).toThrow('room_manifest_stale')
+    const other = new FreesCraftStore(tempDir())
+    const otherRoom = other.createOwnedRoom({ name: '其他世界', authMode: 'offline-private' })
+    expect(() => guest.adoptRoomManifest(room.manifest.roomId, otherRoom.manifest)).toThrow()
+  })
+
   it('writes identity and room files with user-only permissions', () => {
     const dir = tempDir()
     const store = new FreesCraftStore(dir)

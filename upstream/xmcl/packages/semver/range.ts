@@ -35,8 +35,6 @@ interface VersionInterval {
 }
 
 class AnyVersionPredicate implements VersionRange {
-  static readonly INSTANCE = new AnyVersionPredicate()
-
   test(): boolean {
     return true
   }
@@ -53,6 +51,12 @@ class AnyVersionPredicate implements VersionRange {
     return '*'
   }
 }
+
+// A static self-instance (`static INSTANCE = new AnyVersionPredicate()`) was
+// dropped by the renderer's minifier in production builds, leaving a dangling
+// `new AnyVersionPredicate` reference and crashing the instance page. A module
+// constant keeps the class reachable and bundling stable.
+const ANY_VERSION_PREDICATE = new AnyVersionPredicate()
 
 class SingleVersionPredicate implements VersionRange, PredicateTerm {
   constructor(
@@ -157,7 +161,7 @@ export function parseVersionRange(rangeString: string): VersionRange {
     .filter((s) => s && s !== '*')
 
   if (terms.length === 0) {
-    return AnyVersionPredicate.INSTANCE
+    return ANY_VERSION_PREDICATE
   }
 
   const predicates = terms.map((term) => {

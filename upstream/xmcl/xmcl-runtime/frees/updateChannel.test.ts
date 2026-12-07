@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { matchesUpdateChannel } from './updateChannel'
+import { assetMatchesTarget, matchesUpdateChannel } from './updateChannel'
 
 const stable = { prerelease: false, tag_name: 'v0.2.0' }
 const alpha = { prerelease: true, tag_name: 'v0.3.0-alpha.1' }
@@ -27,5 +27,24 @@ describe('update channel selection', () => {
 
   it('does not treat an unrelated prerelease as beta', () => {
     expect(matchesUpdateChannel(rc, 'beta')).toBe(false)
+  })
+})
+
+describe('update asset platform matching', () => {
+  it('accepts only the host platform and architecture', () => {
+    expect(assetMatchesTarget('frees-craft-0.1.0-alpha.13-arm64.dmg', 'darwin', 'arm64')).toBe(true)
+    expect(assetMatchesTarget('frees-craft-0.1.0-alpha.13-arm64.dmg', 'darwin', 'x64')).toBe(false)
+    expect(assetMatchesTarget('frees-craft-0.1.0-alpha.13-darwin-x64.zip', 'darwin', 'x64')).toBe(true)
+    expect(assetMatchesTarget('frees-craft-0.1.0-alpha.13-darwin-x64.zip', 'darwin', 'arm64')).toBe(false)
+    expect(assetMatchesTarget('frees-craft-0.1.0-alpha.13-win-x64-setup.exe', 'win32', 'x64')).toBe(true)
+    expect(assetMatchesTarget('frees-craft-0.1.0-alpha.13-win-x64-portable.exe', 'win32', 'x64')).toBe(true)
+    expect(assetMatchesTarget('frees-craft-0.1.0-alpha.13-win-arm64-setup.exe', 'win32', 'x64')).toBe(false)
+    expect(assetMatchesTarget('frees-craft-0.1.0-alpha.13-linux-x86_64.AppImage', 'linux', 'x64')).toBe(true)
+    expect(assetMatchesTarget('frees-craft-0.1.0-alpha.13-linux-arm64.AppImage', 'linux', 'arm64')).toBe(true)
+  })
+
+  it('rejects metadata and cross-platform files', () => {
+    expect(assetMatchesTarget('update-manifest.json', 'darwin', 'arm64')).toBe(false)
+    expect(assetMatchesTarget('frees-craft-0.1.0-alpha.13-win-x64-setup.exe', 'darwin', 'x64')).toBe(false)
   })
 })

@@ -1435,6 +1435,10 @@ async function load() {
   error.value = ''
   try {
     detail.value = await service.getRoom(props.roomId)
+    // Fallback refresh for a guest whose live share update was missed.
+    if (fcState.value?.sessionRole === 'guest') {
+      void service.syncRoomManifest(props.roomId).catch(() => {})
+    }
     Object.assign(rules, detail.value.rules)
     Object.assign(hostPolicy, detail.value.hostPolicy)
     pack.value = await service.getPack(props.roomId)
@@ -1448,6 +1452,22 @@ async function load() {
 }
 
 watch(() => props.roomId, load, { immediate: true })
+
+// The signed room revision changes when the owner registers a member. Refresh
+// the detail (members/pack hash) without polling or requiring a page reload.
+const liveRoomRevision = computed(() =>
+  fcState.value?.rooms?.find(room => room.roomId === props.roomId)?.revision)
+watch(liveRoomRevision, (revision, previous) => {
+  if (revision && revision !== previous) void load()
+})
+const liveSessionStates = computed(() =>
+  (fcState.value?.sessions ?? [])
+    .filter(session => session.roomId === props.roomId)
+    .map(session => `${session.connectionId}:${session.status}`)
+    .join(','))
+watch(liveSessionStates, (value, previous) => {
+  if (value !== previous) void load()
+})
 
 async function saveRules() {
   savingRules.value = true

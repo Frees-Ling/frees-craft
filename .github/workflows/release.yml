@@ -112,6 +112,7 @@ jobs:
         if: matrix.scope == 'electron'
         run: |
           pnpm --prefix upstream/xmcl/xmcl-keystone-ui build
+          node tools/release/check-renderer-globals.mjs
           pnpm --prefix upstream/xmcl/xmcl-electron-app check
           pnpm --prefix upstream/xmcl/xmcl-electron-app compile
 

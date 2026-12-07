@@ -1,56 +1,64 @@
 # PROGRESS — 唯一当前恢复点
 
 - 项目状态：ACTIVE
-- 当前开发规范：V1.8.2
-- 当前里程碑：PLAYABLE_MULTIPLAYER_AND_AUTO_RELEASE — **ACTIVE / PARTIAL**
-- 软件版本：`0.1.0-alpha.13`（VERSION 权威；alpha.12 已公开发行）
+- 当前规范：V1.8.3（EXTREME BUGFIX / PLAYABLE_MULTIPLAYER）
+- 软件版本：`0.1.0-alpha.14`（VERSION 权威）
 - 时间：2026-12-07，Asia/Shanghai
 - 仓库：https://github.com/Frees-Ling/frees-craft，PUBLIC，main
-- 最新基线：见 `git log -1`；alpha.12 发布提交 `6184d2f`。
+- 已公开版本：alpha.12、alpha.13；本批修复目标 alpha.14
 
-## 三个目标的真实状态
+## P0 实际复现与修复
 
-### AUTO_RELEASE — **VERIFIED（首次真实发行成功）**
+### P0-1 macOS 闪退 / 页面启动失败 — 根因已修复并真实验证
 
-- 本地私钥 `$HOME/.frees-craft/update-signing-key.txt`（0600）与 `tools/release/update-public-key.txt` 及客户端内置公钥一致；签名/验签往返、篡改拒绝、错误公钥拒绝均已实测。
-- GitHub Actions Secret `FREES_UPDATE_SIGNING_KEY` 已通过 stdin 配置（名称存在，未输出私钥）。
-- 提交 `6184d2f` push main 后，Release 工作流真实完成：resolve → 4 组必需检查 + 秘密扫描 → Windows/macOS/Linux 构建（同一 SHA）→ Ed25519 签名与验签 → 全局并发锁 → Tag `v0.1.0-alpha.12` → Draft 上传 → 逐文件大小核对 → 公开 prerelease。运行 `47822143755` conclusion=success。
-- 公开发布含 11 个资产：Windows setup/portable、macOS arm64/x64 DMG+ZIP、Linux x64/arm64 AppImage、SHA256SUMS、update-manifest.json(.sig)。
-- 匿名验证：manifest/sig/SHA256SUMS HTTP 200；`verify-update.mjs` 通过；manifest 为 prerelease、8 个安装包；arm64 DMG 正在做匿名 SHA-256 对照（GitHub CDN 较慢）。
-- 失败重试已验证：首跑因 macOS zip 实际名 `darwin-*`、Linux x64 实际名 `x86_64` 在发布前被门禁拒绝，未创建 Tag/Release；修正后同版本安全重试成功。
+- 真实触发：打开游戏库后页面显示“启动失败 · AnyVersionPredicate is not defined”，渲染进程消失/空白；这是用户感知的闪退。
+- 根因：生产渲染器打包产物中 `class AnyVersionPredicate` 被消除，仅剩 `new AnyVersionPredicate`（semver 通配范围）。
+- 修复：`packages/semver/range.ts` 改用模块常量，移除静态自实例；新增 `tools/release/check-renderer-globals.mjs` 在 CI/发行前检查悬空类引用；新增根测试。
+- 真实验证：重新构建 alpha.14 arm64 应用后，游戏库正常渲染 4 个实例；Java 17 arm64、`-XstartOnFirstThread` 参数正确。
 
-### PLAYABLE_MULTIPLAYER — PARTIAL（网络层已真实连通，游戏内双机待验收）
+### P0-2 原版 Minecraft 无法启动 — 已真实进入主菜单
 
-- `createOffer`/`acceptOffer` 已真正传入 ICE servers；未配置时自动使用内置公共 STUN（Google/Cloudflare）。可选 TURN URL/用户名/凭据，凭据存系统密钥存储，配置文件 0600。
-- 本机 UDP 探测：两台公共 STUN 均返回 mapped address（IPv4）。
-- 仓库双进程 P2P 探测（`tools/p2p-probe`，真实 STUN）：双方均收集到 host + `srflx` 公网候选；ICE/DTLS DataChannel 状态 connected；设备 Ed25519 认证成功、metadata/files 通道打开、LAN 端口成功广播。唯一失败是本机两进程争用同一代理端口 34631（测试端口设计），非产品缺陷。
-- 手动连接码 UI 增加复制、分步说明、错误映射与“网络诊断”（候选类型/协议/ICE 数量，不显示地址）。
-- 尚未完成：第二台真实设备跨公网进入同一 Minecraft 世界；需要用户真实整合包路径与第二设备。严格 NAT 无授权 TURN 时会如实失败。
+- Minecraft 1.20.1 原版从真实 Electron 启动，真实 JVM 进程运行，日志到达资源加载与主菜单（窗口可见）。
+- 启动失败的首要原因同 P0-1（实例页/首页崩溃）；修复后启动链正常。
+- 新增 Java 自动准备：缺少兼容 Java 时按元数据选择供应商/主版本/架构并调用现有 VersionInstallService；手动指定的不兼容 Java 仍明确报错。
 
-### AUTO_UPDATE — IMPLEMENTED（等待 alpha.12→alpha.13 真实升级）
+### P0-3 整合包导入后无法启动 — 已真实进入主菜单
 
-- Alpha/Beta/Stable 严格筛选、更新说明、30 分钟抖动/退避/缓存、下载记录持久化与重启复用、安装前重验 SHA-256、维护锁、Windows 仅 setup 静默安装、macOS/Linux 校验后手动安装。
-- 已加入“新版本已下载”顶部提示。
-- 待验证：安装 alpha.12 → 检测 alpha.13 → 下载/验签 → 安装或确认升级 → 启动 alpha.13。
+- 已导入的 Fabric 0.16.14 整合包实例（Frees Test Pack-1.0.0）真实启动，JVM 加载 Fabric/Sodium 等并到达主菜单。
+- 用户真实大型整合包路径尚未提供/未在本机确认；未修改任何用户整合包或存档。
+- 内存/模组冲突仍需要用户实际整合包做专项验收。
+
+### P0-4 房主看不到成员 — 已实现正式登记与实时同步
+
+- 已认证加入后，房主（owner）将 `authorizePeer` 验证通过的新成员写入签名 manifest（`store.addMember`），revision 增加并持久化。
+- 通过已认证 P2P 共享 `freesRoom` 清单；游客重试拉取并 `adoptRoomManifest`（拒绝降级/不同 owner/被撤销设备），随后刷新。
+- 房间页订阅 `rooms[].revision` 与会话状态，成员/会话变化自动 `load()`，无需退出重进。
+- 单元测试：store 增加“游客采纳新成员清单、拒绝旧 revision/其他 owner”用例。
+- 未完成：第二台真实设备双机验收；本机无法用独立身份启动第二实例（共享 app data），因此只完成存储/协议单测与真实服务器侧路径检查。
+
+### P0-5 macOS x64 原生模块 — 构建已修复
+
+- 发现已安装 x64 应用内 `node_datachannel.node` 为 arm64，运行时报 incompatible architecture；这也会导致联机/房间功能异常。
+- `BUILD_ARCH` 限制目标架构；release 矩阵改为 macOS arm64 原生、macOS x64 原生 Intel 服务器、Linux x64/ARM64 原生服务器，并断言 runner 架构。本地 arm64 单架构构建 23 秒完成，产物只含 arm64。
 
 ## 当前验证证据
 
-- 三处类型检查通过；`xmcl-runtime/frees` 67+ 测试、frees composables、数据包/存储/备份/Java 测试通过。
-- 根 `tsc` 与 `pnpm test` 91 测试通过（含 release-decision 9 项）。
-- Release Actions 首次成功；CI/Desktop checks 对 6184d2f 通过。
-- 未启动真实 Minecraft 客户端/服务端；未执行跨设备游戏联机。
+- 真实 Electron（macOS ARM64 alpha.14 本地构建）：游戏库、原版 1.20.1、Fabric 实例、导入整合包实例均到达 Minecraft 主菜单；测试进程已正常停止。
+- 三处类型检查通过；根 `tsc`/测试通过；渲染器校验守卫通过（39 chunks）。
+- alpha.13 已由自动流水线公开（含原生架构构建与真实更新说明）。
 
-## 外部阻塞
+## 剩余与阻塞
 
-- 第二台真实设备/跨网络环境 + 用户真实整合包路径：真实游戏联机验收。
-- 合法公共信令/通用 TURN：不存在满足“零服务器运维”的授权方案；不伪造自动发现。
-- Windows/Linux 实机安装与升级：macOS ARM64 可优先验证。
+- 用户真实大型整合包：需要明确路径或由用户在 UI 指定；未获取前不能宣称该整合包可玩。
+- 双机真实联机 / 成员列表双向可见：需要第二台真实设备或独立应用数据身份；当前共享 app data 限制本机模拟。
+- Windows/Linux 实机安装与升级：未验证。
+- alpha.14 需推送触发自动发行并验证真实公开下载；不覆盖 alpha.13。
 
-## 下一条具体任务
+## 下一条任务
 
-1. 完成 alpha.12 arm64 DMG 匿名哈希核对，安装 alpha.12 测试副本。
-2. 推送 alpha.13，等待自动 Release；在 alpha.12 客户端执行真实检查/下载/验签/手动升级并启动 alpha.13。
-3. 用户提供真实整合包与第二设备后完成真实联机；修复实际阻塞。
+1. 提交并推送 alpha.14，等待自动 Release；验证匿名下载与更新清单。
+2. 使用用户真实整合包路径完成导入→启动→进入临时世界验收。
+3. 有第二设备时完成成员登记/实时列表/进入同一世界的双机验收。
 
 # 历史记录（只作当时证据；旧恢复命令与仓库可见性不再适用）
 

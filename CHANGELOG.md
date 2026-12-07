@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.0-alpha.14 — 2026-12-07
+
+- P0 crash fix: production renderer crashed on the game library with
+  `AnyVersionPredicate is not defined`. The minifier dropped the class while
+  keeping `new AnyVersionPredicate`; the wildcard range now uses a module
+  constant, and releases run a renderer-bundle guard for the dangling class.
+- P0 native packaging: macOS x64 and Linux ARM64 build on matching native
+  runners; cross-built x64 macOS embedded an arm64 node_datachannel that failed
+  to load at runtime.
+- P0 launch verification on real Electron/JVM: Minecraft 1.20.1 vanilla, a
+  Fabric 0.16.14 instance and the imported Fabric pack all reached the main
+  menu with correct Java 17 arm64 arguments on macOS ARM64.
+- P0 member registration: a verified invitee is folded into the owner-signed
+  room manifest on authenticated join, the new manifest is shared over P2P,
+  guests adopt newer revisions, and the room page refreshes members/sessions
+  when the revision changes.
+- Java: launching without a compatible runtime now installs the matching
+  vendor/runtime from metadata instead of failing with `java_incompatible`
+  (manual incompatible overrides remain an explicit error).
+- Update install rejects assets for the wrong platform/arch.
+
 ## 0.1.0-alpha.13 — 2026-12-07
 
 - First end-to-end automated public release completed for alpha.12: main push

@@ -18,7 +18,7 @@ import { version as developmentVersion } from '../../../../package.json'
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
-import { matchesUpdateChannel } from './updateChannel'
+import { assetMatchesTarget, matchesUpdateChannel } from './updateChannel'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { Inject, LauncherApp, LauncherAppKey } from '~/app'
@@ -276,6 +276,8 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
       this.downloaded?.delete(assetName)
       throw new Error('update_asset_verify_failed')
     }
+    const target = await this.getUpdateTarget()
+    if (!assetMatchesTarget(record.name, target.platform, target.arch)) throw new Error('update_asset_platform_mismatch')
 
     // Installing quits the app, so refuse while anything is running that must
     // not be interrupted. The check is done after hash verification so no
@@ -288,7 +290,6 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
     const blockers = await craft.beginUpdateInstall()
     if (blockers.length) throw new Error(`update_install_blocked:${blockers.join('；')}`)
 
-    const target = await this.getUpdateTarget()
     try {
       // Only the NSIS setup is a silent installer. A portable exe is never
       // executed as an installer; it is revealed for manual replacement.

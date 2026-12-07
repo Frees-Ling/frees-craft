@@ -1,6 +1,6 @@
 # AGENTS — 工程代理执行规范
 
-- 当前开发规范：**V1.8.2**
+- 当前开发规范：**V1.8.3**
 - 当前里程碑：**PLAYABLE_MULTIPLAYER_AND_AUTO_RELEASE**（状态以 `PROGRESS.md` 为准；外部阻塞不得伪装完成）
 - 当前范围：真实整合包联机（STUN/手动 SDP/自动准备）、GitHub Push-to-Release、客户端自动更新与签名验证。其他功能统一记录在 `docs/ROADMAP-DEFERRED.md`；禁止要求用户自行购买/部署服务器。
 

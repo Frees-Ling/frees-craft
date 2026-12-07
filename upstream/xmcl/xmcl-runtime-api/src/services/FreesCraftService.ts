@@ -493,6 +493,8 @@ export interface FreesCraftService {
   updateDisplayName(displayName: string): Promise<FreesCraftIdentity>
   createRoom(input: FreesCraftCreateRoomInput): Promise<FreesCraftRoomSummary>
   getRoom(roomId: string): Promise<FreesCraftRoomDetail>
+  /** Pull a newer owner-signed room manifest over the current authenticated session. */
+  syncRoomManifest(roomId: string): Promise<void>
   createInvite(roomId: string, input: FreesCraftCreateInviteInput): Promise<FreesCraftInviteSummary>
   revokeInvite(roomId: string, inviteId: string): Promise<void>
   updateRules(roomId: string, rules: Partial<FreesCraftRules>): Promise<FreesCraftRoomSummary>

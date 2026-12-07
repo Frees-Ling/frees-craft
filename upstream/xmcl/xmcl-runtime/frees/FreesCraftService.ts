@@ -218,6 +218,13 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     return mapDetail(room, room.state.localRole === 'owner', this.store.getPublicIdentity().deviceId)
   }
 
+  async syncRoomManifest(roomId: string): Promise<void> {
+    await this.initialize()
+    const session = this.roomSession(roomId)
+    if (!session) throw new Error('session_not_started')
+    await this.syncRoomManifestFromPeer(session, 1)
+  }
+
   async createInvite(roomId: string, input: FreesCraftCreateInviteInput): Promise<FreesCraftInviteSummary> {
     await this.initialize()
     const invite = this.store.createRoomInvite(roomId, {
@@ -263,6 +270,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     await this.initialize()
     const room = this.store.addMember(roomId, mapMemberInput(member))
     await this.reload()
+    this.shareRoomManifest(roomId)
     return mapSummary(this.store.summarize(room))
   }
 
@@ -272,6 +280,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     await this.sessions.closeMember(roomId, deviceId)
     this.publishSessions()
     await this.reload()
+    this.shareRoomManifest(roomId)
     return mapSummary(this.store.summarize(room))
   }
 
@@ -1226,6 +1235,44 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     return withPackLaunchGuard(instance.path, () => this.launchResolved(instancePath, undefined, accountUserId))
   }
 
+  /**
+   * Install a runtime satisfying the launcher metadata requirement using the
+   * existing vendor catalog and VersionInstallService. Never hardcodes Java 17.
+   */
+  private async installJavaForRequirement(requirement: string) {
+    const installer = await this.app.registry.getOrCreate(VersionInstallService)
+    const supported = (await installer.getSupportedMajorJavaVersions())
+      .filter(major => Number.isFinite(major) && major > 0)
+      .sort((a, b) => a - b)
+    const requiredMajor = Number(/\d+/.exec(requirement)?.[0] ?? 0)
+    // Prefer the exact requirement; otherwise the smallest version that meets
+    // it, so a newer JDK does not silently replace an exact-Java game.
+    const major = requiredMajor && supported.includes(requiredMajor)
+      ? requiredMajor
+      : supported.find(candidate => !requiredMajor || candidate >= requiredMajor)
+    if (!major) throw new Error(`java_incompatible:${requirement}`)
+    const vendors = await installer.getJavaVendors()
+    const vendor = vendors.find(entry => entry.uid && /temurin|adoptium|zulu|corretto|liberica/i.test(entry.uid))
+      ?? vendors.find(entry => entry.uid)
+    if (!vendor?.uid) throw new Error('java_vendor_unavailable')
+    const versions = await installer.getMajorJavaVersionsFromVendor(vendor.uid)
+    const entry = versions
+      .filter(candidate => Number(/\d+/.exec(candidate.version)?.[0] ?? 0) === major)
+      .sort((a, b) => (b.recommended ? 1 : 0) - (a.recommended ? 1 : 0) ||
+        String(b.version).localeCompare(String(a.version), undefined, { numeric: true }))[0]
+    if (!entry) throw new Error('java_version_unavailable')
+    const runtimes = await installer.getJavaRuntimes(vendor.uid, entry.version, entry.sha256)
+    const runtime = runtimes.find(candidate => candidate.runtimeUrl)
+    if (!runtime) throw new Error('java_runtime_unavailable')
+    await installer.install({
+      type: 'java',
+      vendor: vendor.uid,
+      version: entry.version,
+      metadataSha256: entry.sha256,
+      runtimeUrl: runtime.runtimeUrl,
+    })
+  }
+
   private async launchResolved(
     instancePath: string,
     server?: { host: '127.0.0.1'; port: number },
@@ -1254,6 +1301,20 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       preferredJavaPath,
     )
     if (!auto.java) {
+      await javaService.refreshLocalJava(true)
+      javaState = await javaService.getJavaState()
+      auto = getAutoSelectedJava(
+        javaState.all,
+        instance.runtime.minecraft,
+        instance.runtime.forge || undefined,
+        resolvedVersion,
+        preferredJavaPath,
+      )
+    }
+    // Auto-prepare a compatible runtime only when the user did not pin one.
+    // A manually selected incompatible Java must stay an explicit error.
+    if (!auto.java && !instance.java) {
+      await this.installJavaForRequirement(auto.preference.requirement)
       await javaService.refreshLocalJava(true)
       javaState = await javaService.getJavaState()
       auto = getAutoSelectedJava(
@@ -1519,10 +1580,21 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       session.remoteOfflineUuid = auth.remote.offlineUuid
       session.provisional = authorization.provisional
       this.updateSession(session, 'authorized')
-      // An authenticated peer may now fetch the signed pack/world manifest.
-      const manifest = this.sharedManifest(session.roomId)
-      if (manifest) session.manual.share(manifest)
-      await this.startGuestGateway(session)
+      // Fold a verified invitee into the signed member list. Only the owner can
+      // sign a manifest, so a non-owner host leaves the peer provisional.
+      if (authorization.provisional) {
+        const current = this.store.getRoom(session.roomId)
+        if (current.state.localRole === 'owner') {
+          try {
+            this.store.addMember(session.roomId, authorization.member)
+          } catch (error) {
+            if (!/member_already_exists/.test(errorMessage(error))) throw error
+          }
+          await this.reload()
+        }
+      }
+      // An authenticated peer may now fetch the signed room/pack/world manifest.
+      this.shareRoomManifest(session.roomId)
     } catch (error) {
       // A duplicate/conflicting token must not tear down an already valid member.
       if (!session.authorized) await this.closeSessionInternal(session.connectionId)
@@ -2038,6 +2110,8 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       session.network.setConnectOverride('127.0.0.1', 0)
       session.network.setAuthorized()
       this.updateSession(session, 'authorized')
+      // The host registers us in a new signed manifest right after auth.
+      void this.syncRoomManifestFromPeer(session).catch(() => {})
       void session.manual.proxyPort.then((port) => {
         if (!this.sessions.isCurrent(session) || !session.authorized) return
         session.joinPort = port
@@ -2133,11 +2207,34 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     return this.getAppDataPath('worlds', roomId)
   }
 
+  private shareRoomManifest(roomId: string) {
+    const manifest = this.sharedManifest(roomId)
+    if (manifest) for (const session of this.sessions.list(roomId)) session.manual.share(manifest)
+  }
+
+  /** Pull a newer owner-signed room manifest over an authenticated peer. */
+  private async syncRoomManifestFromPeer(session: ManagedSession, attempts = 6) {
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      try {
+        const shared = await withTimeout(session.manual.fetchShare(), 8_000, 'room_share_timeout') as any
+        const manifest = shared?.freesRoom as SignedRoomManifest | undefined
+        if (manifest) {
+          this.store.adoptRoomManifest(session.roomId, manifest)
+          await this.reload()
+          return
+        }
+      } catch {
+        // Manifest may not be shared yet while the host signs the join.
+      }
+      await new Promise(resolve => setTimeout(resolve, 500))
+    }
+  }
+
   private sharedManifest(roomId: string) {
     const share = this.packShare?.roomId === roomId ? this.packShare : undefined
     const world = this.worldShare?.roomId === roomId ? this.worldShare : undefined
     const handoff = this.handoffShare?.roomId === roomId ? this.handoffShare : undefined
-    if (!share && !world && !handoff) return undefined
+    const room = this.store.getRoom(roomId)
     const files: Array<{ path: string; size: number; hashes: { sha256: string } }> = []
     if (share) {
       for (const file of share.pack.files) {
@@ -2157,6 +2254,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       runtime: { minecraft: share?.pack.minecraft ?? '1.20.1' },
       files,
       fingerprint: share ? packDigest(share.pack) : world?.digest,
+      freesRoom: room.manifest,
       ...(share ? { freesPack: share.pack } : {}),
       ...(world ? { freesWorld: { digest: world.digest, snapshot: world.snapshot, lease: loadHostLease(this.getAppDataPath(), roomId), proof: loadHostAuthority(this.getAppDataPath(), roomId), history: listWorldSnapshots(this.worldStore(roomId)).filter(entry => entry.sequence < world.snapshot.sequence).sort((a, b) => a.sequence - b.sequence).map(entry => readSnapshot(entry.file)) } } : {}),
       ...(handoff ? { freesHandoff: handoff } : {}),

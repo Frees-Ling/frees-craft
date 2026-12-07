@@ -66,7 +66,15 @@
           <div class="ui-card pad">
             <h2 class="settings-h">软件更新</h2>
             <p class="ui-dim" style="margin: 0 0 12px; font-size: 12px">公开发布通过 GitHub 匿名检查与下载，无需登录或访问令牌。更新清单签名与下载文件 SHA-256 均须验证通过。安装会拒绝在有游戏、私人世界、整合包同步或下载任务运行时继续；Windows 使用静默安装，macOS 在无商业签名条件下校验后打开访达手动安装。</p>
-            <label class="ui-check" style="margin-bottom: 10px"><input v-model="autoDownloadUpdate" type="checkbox">发现新版本后自动下载并校验</label>
+            <div class="ui-field" style="max-width: 260px">
+              <label for="fc-update-channel">更新渠道</label>
+              <select id="fc-update-channel" v-model="updateChannel" class="ui-select">
+                <option value="stable">稳定版（Stable）</option>
+                <option value="beta">测试版（Beta）</option>
+                <option value="alpha">开发版（Alpha）</option>
+              </select>
+            </div>
+            <label class="ui-check" style="margin: 10px 0"><input v-model="autoDownloadUpdate" type="checkbox">发现新版本后自动下载并校验</label>
             <div style="display: flex; gap: 8px; flex-wrap: wrap">
               <button class="ui-btn primary" :disabled="updateBusy" @click="checkUpdate">{{ updateBusy ? '检查中…' : '检查更新' }}</button>
               <button v-if="downloadedAsset" class="ui-btn secondary" :disabled="updateBusy" @click="installAsset">{{ updateBusy ? '处理中…' : '安装已校验的更新' }}</button>
@@ -88,6 +96,10 @@
               <dt>最新版本</dt><dd>{{ updateInfo.latestVersion || '—' }}</dd>
               <dt>渠道</dt><dd>{{ updateInfo.channel || '—' }}</dd>
             </dl>
+            <details v-if="updateInfo?.notes" class="update-advanced" open>
+              <summary>更新说明</summary>
+              <pre class="update-notes">{{ updateInfo.notes }}</pre>
+            </details>
             <div v-if="updateInfo?.assets?.length" class="asset-list">
               <div v-for="asset in updateInfo.assets" :key="asset.name" class="asset-row">
                 <div class="ui-grow" style="min-width: 0">
@@ -157,7 +169,13 @@ const hasStoredToken = ref(false)
 const downloadedAsset = ref('')
 const downloadedPath = ref('')
 const autoDownloadUpdate = ref(localStorage.getItem('frees-craft.auto-download-update') === '1')
+const updateChannel = ref<'stable' | 'beta' | 'alpha'>(
+  (['stable', 'beta', 'alpha'] as const).includes(localStorage.getItem('frees-craft.update-channel') as any)
+    ? localStorage.getItem('frees-craft.update-channel') as 'stable' | 'beta' | 'alpha'
+    : 'alpha',
+)
 watch(autoDownloadUpdate, (value) => localStorage.setItem('frees-craft.auto-download-update', value ? '1' : '0'))
+watch(updateChannel, (value) => localStorage.setItem('frees-craft.update-channel', value))
 const maxSockets = ref(8)
 const displayName = ref('')
 const saving = ref(false)
@@ -168,6 +186,12 @@ watch(settingsState, (value) => { if (value && value.maxSockets > 0) maxSockets.
 watch(identity, (value) => { if (value) displayName.value = value.displayName }, { immediate: true })
 watch(stateError, (value) => { if (value) error.value = value.message }, { immediate: true })
 updateService.hasUpdateToken().then((value: boolean) => { hasStoredToken.value = value }).catch(() => {})
+updateService.getDownloadedUpdate().then((record) => {
+  if (!record || record.version === version) return
+  downloadedAsset.value = record.name
+  downloadedPath.value = record.path
+}).catch(() => {})
+const channelLabel = (value: string) => value === 'stable' ? '稳定' : value === 'beta' ? 'Beta' : 'Alpha'
 
 function applyMaxSockets() {
   const value = Math.max(1, Math.min(64, Math.floor(Number(maxSockets.value) || 8)))
@@ -180,18 +204,26 @@ async function checkUpdate() {
   updateMessage.value = ''
   updateError.value = ''
   try {
-    const result = await updateService.checkUpdate(updateToken.value.trim() || undefined)
+    const result = await updateService.checkUpdate(updateToken.value.trim() || undefined, updateChannel.value)
     updateInfo.value = result
     if (result.error) updateError.value = describeUpdateError(result.error)
     else if (result.available) {
       updateMessage.value = `发现新版本 ${result.latestVersion}（当前 ${result.currentVersion}）。`
-      if (autoDownloadUpdate.value) {
-        const target = await updateService.getUpdateTarget()
-        const asset = selectUpdateAsset(result.assets, target.platform, target.arch)
-        if (asset) await downloadAsset(asset.name)
-        else updateError.value = '签名清单中没有适配当前平台/架构的安装包。'
+      const target = await updateService.getUpdateTarget()
+      const asset = selectUpdateAsset(result.assets, target.platform, target.arch)
+      if (asset) {
+        const cached = await updateService.getDownloadedUpdate(asset.name)
+        if (cached && cached.version === result.latestVersion) {
+          downloadedAsset.value = asset.name
+          downloadedPath.value = cached.path
+          updateMessage.value += ' 已存在完整下载，可直接安装。'
+        } else if (autoDownloadUpdate.value) {
+          await downloadAsset(asset.name)
+        }
+      } else {
+        updateError.value = '签名清单中没有适配当前平台/架构的安装包。'
       }
-    } else updateMessage.value = `已是最新版本 ${result.currentVersion}。`
+    } else updateMessage.value = `已是最新版本 ${result.currentVersion}（${channelLabel(updateChannel.value)}渠道）。`
   } catch (e: any) { updateError.value = e?.message ?? String(e) } finally { updateBusy.value = false }
 }
 function describeUpdateError(value: string) {
@@ -284,6 +316,7 @@ async function save() {
 .update-advanced { margin-top: 16px; font-size: 12px; }
 .update-advanced summary { cursor: pointer; color: var(--text-2); }
 .update-advanced p { line-height: 1.6; }
+.update-notes { margin: 8px 0 0; max-height: 240px; overflow: auto; padding: 10px; border: 1px solid var(--border-soft); border-radius: var(--radius-sm); background: var(--bg-window); color: var(--text-2); font: 11.5px/1.6 ui-monospace, Menlo, monospace; white-space: pre-wrap; }
 .asset-list { display: flex; flex-direction: column; margin-top: 12px; }
 .asset-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; }
 .asset-row + .asset-row { border-top: 1px solid var(--border-soft); }

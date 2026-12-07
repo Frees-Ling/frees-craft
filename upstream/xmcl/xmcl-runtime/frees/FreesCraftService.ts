@@ -17,6 +17,8 @@ import {
   type FreesCraftStorageCategory,
   type FreesCraftStorageCleanupResult,
   type FreesCraftLauncherPreview,
+  type FreesCraftIceConfig,
+  type FreesCraftSetIceConfigInput,
   MarketType,
   type FreesCraftPackDiff,
   type FreesCraftPackPublishResult,
@@ -112,7 +114,7 @@ import {
 } from 'node:fs'
 import { totalmem } from 'node:os'
 import { createServer } from 'node:net'
-import { basename, dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { generateArgumentsServer, MinecraftFolder } from '@xmcl/core'
 import { Inject, kGameDataPath, LauncherApp, LauncherAppKey, type PathResolver } from '~/app'
 import { kTasks } from '~/infra'
@@ -128,6 +130,7 @@ import { SessionManager, type ManagedSession } from './SessionManager'
 import { getInstanceLoaderVersions, type InstanceLoader } from './instanceLoaders'
 import { buildLoaderRuntime, isSameLoaderRuntime, loaderFamilyChanges } from './instanceLoaderChange'
 import { computeOrphanVersions, directoryUsage } from './storageUsage'
+import { DEFAULT_STUN_URLS, normalizeIceUrls, sanitizeTurnUsername, validateTurnCredential } from './iceConfig'
 import { resolveGameLaunchUser } from './gameLaunchUser'
 import { UserService, kUserTokenStorage } from '~/user'
 import { ExposeServiceKey, ServiceStateManager, StatefulService } from '~/service'
@@ -137,6 +140,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
   private readonly store: FreesCraftStore
   private readonly sessions = new SessionManager()
   private selectedConnectionId = ''
+  private updateInstalling = false
   private get session() { return this.sessions.get(this.selectedConnectionId) }
   private packShare: { roomId: string; instancePath: string; pack: SignedPackManifest } | undefined
   private worldShare: { roomId: string; snapshot: SignedWorldSnapshot; digest: string } | undefined
@@ -303,6 +307,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
    */
   async ensureRoomInstance(roomId: string, instancePath: string): Promise<FreesCraftPackDiff> {
     await this.initialize()
+    if (this.updateInstalling) throw new Error('update_install_in_progress')
     await this.assertInstance(instancePath)
     const pack = this.store.latestPack(roomId)
     if (!pack) throw new Error('pack_not_published')
@@ -366,6 +371,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
 
   async syncPackFromPeer(roomId: string, instancePath: string): Promise<FreesCraftPackDiff> {
     await this.initialize()
+    if (this.updateInstalling) throw new Error('update_install_in_progress')
     await this.assertInstance(instancePath)
     const session = this.roomSession(roomId)
     if (!session) throw new Error('session_not_started')
@@ -446,6 +452,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
 
   async startRoomServer(roomId: string, confirmed: boolean): Promise<void> {
     await this.initialize()
+    if (this.updateInstalling) throw new Error('update_install_in_progress')
     if (!confirmed) throw new Error('server_start_not_confirmed')
     if (this.serverRuntime || this.state.serverStatus === 'starting' || this.state.serverStatus === 'running') {
       throw new Error('server_already_running')
@@ -917,9 +924,16 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       .filter((path) => prefixes.some((prefix) => path.startsWith(prefix)))
     if (!files.length) throw new Error('modpack_export_empty')
 
-    let destinationDirectory = options.destinationDirectory
+    const destinationDirectory = options.destinationDirectory
       ? resolve(options.destinationDirectory)
-      : this.app.host.getPath('downloads')
+      : resolve(this.app.host.getPath('downloads'))
+    // Never write archives directly into a filesystem root, and never treat an
+    // existing file as the destination directory.
+    if (destinationDirectory === parse(destinationDirectory).root) throw new Error('modpack_destination_invalid')
+    if (existsSync(destinationDirectory)) {
+      const info = lstatSync(destinationDirectory)
+      if (!info.isDirectory()) throw new Error('modpack_destination_invalid')
+    }
     mkdirSync(destinationDirectory, { recursive: true })
 
     const modpackService = await this.app.registry.getOrCreate(ModpackService)
@@ -945,11 +959,18 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     }
     const paths = requested.map(format => byFormat[format]).filter((path): path is string => Boolean(path))
     if (result.curseforgeServer) paths.push(result.curseforgeServer)
+    // Defense in depth: every exporter output must stay inside the directory the
+    // user selected, even if an upstream exporter changes its naming.
+    for (const path of paths) {
+      const rel = relative(destinationDirectory, resolve(path))
+      if (!rel || rel.startsWith('..') || isAbsolute(rel)) throw new Error('modpack_export_path_invalid')
+    }
     const primary = paths[0]
 
     let descriptionPath: string | undefined
     if (description && primary) {
-      descriptionPath = primary.replace(/\.(mrpack|zip)$/i, '') + '.README.txt'
+      const sidecarName = basename(primary).replace(/\.(mrpack|zip)$/i, '') + '.README.txt'
+      descriptionPath = join(destinationDirectory, sidecarName)
       writeFileSync(descriptionPath, [
         `Name: ${name}`,
         `Author: ${author}`,
@@ -966,6 +987,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
   async getUpdateInstallBlockers(): Promise<string[]> {
     await this.initialize()
     const blockers: string[] = []
+    if (this.updateInstalling) blockers.push('软件更新正在安装')
     const launch = await this.app.registry.getOrCreate(LaunchService)
     if ((await launch.getGameProcesses()).length) blockers.push('有 Minecraft 进程正在运行')
     if (this.serverRuntime || this.state.serverStatus === 'starting' || this.state.serverStatus === 'running' || this.state.serverStatus === 'stopping') {
@@ -979,6 +1001,17 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     const tasks = await this.app.registry.get(kTasks)
     if (tasks.getActiveTask()) blockers.push('有下载或安装任务正在运行')
     return blockers
+  }
+
+  async beginUpdateInstall(): Promise<string[]> {
+    await this.initialize()
+    const blockers = await this.getUpdateInstallBlockers()
+    if (!blockers.length) this.updateInstalling = true
+    return blockers
+  }
+
+  async cancelUpdateInstall(): Promise<void> {
+    this.updateInstalling = false
   }
 
   async getStorageUsage(): Promise<FreesCraftStorageUsage> {
@@ -1198,6 +1231,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     room?: { authMode: 'offline-private' | 'official-online'; boundGameName: string },
   ): Promise<number> {
     await this.assertInstance(instancePath)
+    if (this.updateInstalling) throw new Error('update_install_in_progress')
     const instanceService = await this.app.registry.getOrCreate(InstanceService)
     const instanceState = await instanceService.getSharedInstancesState()
     const instance = instanceState.instances.find((candidate) => resolve(candidate.path) === resolve(instancePath))
@@ -1308,8 +1342,60 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     }
   }
 
+  private readIceConfig() {
+    try {
+      const raw = JSON.parse(readFileSync(this.getAppDataPath('frees-network.json'), 'utf8'))
+      return {
+        stun: typeof raw?.stun === 'string' ? raw.stun : '',
+        turnUrls: typeof raw?.turnUrls === 'string' ? raw.turnUrls : '',
+        turnUsername: typeof raw?.turnUsername === 'string' ? raw.turnUsername : '',
+      }
+    } catch {
+      return { stun: '', turnUrls: '', turnUsername: '' }
+    }
+  }
+
+  async getIceConfig(): Promise<FreesCraftIceConfig> {
+    const config = this.readIceConfig()
+    const credential = await this.app.secretStorage.get('frees-network', 'turn-credential').catch(() => undefined)
+    return { ...config, hasTurnCredential: Boolean(credential) }
+  }
+
+  async setIceConfig(input: FreesCraftSetIceConfigInput): Promise<FreesCraftIceConfig> {
+    const current = this.readIceConfig()
+    const next = {
+      stun: input.stun !== undefined ? normalizeIceUrls(input.stun, ['stun', 'stuns']) : current.stun,
+      turnUrls: input.turnUrls !== undefined ? normalizeIceUrls(input.turnUrls, ['turn', 'turns']) : current.turnUrls,
+      turnUsername: input.turnUsername !== undefined ? sanitizeTurnUsername(input.turnUsername) : current.turnUsername,
+    }
+    if (input.turnCredential !== undefined) {
+      if (input.turnCredential === null || input.turnCredential === '') {
+        await this.app.secretStorage.put('frees-network', 'turn-credential', '')
+      } else {
+        await this.app.secretStorage.put('frees-network', 'turn-credential', validateTurnCredential(input.turnCredential))
+      }
+    }
+    writeFileSync(this.getAppDataPath('frees-network.json'), JSON.stringify(next, null, 2), { mode: 0o600 })
+    return this.getIceConfig()
+  }
+
+  private async buildIceServers(): Promise<Array<{ urls: string, username?: string, credential?: string }>> {
+    const config = this.readIceConfig()
+    const servers: Array<{ urls: string, username?: string, credential?: string }> = []
+    // A normal user never has to know or enter a STUN URL.
+    for (const urls of (config.stun || DEFAULT_STUN_URLS).split(',').filter(Boolean)) servers.push({ urls })
+    if (config.turnUrls) {
+      const credential = await this.app.secretStorage.get('frees-network', 'turn-credential').catch(() => undefined)
+      for (const urls of config.turnUrls.split(',').filter(Boolean)) {
+        servers.push({ urls, username: config.turnUsername || undefined, credential: credential || undefined })
+      }
+    }
+    return servers
+  }
+
   async createOffer(roomId: string): Promise<string> {
     await this.initialize()
+    if (this.updateInstalling) throw new Error('update_install_in_progress')
     const room = this.store.getRoom(roomId)
     if (!this.store.summarize(room).canHost) throw new Error('host_not_authorized')
     const network = createProbeLocalNetwork({ bindAddress: '127.0.0.1', connectAddress: '127.0.0.1' })
@@ -1319,6 +1405,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     let session: ManagedSession | undefined
     const manual = createManualPeer({
       identity: this.store.getIdentity(), roomId, initiator: true, localNetwork: network,
+      iceServers: await this.buildIceServers(),
       logger: this.sessionLogger(),
       sharedFiles: share || world ? createNodeSharedFiles(share?.instancePath ?? this.getAppDataPath('worlds', roomId), worldRoots) : undefined,
       getSharedManifest: () => this.sharedManifest(roomId),
@@ -1338,6 +1425,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
 
   async acceptOffer(roomId: string, offerToken: string, inviteCode?: string): Promise<string> {
     await this.initialize()
+    if (this.updateInstalling) throw new Error('update_install_in_progress')
     const room = this.store.getRoom(roomId)
     authorizeLocalGuest(room.manifest, this.store.getIdentity(), inviteCode)
     const offerDigest = createHash('sha256').update(offerToken.trim()).digest('hex')
@@ -1351,6 +1439,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     let session: ManagedSession | undefined
     const manual = createManualPeer({
       identity: this.store.getIdentity(), roomId, initiator: false, localNetwork: network, inviteCode,
+      iceServers: await this.buildIceServers(),
       authorizeHost: (remote) => {
         const currentRoom = this.store.getRoom(roomId)
         const member = currentRoom.manifest.members.find(candidate => candidate.deviceId === remote.deviceId)
@@ -1518,6 +1607,11 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     const shared = await withTimeout(session.manual.fetchShare(), 30_000, 'handoff_share_timeout')
     const certificate = (shared as any)?.freesHandoff?.certificate as HandoffCertificate | undefined
     if (!certificate) throw new Error('handoff_certificate_missing')
+    // Peer data is untrusted input: verify its signature and binding before it
+    // reaches finalization, which verifies again.
+    verifyHandoff(certificate)
+    if (certificate.roomId !== roomId) throw new Error('handoff_room_mismatch')
+    if (certificate.fromDeviceId !== this.store.getIdentity().deviceId) throw new Error('handoff_not_from_this_device')
     const result = await this.finalizeHandoff(roomId, encodeHandoffToken(certificate))
     // The old host is no longer the authority: stop advertising its snapshot.
     if (this.worldShare?.roomId === roomId) this.worldShare = undefined
@@ -1539,6 +1633,11 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     const shared = await withTimeout(session.manual.fetchShare(), 30_000, 'handoff_share_timeout')
     const release = (shared as any)?.freesHandoff?.release as (HandoffRelease & { authority?: HostAuthorityProof }) | undefined
     if (!release) throw new Error('handoff_release_missing')
+    // Verify the release signature and target binding before activation, which
+    // verifies the full lease/authority chain again.
+    verifyHandoffRelease(release)
+    if (release.certificate.roomId !== roomId) throw new Error('handoff_room_mismatch')
+    if (release.certificate.toDeviceId !== this.store.getIdentity().deviceId) throw new Error('handoff_not_for_this_device')
     const status = await this.activateHandoff(encodeHandoffToken(release))
     if (this.handoffShare?.roomId === roomId) this.handoffShare = undefined
     return status

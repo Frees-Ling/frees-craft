@@ -155,7 +155,10 @@ const version = __FREES_VERSION__
 const downloads = inject(kDownloadCenter)!
 const activeTask = computed(() => downloads.running.value[0])
 const updateVersion = ref('')
-let updateTimer: ReturnType<typeof setInterval> | undefined
+let updateTimer: ReturnType<typeof setTimeout> | undefined
+let updateFailures = 0
+const UPDATE_CHECK_BASE_MS = 30 * 60 * 1000
+const UPDATE_CHECK_CACHE_KEY = 'frees-craft.update-last-check'
 
 const navGroups = [
   {
@@ -227,20 +230,62 @@ function onSetupDone() {
   void revalidate()
 }
 
-async function checkUpdateQuietly() {
+function updateChannel() {
+  const stored = localStorage.getItem('frees-craft.update-channel')
+  return stored === 'stable' || stored === 'beta' ? stored : 'alpha'
+}
+
+function readUpdateCache() {
   try {
-    const result = await updateService.checkUpdate()
-    if (!result.error && result.available) {
-      updateVersion.value = result.latestVersion
-      if (localStorage.getItem('frees-craft.auto-download-update') === '1') {
+    const cache = JSON.parse(localStorage.getItem(UPDATE_CHECK_CACHE_KEY) ?? 'null')
+    if (!cache || typeof cache.at !== 'number' || cache.channel !== updateChannel()) return undefined
+    return cache as { at: number, channel: string, latestVersion: string, available: boolean }
+  } catch {
+    return undefined
+  }
+}
+
+function scheduleUpdateCheck() {
+  if (updateTimer) clearTimeout(updateTimer)
+  const backoff = Math.min(2 * 60 * 60 * 1000, UPDATE_CHECK_BASE_MS * 2 ** Math.min(updateFailures, 2))
+  // Deterministic-ish jitter keeps clients from stampeding GitHub at :00.
+  const jitter = Math.floor((Math.random() - 0.5) * 8 * 60 * 1000)
+  updateTimer = setTimeout(() => { void checkUpdateQuietly() }, Math.max(10 * 60 * 1000, backoff + jitter))
+}
+
+async function checkUpdateQuietly() {
+  const cached = readUpdateCache()
+  if (cached) {
+    if (cached.available && cached.latestVersion) updateVersion.value = cached.latestVersion
+    if (Date.now() - cached.at < UPDATE_CHECK_BASE_MS) { scheduleUpdateCheck(); return }
+  }
+  try {
+    const result = await updateService.checkUpdate(undefined, updateChannel())
+    if (result.error) {
+      updateFailures += 1
+    } else {
+      updateFailures = 0
+      updateVersion.value = result.available ? result.latestVersion : ''
+      try {
+        localStorage.setItem(UPDATE_CHECK_CACHE_KEY, JSON.stringify({
+          at: Date.now(), channel: updateChannel(), latestVersion: result.latestVersion, available: result.available,
+        }))
+      } catch { /* cache is optional */ }
+      if (result.available && localStorage.getItem('frees-craft.auto-download-update') === '1') {
         const target = await updateService.getUpdateTarget()
         const asset = selectUpdateAsset(result.assets, target.platform, target.arch)
-        if (asset) await updateService.downloadUpdate(asset.name).catch(() => undefined)
+        if (asset) {
+          const cachedDownload = await updateService.getDownloadedUpdate(asset.name).catch(() => null)
+          if (!cachedDownload || cachedDownload.version !== result.latestVersion) {
+            await updateService.downloadUpdate(asset.name).catch(() => undefined)
+          }
+        }
       }
     }
   } catch {
-    // Background checks stay quiet; settings exposes actionable feed errors.
+    updateFailures += 1
   }
+  scheduleUpdateCheck()
 }
 
 onErrorCaptured((error) => {
@@ -257,8 +302,7 @@ watch(stateError, (error) => {
 onMounted(() => {
   applyStoredTheme()
   void checkUpdateQuietly()
-  updateTimer = setInterval(() => { void checkUpdateQuietly() }, 6 * 60 * 60 * 1000)
 })
-onUnmounted(() => { if (updateTimer) clearInterval(updateTimer) })
+onUnmounted(() => { if (updateTimer) clearTimeout(updateTimer) })
 void retryCount
 </script>

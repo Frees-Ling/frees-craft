@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.1.0-alpha.12 — 2026-12-07
+
+- Multiplayer: STUN is now actually passed into manual peer creation. A built-in
+  public STUN list is used when the user has not configured one; optional TURN
+  URL/username/credential can be saved locally (credential in OS secret storage)
+  for strict NAT. Offer/Answer, per-member gateways and pack transactions are
+  unchanged.
+- Private world: peer handoff proposal/certificate/release inputs are verified
+  before encoding (signature, room and target device binding).
+- Auto release: main pushes now resolve VERSION, skip already-published
+  versions, recover same-commit drafts, reject tag/commit conflicts, run core/
+  runtime/renderer/electron/secret checks, build all required platforms from one
+  SHA, sign with the pinned key, verify, upload to a draft, verify asset sizes,
+  and only then publish. Global concurrency prevents version races; older builds
+  cannot downgrade a newer feed. Modpack export destinations are constrained.
+- Updates: Alpha/Beta/Stable channel filtering (stable never receives alpha),
+  release notes, 30-minute checks with jitter/backoff, cached results,
+  downloaded-package reuse across restarts, strict setup-only Windows install,
+  and a maintenance lock that blocks new games/worlds/pack syncs during install.
+- Release signing: the existing trusted Ed25519 key was verified against both
+  `tools/release/update-public-key.txt` and the client-pinned key, then
+  configured as the `FREES_UPDATE_SIGNING_KEY` GitHub secret without exposing it.
+
 ## 0.1.0-alpha.11 — 2026-12-07
 
 - Loader upgrade/change/removal: running and pending-transaction guards, loader

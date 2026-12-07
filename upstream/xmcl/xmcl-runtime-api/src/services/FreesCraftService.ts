@@ -189,6 +189,24 @@ export interface FreesCraftTaskSummary {
   error: string
 }
 
+export interface FreesCraftIceConfig {
+  /** STUN URL(s), comma separated. Empty means no STUN. */
+  stun: string
+  /** TURN URL(s), comma separated. Empty disables TURN. */
+  turnUrls: string
+  turnUsername: string
+  /** Whether a TURN credential is stored; the credential itself is never returned. */
+  hasTurnCredential: boolean
+}
+
+export interface FreesCraftSetIceConfigInput {
+  stun?: string
+  turnUrls?: string
+  turnUsername?: string
+  /** Provide to replace the stored credential; `null` clears it; omit to keep. */
+  turnCredential?: string | null
+}
+
 export interface FreesCraftExportModpackOptions {
   /** Pack display name. Defaults to the instance name. */
   name?: string
@@ -535,6 +553,13 @@ export interface FreesCraftService {
   exportModpack(instancePath: string, options?: FreesCraftExportModpackOptions): Promise<FreesCraftExportModpackResult>
   /** Human-readable reasons an update installer must wait. Empty means safe to install. */
   getUpdateInstallBlockers(): Promise<string[]>
+  /**
+   * Atomically re-check and enter update maintenance. Returns blockers without
+   * entering when anything is active; otherwise blocks new launches/syncs until
+   * `cancelUpdateInstall` or app exit.
+   */
+  beginUpdateInstall(): Promise<string[]>
+  cancelUpdateInstall(): Promise<void>
   /** Real on-disk usage grouped by safe/shared/user/authority categories. */
   getStorageUsage(): Promise<FreesCraftStorageUsage>
   /**
@@ -545,6 +570,9 @@ export interface FreesCraftService {
   getActiveTask(): Promise<FreesCraftTaskSummary | null>
   repairInstance(instancePath: string): Promise<{ version: string }>
   stopRoomServer(): Promise<void>
+  /** Configured STUN/TURN used for new manual SDP sessions. */
+  getIceConfig(): Promise<FreesCraftIceConfig>
+  setIceConfig(input: FreesCraftSetIceConfigInput): Promise<FreesCraftIceConfig>
   createOffer(roomId: string): Promise<string>
   acceptOffer(roomId: string, offerToken: string, inviteCode?: string): Promise<string>
   applyAnswer(answerToken: string, connectionId?: string): Promise<void>

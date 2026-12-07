@@ -7,46 +7,135 @@ on:
         description: Version to release (defaults to the VERSION file)
         required: false
   push:
+    branches: [main]
     tags:
       - 'v*'
 
 permissions:
   contents: write
 
+# One global release lock: never let two commits race to publish a version.
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release-global
   cancel-in-progress: false
 
 jobs:
-  validate:
+  resolve:
+    name: Resolve release state
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      version: ${{ steps.resolve.outputs.version }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      should_release: ${{ steps.resolve.outputs.should_release }}
+      draft: ${{ steps.resolve.outputs.draft }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Validate release version
-        id: version
+      - name: Decide whether this commit needs a release
+        id: resolve
         env:
-          REQUESTED_VERSION: ${{ github.event.inputs.version }}
           GH_TOKEN: ${{ github.token }}
+          REQUESTED_VERSION: ${{ github.event.inputs.version }}
         shell: bash
         run: |
-          requested="$REQUESTED_VERSION"
+          set -euo pipefail
+          requested="${REQUESTED_VERSION:-}"
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then requested="${GITHUB_REF_NAME#v}"; fi
           if [ -n "$requested" ]; then node tools/release/check-version.mjs --expect "$requested"; else node tools/release/check-version.mjs; fi
-          release_version="$(tr -d '[:space:]' < VERSION)"
-          if gh release view "v$release_version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo 'This version already has a release. Bump VERSION; existing artifacts are immutable.' >&2
-            exit 1
-          fi
-          echo "version=$release_version" >> "$GITHUB_OUTPUT"
+          version="$(tr -d '[:space:]' < VERSION)"
+          tag="v$version"
+          release_json="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,tagName 2>/dev/null || true)"
+          tag_sha="$(git rev-list -n1 "refs/tags/$tag" 2>/dev/null || true)"
+          node tools/release/release-decision.mjs \
+            --head "$GITHUB_SHA" \
+            --tag-sha "$tag_sha" \
+            --release "$release_json" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  checks:
+    name: Required check ${{ matrix.scope }}
+    needs: resolve
+    if: needs.resolve.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [core, runtime, renderer, electron]
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            upstream/xmcl/pnpm-lock.yaml
+      - name: Install root workspace
+        if: matrix.scope == 'core'
+        run: pnpm install --frozen-lockfile
+      - name: Core checks
+        if: matrix.scope == 'core'
+        run: |
+          node tools/release/check-version.mjs
+          pnpm exec tsc --noEmit
+          pnpm test
+      - name: Install upstream workspace
+        if: matrix.scope != 'core'
+        run: pnpm --dir upstream/xmcl install --frozen-lockfile
+      - name: Runtime / API checks and focused security tests
+        if: matrix.scope == 'runtime'
+        run: |
+          node tools/release/check-version.mjs
+          pnpm --prefix upstream/xmcl/xmcl-runtime-api check
+          pnpm --prefix upstream/xmcl/xmcl-runtime check
+          pnpm --dir upstream/xmcl exec vitest run xmcl-runtime/frees xmcl-keystone-ui/src/frees/composables xmcl-runtime/backup/autoBackupRetention.test.ts xmcl-runtime/instance/datapackToggle.test.ts xmcl-runtime/instance/safeSaveExport.test.ts xmcl-runtime/user/pluginOfficialUserApi.test.ts xmcl-electron-app/main/pluginFreesCapabilities.test.ts
+      - name: Renderer checks and build
+        if: matrix.scope == 'renderer'
+        run: |
+          pnpm --prefix upstream/xmcl/xmcl-keystone-ui check
+          pnpm --prefix upstream/xmcl/xmcl-keystone-ui build
+      - name: Electron checks and compile
+        if: matrix.scope == 'electron'
+        run: |
+          pnpm --prefix upstream/xmcl/xmcl-keystone-ui build
+          pnpm --prefix upstream/xmcl/xmcl-electron-app check
+          pnpm --prefix upstream/xmcl/xmcl-electron-app compile
+
+  secrets:
+    name: Secret scan
+    needs: resolve
+    if: needs.resolve.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: 'false'
+          GITLEAKS_ENABLE_COMMENTS: 'false'
 
   build:
-    needs: validate
     name: Build ${{ matrix.name }}
+    needs: [resolve, checks, secrets]
+    if: needs.resolve.outputs.should_release == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -68,6 +157,9 @@ jobs:
       NODE_ENV: production
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
       - uses: pnpm/action-setup@v4
         with:
           version: 11.10.0
@@ -89,6 +181,10 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: test "$(uname -m)" = arm64
+      - name: Verify native Linux build architecture
+        if: runner.os == 'Linux'
+        shell: bash
+        run: test "$(uname -m)" = x86_64
       - name: Install Linux packaging tools
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libarchive-tools
@@ -116,25 +212,31 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
+          # Only real installers: our signed update-manifest.json replaces
+          # electron-updater metadata, and per-platform latest.yml names would
+          # collide when artifacts are merged.
           find upstream/xmcl/xmcl-electron-app/build/output -maxdepth 1 -type f \
-            \( -name '*.dmg' -o -name '*.zip' -o -name '*.exe' -o -name '*.AppImage' \
-               -o -name '*.yml' -o -name '*.blockmap' -o -name '*.sha256' \) \
+            \( -name '*.dmg' -o -name '*.zip' -o -name '*.exe' -o -name '*.AppImage' \) \
             -exec cp {} dist/ \;
           ls -lh dist
       - uses: actions/upload-artifact@v4
         with:
-          name: frees-craft-${{ matrix.name }}
+          name: frees-craft-${{ needs.resolve.outputs.version }}-${{ matrix.name }}
           path: dist/*
           if-no-files-found: error
           retention-days: 7
 
   publish:
     name: Sign and publish release
-    needs: [validate, build]
+    needs: [resolve, checks, secrets, build]
+    if: needs.resolve.outputs.should_release == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -142,10 +244,41 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Sign update manifest
+      - name: Verify required platform assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          require() {
+            compgen -G "dist/$1" > /dev/null || { echo "missing required artifact: $1" >&2; exit 1; }
+          }
+          require '*-win-x64-setup.exe'
+          require '*-win-x64-portable.exe'
+          require '*-arm64.dmg'
+          require '*-mac-arm64.zip'
+          require '*-x64.dmg'
+          require '*-mac-x64.zip'
+          require '*-linux-x64.AppImage'
+          duplicates="$(find dist -maxdepth 1 -type f -printf '%f\n' | sort | uniq -d)"
+          if [ -n "$duplicates" ]; then echo "duplicate asset names: $duplicates" >&2; exit 1; fi
+          ls -lh dist
+      - name: Extract release notes
+        shell: bash
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          awk -v heading="## $VERSION" '
+            $0 == heading { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            printf 'Frees Craft %s\n' "$VERSION" > release-notes.md
+          fi
+          cat release-notes.md
+      - name: Sign update manifest and verify with trusted key
         env:
           FREES_UPDATE_SIGNING_KEY: ${{ secrets.FREES_UPDATE_SIGNING_KEY }}
-          VERSION: ${{ needs.validate.outputs.version }}
+          VERSION: ${{ needs.resolve.outputs.version }}
         run: |
           test -n "$FREES_UPDATE_SIGNING_KEY" || { echo 'FREES_UPDATE_SIGNING_KEY secret is not configured'; exit 1; }
           node tools/release/sign-update.mjs dist "$VERSION" dist/update-manifest.json
@@ -163,22 +296,97 @@ jobs:
             sha256sum "$file" >> SHA256SUMS
           done
           cat SHA256SUMS
-      - name: Publish immutable release
+      - name: Refuse to downgrade an already published version feed
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.validate.outputs.version }}
+          TAG: ${{ needs.resolve.outputs.tag }}
         shell: bash
         run: |
-          TAG="v$VERSION"
-          # Do not overwrite an existing binary or race another publisher.
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo 'Release already exists; refusing to overwrite assets.' >&2
-            exit 1
+          set -euo pipefail
+          published="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft --jq '.[] | select(.isDraft == false) | .tagName')"
+          latest="$(printf '%s\n' "$published" | node --input-type=module -e "
+            import { readFileSync } from 'node:fs'
+            import { latestPublishedTag } from './tools/release/release-decision.mjs'
+            const tags = readFileSync(0, 'utf8').split('\n').filter(Boolean)
+            console.log(latestPublishedTag(tags) || '')
+          ")"
+          if [ -n "$latest" ]; then
+            node --input-type=module -e "
+              import { compareVersions } from './tools/release/release-decision.mjs'
+              const [latest, next] = process.argv.slice(1)
+              if (compareVersions(latest, next) > 0) {
+                console.error('published version ' + latest + ' is newer than ' + next + '; refusing downgrade')
+                process.exit(1)
+              }
+            " "$latest" "$TAG"
           fi
+          echo "latest published: ${latest:-none}"
+      - name: Ensure tag points at this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
+            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" > /dev/null
+          fi
+          object_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.sha')"
+          object_type="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.type')"
+          if [ "$object_type" = "tag" ]; then
+            object_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$object_sha" --jq '.object.sha')"
+          fi
+          test "$object_sha" = "$GITHUB_SHA" || { echo "tag $TAG points at $object_sha, not $GITHUB_SHA" >&2; exit 1; }
+      - name: Upload into a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null | grep -q true; then
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            flags=()
+            if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease); fi
+            gh release create "$TAG" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --draft \
+              --title "Frees Craft $VERSION" \
+              --notes-file release-notes.md \
+              "${flags[@]}"
+          fi
+      - name: Verify every uploaded asset matches the local file
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[] | "\(.name)\t\(.size)"' > uploaded.tsv
+          while IFS= read -r name; do
+            expected="$(stat -c '%s' "dist/$name")"
+            actual="$(awk -F'\t' -v n="$name" '$1 == n { print $2 }' uploaded.tsv)"
+            test -n "$actual" || { echo "asset not uploaded: $name" >&2; exit 1; }
+            test "$actual" = "$expected" || { echo "size mismatch for $name: $actual != $expected" >&2; exit 1; }
+          done < <(find dist -maxdepth 1 -type f -printf '%f\n')
+          echo "verified $(wc -l < uploaded.tsv) uploaded assets"
+      - name: Publish only after all assets verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        shell: bash
+        run: |
           flags=()
-          if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease --latest=false); fi
-          gh release create "$TAG" dist/* \
+          if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease --latest=false); else flags+=(--latest=true); fi
+          gh release edit "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
+            --draft=false \
             --title "Frees Craft $VERSION" \
-            --generate-notes "${flags[@]}"
+            "${flags[@]}"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets \
+            --jq '{draft: .isDraft, assets: [.assets[].name]}'

@@ -2,6 +2,8 @@ import {
   FreesUpdateService as IFreesUpdateService,
   FreesUpdateServiceKey,
   type FreesUpdateCheckResult,
+  type FreesUpdateChannel,
+  type FreesUpdateDownloadResult,
   type FreesUpdateInstallResult,
   type DownloadUpdateTask,
 } from '@xmcl/runtime-api'
@@ -13,9 +15,10 @@ import {
 } from '@xmcl/frees-craft'
 import { createHash, randomBytes } from 'node:crypto'
 import { version as developmentVersion } from '../../../../package.json'
-import { createReadStream, createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs'
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
+import { matchesUpdateChannel } from './updateChannel'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { Inject, LauncherApp, LauncherAppKey } from '~/app'
@@ -39,11 +42,13 @@ interface GithubAsset {
 interface GithubRelease {
   tag_name: string
   name: string
+  body?: string
   html_url: string
   draft: boolean
   prerelease: boolean
   assets: GithubAsset[]
 }
+
 
 @ExposeServiceKey(FreesUpdateServiceKey)
 export class FreesUpdateService extends AbstractService implements IFreesUpdateService {
@@ -56,7 +61,7 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
     super(app)
   }
 
-  async checkUpdate(token?: string): Promise<FreesUpdateCheckResult> {
+  async checkUpdate(token?: string, channel: FreesUpdateChannel = 'stable'): Promise<FreesUpdateCheckResult> {
     this.lastCheck = undefined
     // Public releases use anonymous requests. Old saved credentials must not
     // turn an otherwise public update check into an authentication failure.
@@ -70,6 +75,7 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
       generatedAt: '',
       releaseUrl: `https://github.com/${repository}/releases`,
       assets: [],
+      notes: '',
       usedStoredToken: false,
     }
     let releases: GithubRelease[]
@@ -82,13 +88,15 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
       return { ...base, error: describeError(error, 'update_check_failed') }
     }
     if (!Array.isArray(releases)) return { ...base, error: 'update_check_failed' }
-    const published = releases.filter((release) => !release.draft && Array.isArray(release.assets))
+    const published = releases.filter((release) =>
+      !release.draft && Array.isArray(release.assets) && matchesUpdateChannel(release, channel))
     if (!published.length) return { ...base, error: 'update_no_release' }
     const latest = published.reduce((best, release) =>
       compareVersions(release.tag_name, best.tag_name) > 0 ? release : best)
     base.latestVersion = latest.tag_name.replace(/^v/, '')
     base.available = compareVersions(base.latestVersion, currentVersion) > 0
     base.releaseUrl = latest.html_url
+    base.notes = typeof latest.body === 'string' ? latest.body.slice(0, 20_000) : ''
     const manifestAsset = latest.assets.find((asset) => asset.name === 'update-manifest.json')
     if (!manifestAsset) return { ...base, error: 'update_manifest_missing' }
     try {
@@ -97,6 +105,9 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
       const manifest = JSON.parse(new TextDecoder().decode(bytes)) as SignedUpdateManifest
       const payload = verifyUpdateManifest(manifest)
       if (payload.version !== latest.tag_name.replace(/^v/, '')) throw new Error('update_manifest_release_mismatch')
+      if (channel === 'stable' ? payload.channel !== 'stable' : payload.channel !== 'prerelease') {
+        throw new Error('update_channel_mismatch')
+      }
       base.channel = payload.channel
       base.generatedAt = payload.generatedAt
       base.latestVersion = payload.version
@@ -190,6 +201,7 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
         progress.speed = 0
         const record = { path: target, name: meta.name, bytes: meta.bytes, sha256: meta.sha256, version: payload.version }
         ;(this.downloaded ??= new Map()).set(meta.name, record)
+        this.persistDownloaded(record)
         return record
       } catch (error) {
         progress.speed = 0
@@ -197,6 +209,53 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
         throw error
       }
     })())
+  }
+
+  private downloadedRecordPath() {
+    return this.getAppDataPath('frees-update-download.json')
+  }
+
+  private readDownloadedRecords(): Record<string, FreesUpdateDownloadResult> {
+    try {
+      const raw = JSON.parse(readFileSync(this.downloadedRecordPath(), 'utf8'))
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+      const records: Record<string, FreesUpdateDownloadResult> = {}
+      for (const value of Object.values(raw)) {
+        const record = value as Partial<FreesUpdateDownloadResult>
+        if (typeof record?.path !== 'string' || typeof record.name !== 'string' ||
+          typeof record.bytes !== 'number' || typeof record.sha256 !== 'string' ||
+          typeof record.version !== 'string') continue
+        records[record.name] = record as FreesUpdateDownloadResult
+      }
+      return records
+    } catch {
+      return {}
+    }
+  }
+
+  private persistDownloaded(record: FreesUpdateDownloadResult) {
+    try {
+      const records = this.readDownloadedRecords()
+      records[record.name] = record
+      writeFileSync(this.downloadedRecordPath(), JSON.stringify(records, null, 2), { mode: 0o600 })
+    } catch {
+      // A stale download is still usable this session; cache failure is not fatal.
+    }
+  }
+
+  async getDownloadedUpdate(assetName?: string): Promise<FreesUpdateDownloadResult | null> {
+    const records = this.readDownloadedRecords()
+    const candidates = Object.values(records)
+      .filter(record => !assetName || record.name === assetName)
+      .sort((left, right) => compareVersions(right.version, left.version))
+    for (const record of candidates) {
+      try {
+        if (existsSync(record.path) && statSync(record.path).size === record.bytes) return record
+      } catch {
+        // Ignore an unreadable stale cache entry.
+      }
+    }
+    return null
   }
 
   async getUpdateTarget(): Promise<{ platform: 'win32' | 'darwin' | 'linux'; arch: 'x64' | 'arm64' }> {
@@ -207,7 +266,7 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
   }
 
   async installDownloadedUpdate(assetName: string): Promise<FreesUpdateInstallResult> {
-    const record = this.downloaded?.get(assetName)
+    const record = this.downloaded?.get(assetName) ?? await this.getDownloadedUpdate(assetName)
     if (!record) throw new Error('update_not_downloaded')
     if (!existsSync(record.path) || statSync(record.path).size !== record.bytes) {
       this.downloaded?.delete(assetName)
@@ -226,17 +285,25 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
     const { FreesCraftService } = await import('./FreesCraftService')
     const craft = await this.app.registry.get(FreesCraftService)
     if (!craft) throw new Error('update_safety_check_unavailable')
-    const blockers = await craft.getUpdateInstallBlockers()
+    const blockers = await craft.beginUpdateInstall()
     if (blockers.length) throw new Error(`update_install_blocked:${blockers.join('；')}`)
 
     const target = await this.getUpdateTarget()
-    if (target.platform === 'win32' && /\.exe$/i.test(record.path)) {
-      const child = spawn(record.path, ['/S'], { detached: true, stdio: 'ignore', windowsHide: true })
-      child.unref()
-      setTimeout(() => { void this.app.quit() }, 1200)
-      return { status: 'installing', path: record.path, message: '安装程序已启动，应用即将退出。' }
+    try {
+      // Only the NSIS setup is a silent installer. A portable exe is never
+      // executed as an installer; it is revealed for manual replacement.
+      if (target.platform === 'win32' && /-setup\.exe$/i.test(record.name)) {
+        const child = spawn(record.path, ['/S'], { detached: true, stdio: 'ignore', windowsHide: true })
+        child.unref()
+        setTimeout(() => { void this.app.quit() }, 1200)
+        return { status: 'installing', path: record.path, message: '安装程序已启动，应用即将退出。' }
+      }
+    } catch (error) {
+      await craft.cancelUpdateInstall().catch(() => undefined)
+      throw error
     }
 
+    await craft.cancelUpdateInstall().catch(() => undefined)
     this.app.shell.showItemInFolder(record.path)
     return {
       status: 'manual',

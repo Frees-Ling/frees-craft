@@ -910,6 +910,32 @@
                 令牌作为诊断和备用连接路径。主机为每个已认证成员建立独立登录网关，成员经加密 TCP
                 代理进入同一世界。
               </p>
+              <div class="room-note" style="font-size: 11.5px; margin-bottom: 8px">
+                公网直连依赖 STUN 获取公网候选地址。留空会使用内置公共 STUN，无需手动配置；对称 NAT 需要合法 TURN 中继时才需要填写。配置仅用于本机发起的新连接，凭据保存在系统密钥存储，不写入日志或房间数据。
+              </div>
+              <div class="ice-grid">
+                <div class="ui-field">
+                  <label for="fc-stun">STUN 地址</label>
+                  <input id="fc-stun" v-model="iceStun" class="ui-input" placeholder="stun:stun.example.org:3478">
+                </div>
+                <div class="ui-field">
+                  <label for="fc-turn">TURN 地址</label>
+                  <input id="fc-turn" v-model="iceTurnUrls" class="ui-input" placeholder="turn:turn.example.org:3478">
+                </div>
+                <div class="ui-field">
+                  <label for="fc-turn-user">TURN 用户名</label>
+                  <input id="fc-turn-user" v-model="iceTurnUsername" class="ui-input" autocomplete="off">
+                </div>
+                <div class="ui-field">
+                  <label for="fc-turn-credential">TURN 凭据</label>
+                  <input id="fc-turn-credential" v-model="iceTurnCredential" class="ui-input" type="password" autocomplete="off" :placeholder="iceHasCredential ? '已保存；留空不修改' : '未保存'">
+                </div>
+              </div>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px">
+                <button class="ui-btn secondary" :disabled="iceBusy" @click="saveIceConfig">{{ iceBusy ? '保存中…' : '保存 STUN/TURN' }}</button>
+                <button v-if="iceHasCredential" class="ui-btn ghost" :disabled="iceBusy" @click="clearTurnCredential">清除 TURN 凭据</button>
+              </div>
+              <p v-if="iceMessage" class="ui-note" style="font-size: 11.5px">{{ iceMessage }}</p>
               <div
                 v-if="fcState?.sessionStatus && fcState.sessionStatus !== 'idle'"
                 class="room-badges"
@@ -1190,6 +1216,66 @@ const sessionToken = ref('')
 const sessionInvite = ref('')
 const sessionBusy = ref(false)
 const sessionError = ref('')
+const iceStun = ref('')
+const iceTurnUrls = ref('')
+const iceTurnUsername = ref('')
+const iceTurnCredential = ref('')
+const iceHasCredential = ref(false)
+const iceBusy = ref(false)
+const iceMessage = ref('')
+
+async function loadIceConfig() {
+  try {
+    const config = await service.getIceConfig()
+    iceStun.value = config.stun
+    iceTurnUrls.value = config.turnUrls
+    iceTurnUsername.value = config.turnUsername
+    iceHasCredential.value = config.hasTurnCredential
+    iceTurnCredential.value = ''
+  } catch (e: any) {
+    iceMessage.value = e?.message ?? String(e)
+  }
+}
+
+async function saveIceConfig() {
+  iceBusy.value = true
+  iceMessage.value = ''
+  try {
+    const config = await service.setIceConfig({
+      stun: iceStun.value,
+      turnUrls: iceTurnUrls.value,
+      turnUsername: iceTurnUsername.value,
+      ...(iceTurnCredential.value ? { turnCredential: iceTurnCredential.value } : {}),
+    })
+    iceHasCredential.value = config.hasTurnCredential
+    iceTurnCredential.value = ''
+    iceMessage.value = 'STUN/TURN 配置已保存，仅对之后新建的连接生效。'
+  } catch (e: any) {
+    const raw = e?.message ?? String(e)
+    iceMessage.value = raw.includes('ice_config_invalid')
+      ? '地址格式无效：STUN 仅支持 stun:/stuns:，TURN 仅支持 turn:/turns:，且不得包含控制字符。'
+      : raw
+  } finally {
+    iceBusy.value = false
+  }
+}
+
+async function clearTurnCredential() {
+  iceBusy.value = true
+  iceMessage.value = ''
+  try {
+    await service.setIceConfig({ turnCredential: null })
+    iceHasCredential.value = false
+    iceTurnCredential.value = ''
+    iceMessage.value = '已清除 TURN 凭据。'
+  } catch (e: any) {
+    iceMessage.value = e?.message ?? String(e)
+  } finally {
+    iceBusy.value = false
+  }
+}
+
+void loadIceConfig()
 
 async function createSessionOffer() {
   sessionBusy.value = true

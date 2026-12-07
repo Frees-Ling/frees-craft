@@ -6,6 +6,8 @@ export interface FreesUpdateAssetInfo {
   sha256: string
 }
 
+export type FreesUpdateChannel = 'stable' | 'beta' | 'alpha'
+
 export interface FreesUpdateCheckResult {
   currentVersion: string
   latestVersion: string
@@ -15,6 +17,8 @@ export interface FreesUpdateCheckResult {
   releaseUrl: string
   assets: FreesUpdateAssetInfo[]
   usedStoredToken: boolean
+  /** Release notes from the selected GitHub release (plain text, bounded). */
+  notes: string
   error?: string
 }
 
@@ -34,9 +38,11 @@ export interface FreesUpdateInstallResult {
 }
 
 export interface FreesUpdateService {
-  checkUpdate(token?: string): Promise<FreesUpdateCheckResult>
+  checkUpdate(token?: string, channel?: FreesUpdateChannel): Promise<FreesUpdateCheckResult>
   /** Download a signed release asset to the user's Downloads folder and verify its SHA-256. */
   downloadUpdate(assetName: string, token?: string): Promise<FreesUpdateDownloadResult>
+  /** A previously downloaded, still-present update package (survives restarts). */
+  getDownloadedUpdate(assetName?: string): Promise<FreesUpdateDownloadResult | null>
   /**
    * Re-verify a downloaded asset, refuse while games/worlds/pack transfers/backup
    * tasks are active, then start a safe install where the platform supports it.

@@ -19,7 +19,10 @@ export interface ManualPeerOptions {
   initiator: boolean
   localNetwork: LocalNetwork
   icePort?: number
+  /** Single STUN URL kept for compatibility. */
   stun?: string
+  /** Full ICE server list (STUN and TURN); takes precedence over `stun`. */
+  iceServers?: Array<{ urls: string | string[]; username?: string; credential?: string }>
   inviteCode?: string
   /** Guest-side check that the authenticated initiator is an authorized host. */
   authorizeHost?: (remote: { deviceId: string; publicKey: string; gameName: string }) => boolean
@@ -87,7 +90,7 @@ export function createManualPeer(options: ManualPeerOptions): ManualPeer {
     id: randomUUID(),
     localId: options.identity.deviceId,
     initiator: options.initiator,
-    iceServers: options.stun ? [{ urls: options.stun }] : [],
+    iceServers: options.iceServers ?? (options.stun ? [{ urls: options.stun }] : []),
     localNetwork: options.localNetwork,
     peerConnectionProvider: options.peerConnectionProvider ?? createProbePeerConnectionProvider({ icePort: options.icePort }),
     sharedFiles: options.sharedFiles,

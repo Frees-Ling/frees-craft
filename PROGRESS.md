@@ -1,72 +1,66 @@
 # PROGRESS — 唯一当前恢复点
 
 - 项目状态：ACTIVE
-- 当前开发规范：V1.8.1
-- 当前里程碑：CORE_DELIVERY — **PARTIAL**（可执行开发已按要求暂停）
-- 软件版本：`0.1.0-alpha.11`（VERSION 权威；已于本批同步 package 元数据）
+- 当前开发规范：V1.8.2
+- 当前里程碑：PLAYABLE_MULTIPLAYER_AND_AUTO_RELEASE — **ACTIVE / PARTIAL**
+- 软件版本：`0.1.0-alpha.12`（VERSION 权威，已同步包元数据）
 - 时间：2026-12-07，Asia/Shanghai
 - 仓库：https://github.com/Frees-Ling/frees-craft，PUBLIC，main
-- 本批基础：上一提交 `400cc8c`（Batch 1-2 骨架）；本批在 `main` 上继续，未改写历史。
+- 上一已推送基线：`191a0d2`；本批提交以 `git log -1` 为准。
 
-## 当前恢复点
+## 三个目标的真实状态
 
-本批代码已实现、检查并提交（提交哈希以 `git log -1` 为准）。恢复开发时：
+### PLAYABLE_MULTIPLAYER — PARTIAL
 
-1. `git status --short`，确认工作区干净；
-2. 读取本文件“剩余与阻塞”；
-3. 不重新调查已完成实现，直接从下一可执行任务继续。
+已完成：
+- `createOffer`/`acceptOffer` 现在真正把 ICE servers 传入 `createManualPeer`；此前 `stun` 参数从未接线。
+- 未配置时自动使用内置公共 STUN（Google/Cloudflare），普通用户无需填写；失败不作为永久可用性承诺。
+- 可选 TURN URL/用户名/凭据：凭据写入系统密钥存储，配置文件 0600；地址仅允许 stun/stuns/turn/turns，限制数量、长度与控制字符。
+- 手动 SDP、邀请凭据、多成员独立会话、独立 TCP 网关、Ed25519 设备认证、整合包事务、进入世界前自动准备与主机移交保持既有实现。
+- 房间页新增 STUN/TURN 配置区与说明；留空即用内置 STUN。
 
-## 本批已完成（CORE_DELIVERY 范围内）
+尚未完成（真实外部条件）：
+- 第二台真实设备/跨公网实际进入同一世界未验证；本机没有合法通用 TURN 中继授权，严格 NAT 场景仍会失败并需如实提示。
+- 未用用户真实整合包启动客户端/服务端做实际联机；未修改或复制用户存档。需要用户提供整合包路径并允许启动游戏。
+- 自动信令（无需手工复制连接码）仍未实现：缺合法、可长期使用的公共信令/发现服务；不得盗用 XMCL/PCL 私有接口。
 
-### Batch 1
-- **B04 加载器升级/更换/移除**：当前加载器识别、兼容版本查询、升级、指定版本、更换、原版转换；运行中拒绝、未完成整合包事务拒绝、同族模组确认（不删模组）、Forge+OptiFine 组合保留、先安装文件后写 runtime 的失败安全顺序、安装后版本匹配刷新。Vanilla/Fabric/Forge/NeoForge/Quilt/OptiFine。
-- **整合包导出向导**：名称/作者/版本/描述/目录/客户端或服务端/文件范围/格式（MRPACK、CurseForge、离线、Packwiz）；不导出存档、令牌、设备私钥、邀请。
-- **资源包**：本地导入、真实 options.txt 启用/禁用与优先级、pack_format 兼容提示、Modrinth 更新检查/安装/旧文件替换，写入后回读校验。
-- **光影包**：导入/删除、OptiFine/Iris/Oculus 检测、真实配置切换（写前备份、失败恢复、回读校验）；无后端时明确说明不自动切换。
-- **数据包**：按世界列出/导入/删除；读取与修改 level.dat 的 DataPacks.Enabled/Disabled；运行中拒绝；隔离文件写入 + 时间戳备份 + 失败回滚；无法解析时显示未知而非伪造状态。
-- 模组系统维持既有实现，未重复开发。
+### AUTO_RELEASE — IMPLEMENTED，等待首次真实流水线验证
 
-### Java 与游戏库
-- **J04**：Java 实时使用状态（运行中、实例引用、全局默认、受管目录大小）、更新查询/下载/校验/切换、安全卸载；外部/系统 Java 仅移出列表，受管 Java 被引用或运行中拒绝删除。
-- **B07**：收藏持久化并置顶、分组持久化与筛选、自定义图标/封面（复制进实例目录）、搜索/排序。
-- **B08**：沿用进程生命周期记账的累计时长，并在详情页显示；崩溃退出同样记账。
-- **B09**：启动器目录导入前只读预览（实例、版本、加载器、同名冲突、共享目录），导入仍复用 InstanceIOService。
-- 游戏库筛选/排序补充游戏时长排序。
+- 已验证本地 `$HOME/.frees-craft/update-signing-key.txt`（0600）与 `tools/release/update-public-key.txt`、客户端内置公钥一致；签名/验签往返成功。
+- 已通过 stdin 配置 GitHub Actions Secret `FREES_UPDATE_SIGNING_KEY`（名称存在，时间 2026-12-07T12:08:19Z），未输出私钥。当前无历史 Release/Tag。
+- `release.yml` 已改为：main push 触发 → 读取/校验 VERSION → 查询 Release/Tag → 已发行跳过、同提交 Draft 恢复、Tag/提交冲突拒绝 → Core/Runtime/API/Renderer/Electron/秘密扫描门禁 → 三平台构建固定 SHA → 正式 Ed25519 签名并用内置公钥验签 → SHA256SUMS → 拒绝向更新流降级 → 创建/核对 Tag → Draft 上传 → 逐文件大小核对 → 公开 Release。
+- 全局 `release-global` 并发锁；已发行版本不覆盖；同一工作流内完成 Tag 与 Release。
+- 构建仅收集真实安装包，避免各平台 electron-updater yml 合并冲突。
+- 尚未执行：本次 push 后的真实 Actions 构建/签名/公开发布。
 
-### 下载、备份与存储
-- **下载历史**：本机持久化（重启保留），状态筛选、搜索、清空；持久化来源仅保留 scheme/host/path，剥离查询参数与哈希，避免令牌泄漏。暂停仍明确为底层不支持，未伪造。
-- **自动备份**：复用 BackupService/RestoreTransaction；UI 支持开关/间隔/目标/实例与类别、保留数量、保留天数、容量上限（后两者为本批新增后端轮换）、立即备份、清单预览、恢复（冲突策略）与删除。
-- **存储清理**：真实目录统计；safe/shared/user/authority/review 分类；任务或游戏运行中拒绝；仅清理日志、旧更新包、无引用的叶子版本；符号链接不跟随；权威数据（设备身份、房间授权、快照、存档）不进入清理范围。
+### AUTO_UPDATE — IMPLEMENTED，等待真实升级验证
 
-### 私人世界
-- **整合包自动准备**：发布/授权后自动向已认证对端共享签名清单；进入世界前 `ensureRoomInstance` 计算真实 diff，游客自动通过既有 packTransaction 拉取、校验、提交，再确认 READY；主机侧缺文件明确拒绝。
-- **主机移交**：提案、接受证书、释放、激活四步通过已认证 P2P 通道自动交换；最终快照先同步校验；手动令牌保留为高级备用；旧主机释放后停止共享旧快照。
-- **自动信令**：未实现公网信令/中继（见阻塞），继续保留手工 SDP；没有伪造自动发现。
-
-### 软件更新与发行
-- 平台/架构识别与安装包选择（Windows setup/portable、macOS dmg/zip、Linux AppImage），自动检查（既有）与可选自动下载。
-- 安装前再次 SHA-256 校验；游戏、私人世界、联机会话、整合包同步、活动任务存在时拒绝安装。
-- Windows NSIS 静默安装并退出；macOS/Linux 在校验后显示安装包，明确为手动安装，不关闭系统安全机制。
-- 签名私钥/Secret 缺失：本批**未执行正式 Release**，未生成替代信任链。
+- Alpha/Beta/Stable 渠道严格筛选；Stable 不会收到 Alpha，Beta 不会收到 Alpha。
+- 更新说明（Release notes）展示；启动及每约 30 分钟检查，带随机抖动与失败退避；结果缓存，避免设置页重复请求。
+- 已下载包记录持久化，重启后可复用；安装前再次 SHA-256 校验。
+- Windows 只对 `-setup.exe` 执行静默安装，Portable 仅显示位置；macOS/Linux 为校验后手动安装。
+- 新增更新维护锁：进入安装后拒绝新的启动、开服、整合包同步与会话创建，缩小检查与退出之间的竞态窗口。
+- 尚未完成：真实旧版→新版安装/升级验证（macOS ARM64 优先，Windows 实机后续）。
 
 ## 当前验证证据
 
-- `pnpm --prefix xmcl-runtime-api check`、`pnpm --prefix xmcl-runtime check`、`pnpm --prefix xmcl-keystone-ui check`：通过（提交前最终执行）。
-- 新增/相关单测：加载器变更 11、存储统计 5+、自动备份保留 5、下载历史 7、更新资产选择 5、数据包切换、资源包管理、Java 管理与 JavaService 共 55+34 通过；`packages/instance` 218 通过。
-- 未执行：真实游戏启动、真实跨公网双机、真实数据包游戏内、真实安装包安装、正式 Release。
+- `xmcl-runtime-api`、`xmcl-runtime`、`xmcl-keystone-ui` 类型检查通过。
+- `xmcl-runtime/frees` 11 文件 / 67 测试通过；ICE 配置、更新渠道、加载器、存储、数据包等单测通过。
+- 根 `pnpm exec tsc --noEmit` 通过；`release-decision.test.ts` 9 测试通过。
+- 未启动 Electron/真实游戏；未执行真实跨设备联机。
 
-## 剩余与阻塞（CORE_DELIVERY）
+## 外部阻塞
 
-1. **正式公开发行 BLOCKED**：GitHub Secret `FREES_UPDATE_SIGNING_KEY` 未配置，本地环境也不存在；不得生成替代私钥。授权配置 Secret 后可触发 `release.yml`（版本已同步 alpha.11）。
-2. **真实自动信令 BLOCKED**：缺合法授权的信令/STUN/TURN 与第二台跨网络设备；现有手工 SDP 与自动整合包/移交可用。
-3. **最终集中验收 BLOCKED（本次按要求停止）**：真实游戏、真实多人、跨平台安装、数据包游戏内行为尚待执行。
-4. 延期功能统一见 `docs/ROADMAP-DEFERRED.md`；不参与当前里程碑完成率。
+- 合法公共信令/自动发现服务与通用 TURN 中继授权：不存在符合“零服务器运维”要求且可合法长期使用的方案。
+- 第二台真实设备/跨网络环境：用于真实公网联机验收。
+- Windows/macOS 真实安装与升级实机：本次可优先验证 macOS ARM64。
+- 用户真实整合包路径与启动授权：用于真实客户端/服务端联机。
 
-## 下一条具体开发任务（恢复时）
+## 下一条具体任务
 
-- 若获得签名授权：配置 `FREES_UPDATE_SIGNING_KEY` → 推送/打 tag `v0.1.0-alpha.11` → 验证 Release、签名清单、SHA256SUMS 与匿名更新。
-- 若获得设备与信令授权：按 `docs/ROADMAP-DEFERRED.md` 的 D-SIGNAL-1 接入自动信令，并执行真实双机验收。
-- 否则：先进行真实游戏验收：B04 六种加载器切换、数据包启停、资源包/光影生效、备份恢复、私人世界自动准备与移交。
+1. 提交并推送 alpha.12，观察 GitHub Actions：resolve → checks → 三平台 build → sign → draft → publish；失败则按日志修复，不跳过门禁。
+2. Release 公开后，在本机 alpha.11/alpha.12 客户端验证匿名检查、下载、验签、安装或手动确认升级。
+3. 在用户提供真实整合包与第二设备后完成真实联机；修复实际阻塞，不只做模拟测试。
 
 # 历史记录（只作当时证据；旧恢复命令与仓库可见性不再适用）
 

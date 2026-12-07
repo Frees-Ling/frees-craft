@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.1.0-alpha.16 — 2026-12-08
+
+- Sidebar: manual collapse now hides brand, group, nav, account and version
+  text like the narrow responsive layout; icons stay visible and centered, the
+  toggle remains usable, and expanding restores the 212px sidebar. Verified in
+  a real Electron window at 1200px, 1470px fullscreen and a 700px viewport.
+- Same-host multiplayer: each guest's TCP bridge asks the OS for a free
+  loopback port instead of binding the host's advertised gateway port; the
+  production adapter reports the actual assigned port, and the proxy stays
+  loopback-only. Two isolated clients on one Mac now enter the same real
+  Fabric server through distinct ports.
+- Room packs no longer include volatile `instance.json`; legacy manifests that
+  still list it are tolerated. Previously XMCL's path/playtime rewrite made a
+  pack permanently "not ready" and could overwrite a peer's local path.
+- Guests with no local pack manifest fetch the owner-signed pack from the
+  authenticated host, verify the room digest, persist it, then create/install
+  the room instance. Guests with no selected instance may now enter directly.
+- Verified end-to-end on real Electron/JVM: host and guest authenticated,
+  Fabric server running, host and `Frees_5d22` both joined the game; guest
+  auto-created `P0 测试世界 · 房间` and used a dynamic proxy port.
+- User's own large modpack path is still not provided: recorded as blocked,
+  not claimed playable. Cross-device/public-network play remains unverified.
+
 ## 0.1.0-alpha.15 — 2026-12-07
 
 - Room pack publishing now reads `instance.runtime` instead of undefined

@@ -74,6 +74,17 @@ describe('native multiplayer adapters', () => {
     await expect(received.promise).resolves.toBe('hello')
   })
 
+  it('reports the OS-assigned port for dynamic loopback listeners', async () => {
+    const network = createMainLocalNetwork()
+    cleanups.push(() => network.dispose())
+    const first = await network.listen(0, true)
+    const second = await network.listen(0, true)
+
+    expect(first.port).toBeGreaterThan(0)
+    expect(second.port).toBeGreaterThan(0)
+    expect(second.port).not.toBe(first.port)
+  })
+
   it('discovers and broadcasts LAN servers over IPv4 and IPv6', async () => {
     const network = createMainLocalNetwork()
     cleanups.push(() => network.dispose())

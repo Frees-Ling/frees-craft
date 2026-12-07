@@ -1,4 +1,5 @@
-import { createIdentity, createPackManifest, packDigest, scanPackDirectory } from '@xmcl/frees-craft'
+import { createHash } from 'node:crypto'
+import { createIdentity, createPackManifest, diffPack, packDigest, scanPackDirectory } from '@xmcl/frees-craft'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -17,6 +18,39 @@ function fixture() {
 }
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 describe('room pack transaction', () => {
+  it('ignores volatile instance.json in scans and legacy signed manifests', () => {
+    const source = dir()
+    write(source, 'mods/a.jar', 'new-a')
+    write(source, 'instance.json', '{"path":"/host"}')
+    const scan = scanPackDirectory(source)
+    expect(scan.files.map(file => file.path)).toEqual(['mods/a.jar'])
+
+    const legacyContent = '{"path":"/host"}'
+    const manifest = createPackManifest(createIdentity(dir()), {
+      roomId: 'b'.repeat(32),
+      revision: 1,
+      minecraft: '1.20.1',
+      loader: { name: 'vanilla', version: '1.20.1' },
+      files: [
+        ...scan.files,
+        {
+          path: 'instance.json',
+          sha256: createHash('sha256').update(legacyContent).digest('hex'),
+          bytes: Buffer.byteLength(legacyContent),
+          side: 'both',
+        },
+      ],
+    })
+    const target = dir()
+    write(target, 'mods/a.jar', 'new-a')
+    write(target, 'instance.json', '{"path":"/local","playtime":42}')
+
+    const diff = diffPack(manifest, scanPackDirectory(target))
+    expect(diff.entries.map(entry => entry.path)).toEqual(['mods/a.jar'])
+    expect(diff.ok).toBe(1)
+    expect(diff.extra).toEqual([])
+  })
+
   it('blocks pack writes during asynchronous launch preparation and releases after failure', async () => {
     const f = fixture()
     const ready = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>()

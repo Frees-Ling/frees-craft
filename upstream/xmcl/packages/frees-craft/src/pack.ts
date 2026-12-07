@@ -121,6 +121,10 @@ const defaultExcludedTopLevel = new Set([
   'launcher_accounts.json',
   'launcher_profiles_microsoft_store.json',
   'realms_persistence.json',
+  // XMCL rewrites path/playtime/lastAccessDate on every instance load. It is
+  // launcher metadata, not pack content, and embedding it makes a pack
+  // permanently "not ready" and overwrites the peer's local path.
+  'instance.json',
   '.mixin.out',
   '.frees-craft',
   'downloads',
@@ -260,7 +264,9 @@ export function diffPack(manifest: SignedPackManifest, local: PackScan): PackDif
   for (const file of local.files) {
     if (!byHash.has(file.sha256)) byHash.set(file.sha256, file.path)
   }
-  const wanted = new Set(manifest.files.map((file) => file.path))
+  // Legacy manifests published before instance.json was excluded still list
+  // it. Never require or copy launcher metadata; the local instance owns it.
+  const wanted = new Set(manifest.files.map((file) => file.path).filter(path => path !== 'instance.json'))
   const entries: PackDiffEntry[] = []
   let totalBytes = 0
   let missingBytes = 0
@@ -268,6 +274,7 @@ export function diffPack(manifest: SignedPackManifest, local: PackScan): PackDif
   let updateBytes = 0
   let ok = 0
   for (const file of manifest.files) {
+    if (file.path === 'instance.json') continue
     totalBytes += file.bytes
     const existing = byPath.get(file.path)
     if (existing?.sha256 === file.sha256) {

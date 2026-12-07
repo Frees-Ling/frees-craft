@@ -1570,17 +1570,18 @@ async function startServer() {
 }
 
 async function enterWorld() {
-  if (!selectedInstance.value) {
+  // Guests may have no instance at all; prepareRoomClient creates the room
+  // instance from the signed pack. Only hosts need a preselected source.
+  const guest = fcState.value?.sessionRole === 'guest'
+  if (!selectedInstance.value && !guest) {
     serverError.value = '请先选择一个游戏实例。'
     return
   }
   enterBusy.value = true
   serverError.value = ''
   try {
-    // Guests may have no instance yet: prepareRoomClient creates and installs a
-    // room-specific one, then syncs the signed pack before any launch.
     let targetInstance = selectedInstance.value
-    if (fcState.value?.sessionRole === 'guest') {
+    if (guest) {
       const prepared = await service.prepareRoomClient(props.roomId, targetInstance || undefined)
       targetInstance = prepared.instancePath
       if (selectedInstance.value !== targetInstance) selectedInstance.value = targetInstance

@@ -526,7 +526,10 @@ export class TogetherPeer {
       this.options.onLan(this, { port: existing.port, motd })
       return
     }
-    const server = await this.options.localNetwork.listen(originalPort)
+    // The advertised port belongs to the remote machine and may already be in
+    // use locally (for example, two clients on one host). Ask the OS for a free
+    // loopback port and hand that actual port to the local Minecraft client.
+    const server = await this.options.localNetwork.listen(0, true)
     if (this.closed) {
       server.close()
       return

@@ -349,8 +349,12 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
 
   async prepareRoomClient(roomId: string, instancePath?: string): Promise<{ instancePath: string }> {
     await this.initialize()
-    const pack = this.store.latestPack(roomId)
-    if (!pack) throw new Error('pack_not_published')
+    let pack = this.store.latestPack(roomId)
+    if (!pack) {
+      // Guests never publish locally. Fetch the owner-signed manifest from the
+      // authenticated host, verify it against the room digest, and persist it.
+      pack = this.store.adoptPackManifest(roomId, await this.fetchSharedPack(roomId))
+    }
     verifyPack(pack)
     const instanceService = await this.app.registry.getOrCreate(InstanceService)
     let instance = instancePath
@@ -430,6 +434,21 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     const manifest = this.sharedManifest(roomId)
     if (manifest) for (const session of this.sessions.list(roomId)) session.manual.share(manifest)
     return mapPack(pack)
+  }
+
+  private async fetchSharedPack(roomId: string): Promise<SignedPackManifest> {
+    const session = this.roomSession(roomId)
+    if (!session) throw new Error('session_not_started')
+    const room = this.store.getRoom(roomId)
+    await withTimeout(session.manual.auth, 30_000, 'session_not_authenticated')
+    const shared = await withTimeout(session.manual.fetchShare(), 30_000, 'pack_share_timeout')
+    const signed = (shared as unknown as { freesPack?: SignedPackManifest } | undefined)?.freesPack
+    if (!signed) throw new Error('pack_share_missing')
+    verifyPack(signed)
+    if (signed.ownerPublicKey !== room.manifest.ownerPublicKey) throw new Error('pack_owner_mismatch')
+    if (packDigest(signed) !== room.manifest.packDigest) throw new Error('pack_digest_mismatch')
+    if (signed.roomId !== roomId) throw new Error('pack_room_mismatch')
+    return signed
   }
 
   async syncPackFromPeer(roomId: string, instancePath: string): Promise<FreesCraftPackDiff> {

@@ -339,15 +339,17 @@ async function runAnswer(args: Args) {
     // Send a real Minecraft login-start through the host's login-name gateway.
     // The echo upstream returns the exact bytes, so a mismatch in the gateway
     // parser or a rejected name fails the round trip.
-    const payload = buildLoginAttempt('localhost', port, identity.gameName)
-    const echoed = await roundTrip('127.0.0.1', port, payload, 15_000)
+    // The guest's local proxy is OS-assigned; connect to the announced port,
+    // not to the remote host's original port.
+    const payload = buildLoginAttempt('localhost', lan.port, identity.gameName)
+    const echoed = await roundTrip('127.0.0.1', lan.port, payload, 15_000)
     if (!echoed.equals(payload)) {
       throw new Error(`roundtrip_mismatch:got=${echoed.toString('hex')}:want=${payload.toString('hex')}`)
     }
     logger.emit({
       level: 'info',
       event: 'probe.roundtrip_ok',
-      data: { bytes: payload.byteLength, port },
+      data: { bytes: payload.byteLength, port: lan.port },
     })
     writeAtomic(join(exchange, 'client.done'), JSON.stringify({ ok: true, bytes: payload.byteLength }))
 

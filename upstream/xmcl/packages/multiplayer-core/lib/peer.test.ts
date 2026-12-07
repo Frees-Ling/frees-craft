@@ -88,6 +88,7 @@ describe('Together peer negotiation', () => {
       onConnection: vi.fn(),
     }
     const onMinecraftBridge = vi.fn()
+    const onLan = vi.fn()
     const listening = Promise.withResolvers<LocalServer>()
     const listen = vi.fn(() => listening.promise)
     const peer = new TogetherPeer({
@@ -107,7 +108,7 @@ describe('Together peer negotiation', () => {
       onDescription: vi.fn(),
       onIdentity: vi.fn(),
       onShare: vi.fn(),
-      onLan: vi.fn(),
+      onLan,
       onState: vi.fn(),
       onPing: vi.fn(),
       onClosed: vi.fn(),
@@ -131,6 +132,10 @@ describe('Together peer negotiation', () => {
     metadata.onmessage?.(message)
     await Promise.resolve()
 
+    // A remote port is not guaranteed to be free locally. The proxy binds an
+    // OS-assigned loopback port and reports that actual port to the client.
+    expect(listen).toHaveBeenCalledWith(0, true)
+    expect(onLan).toHaveBeenCalledWith(expect.anything(), { port: server.port, motd: 'Server' })
     expect(listen).toHaveBeenCalledOnce()
     expect(onMinecraftBridge.mock.calls).toEqual([
       [expect.any(String), 'started', undefined],

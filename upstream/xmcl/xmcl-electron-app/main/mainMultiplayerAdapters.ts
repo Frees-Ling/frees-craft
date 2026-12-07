@@ -311,7 +311,11 @@ async function listen(server: Server, requestedPort: number, localOnly: boolean)
       server.once('listening', onListening)
       server.listen({ host: localOnly ? '127.0.0.1' : '0.0.0.0', port, exclusive: true })
     })
-    if (listening) return port
+    if (listening) {
+      // With port 0 the kernel picks the port; report the assigned port, not 0.
+      const address = server.address()
+      return typeof address === 'object' && address ? address.port : port
+    }
   }
   throw new Error('multiplayer_local_network_no_available_port')
 }

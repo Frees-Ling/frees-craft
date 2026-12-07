@@ -65,6 +65,22 @@ describe('local room store', () => {
     expect(guest.listRooms().rooms).toHaveLength(0)
   })
 
+  it('lets a guest adopt only the owner pack bound to the room digest', () => {
+    const owner = new FreesCraftStore(tempDir())
+    const guest = new FreesCraftStore(tempDir())
+    const room = owner.createOwnedRoom({ name: '整合包世界', authMode: 'offline-private' })
+    const pack = owner.publishPack(room.manifest.roomId, { minecraft: '1.20.1', loader: { name: 'vanilla', version: '1.20.1' } }, [
+      { path: 'mods/a.jar', sha256: 'a'.repeat(64), bytes: 1, side: 'both' },
+    ])
+    const invite = owner.createRoomInvite(room.manifest.roomId)
+    guest.joinWithInvite(invite.code)
+    expect(guest.latestPack(room.manifest.roomId)).toBeUndefined()
+
+    expect(guest.adoptPackManifest(room.manifest.roomId, pack).revision).toBe(1)
+    expect(guest.latestPack(room.manifest.roomId)?.files).toEqual(pack.files)
+    expect(() => guest.adoptPackManifest(room.manifest.roomId, { ...pack, revision: 2 })).toThrow()
+  })
+
   it('revokes an invite and a joined member through the owner store', () => {
     const owner = new FreesCraftStore(tempDir())
     const guest = new FreesCraftStore(tempDir())

@@ -433,6 +433,24 @@ export class FreesCraftStore {
     return this.loadRoom(roomId).state.packSource
   }
 
+  /**
+   * A guest persists the owner-signed pack manifest fetched over an
+   * authenticated peer channel. It must be the exact digest bound into the
+   * current room manifest; only then can the local pack transaction verify and
+   * install files without trusting the transport.
+   */
+  adoptPackManifest(roomId: string, manifest: SignedPackManifest): SignedPackManifest {
+    const room = this.loadRoom(roomId)
+    verifyPack(manifest)
+    if (manifest.roomId !== roomId) throw new Error('pack_room_mismatch')
+    if (manifest.ownerPublicKey !== room.manifest.ownerPublicKey) throw new Error('pack_owner_mismatch')
+    if (packDigest(manifest) !== room.manifest.packDigest) throw new Error('pack_digest_mismatch')
+    const dir = join(this.roomDir(roomId), 'packs')
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    writeJsonAtomic(join(dir, `${String(manifest.revision).padStart(6, '0')}.json`), manifest)
+    return manifest
+  }
+
   joinWithInvite(code: string): { room: StoredRoom; member: RoomMember; provisional: boolean } {
     const identity = this.getIdentity()
     const invite = decodeInvite(code)

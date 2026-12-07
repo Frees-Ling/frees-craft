@@ -72,6 +72,42 @@
   grid-template-columns: var(--sidebar-w-collapsed) minmax(0, 1fr);
 }
 
+/* Manual collapse must hide labels exactly like the narrow responsive layout;
+   otherwise the 64px rail clips text instead of collapsing it. */
+.ui-shell.collapsed .ui-sidebar {
+  padding-inline: 6px;
+}
+
+.ui-shell.collapsed .ui-sidebar-head {
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0 10px;
+}
+
+.ui-shell.collapsed .ui-sidebar-head .brand-text,
+.ui-shell.collapsed .ui-nav-label,
+.ui-shell.collapsed .ui-nav-item > span:not(.fc-icon),
+.ui-shell.collapsed .ui-profile-text,
+.ui-shell.collapsed .ui-version {
+  display: none;
+}
+
+.ui-shell.collapsed .ui-nav-item {
+  justify-content: center;
+  padding: 0;
+}
+
+.ui-shell.collapsed .ui-profile {
+  justify-content: center;
+  padding: 6px 0;
+}
+
+/* The head button uses an inline auto margin for the expanded row. */
+.ui-shell.collapsed .ui-sidebar-head .ui-icon-btn {
+  margin-left: 0 !important;
+}
+
 .ui-sidebar {
   min-height: 0;
   display: flex;
@@ -380,10 +416,18 @@
 @media (max-width: 760px) {
   .ui-shell { grid-template-columns: var(--sidebar-w-collapsed) minmax(0, 1fr); }
   .ui-sidebar { padding: 12px 6px; }
+  .ui-sidebar-head {
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 0 10px;
+  }
   .ui-sidebar-head .brand-text,
   .ui-nav-label,
-  .ui-nav-item > span,
+  .ui-nav-item > span:not(.fc-icon),
   .ui-profile-text,
   .ui-version { display: none; }
   .ui-nav-item { justify-content: center; padding: 0; }
+  .ui-profile { justify-content: center; padding: 6px 0; }
+  .ui-sidebar-head .ui-icon-btn { margin-left: 0 !important; }
 }

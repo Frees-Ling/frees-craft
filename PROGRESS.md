@@ -1,76 +1,64 @@
 # PROGRESS — 唯一当前恢复点
 
 - 项目状态：ACTIVE
-- 当前规范：V1.8.3（EXTREME BUGFIX / PLAYABLE_MULTIPLAYER）
-- 软件版本：`0.1.0-alpha.15`（VERSION 权威；alpha.15 已公开）
-- 时间：2026-12-07，Asia/Shanghai
+- 当前规范：V1.8.4（最终实际可玩修复；延续 V1.8.3）
+- 软件版本：`0.1.0-alpha.16`（VERSION 权威；alpha.15 已公开）
+- 时间：2026-12-08，Asia/Shanghai
 - 仓库：https://github.com/Frees-Ling/frees-craft，PUBLIC，main
-- 已公开版本：alpha.12、alpha.13、alpha.14、alpha.15；本批 P0 修复随 alpha.15 发布
+- 已公开版本：alpha.12、alpha.13、alpha.14、alpha.15；alpha.16 本批推送后自动发行
 
-## P0 实际复现与修复
+## alpha.16 P0 状态
 
-### P0-1 macOS 闪退 / 页面启动失败 — 根因已修复并真实验证
+### P0-1 侧边栏折叠 — VERIFIED
 
-- 真实触发：打开游戏库后页面显示“启动失败 · AnyVersionPredicate is not defined”，渲染进程消失/空白；这是用户感知的闪退。
-- 根因：生产渲染器打包产物中 `class AnyVersionPredicate` 被消除，仅剩 `new AnyVersionPredicate`（semver 通配范围）。
-- 修复：`packages/semver/range.ts` 改用模块常量，移除静态自实例；新增 `tools/release/check-renderer-globals.mjs` 在 CI/发行前检查悬空类引用；新增根测试。
-- 真实验证：重新构建 alpha.14 arm64 应用后，游戏库正常渲染 4 个实例；Java 17 arm64、`-XstartOnFirstThread` 参数正确。
+- 根因：`.ui-shell.collapsed` 只改 64px 宽，隐藏文字规则只在 `max-width:760px`。
+- 修复：手动折叠与窄屏共用同一套隐藏/居中规则；隐藏品牌、分组、导航文字、账户文字和版本；图标保留并居中；头部改为纵向居中，展开按钮保留。
+- 修正 `.ui-nav-item > span` 误伤 `FcIcon` 的问题（改为 `span:not(.fc-icon)`）。
+- 真实 Electron 验证：1200px 窗口、1470×923 全屏、700px 视口；折叠 64px 无文字、图标/按钮居中、无横向溢出；展开恢复 212px 与完整文字；折叠状态持久化。
 
-### P0-2 原版 Minecraft 无法启动 — 已真实进入主菜单
+### P0-2 本机双客户端代理端口 — VERIFIED（同机）；跨公网未验证
 
-- Minecraft 1.20.1 原版从真实 Electron 启动，真实 JVM 进程运行，日志到达资源加载与主菜单（窗口可见）。
-- 启动失败的首要原因同 P0-1（实例页/首页崩溃）；修复后启动链正常。
-- 新增 Java 自动准备：缺少兼容 Java 时按元数据选择供应商/主版本/架构并调用现有 VersionInstallService；手动指定的不兼容 Java 仍明确报错。
+- 根因：guest 代理绑定 host 广告的网关端口；同机时该端口已被 host 网关占用。
+- 修复：`TogetherPeer` 代理改为 `listen(0, true)`（系统动态分配 + 仅 127.0.0.1）；生产 LocalNetwork 返回内核实际端口；DataChannel 仍用远端原始端口标识。
+- 真实验证：Fabric 服务端 `127.0.0.1:60944`；房主网关 60967/60968；游客动态代理 60969，端口互不冲突。房主与 `Frees_5d22` 均真实 `joined the game`。
+- 双机/公网验收仍需第二台设备；不得把同机结果等同于跨公网。
 
-### P0-3 整合包导入后无法启动 — 已真实进入主菜单
+### P0-3 用户真实整合包 — BLOCKED（缺少路径）
 
-- 已导入的 Fabric 0.16.14 整合包实例（Frees Test Pack-1.0.0）真实启动，JVM 加载 Fabric/Sodium 等并到达主菜单。
-- 用户真实大型整合包路径尚未提供/未在本机确认；未修改任何用户整合包或存档。
-- 内存/模组冲突仍需要用户实际整合包做专项验收。
+- 本轮未收到用户真实大型整合包路径；Downloads 仅有此前的小型 Fabric 测试包。
+- 已用该测试包完成导入、识别、Fabric 0.16.14、Java、同步、服务端与进入世界，但不能替代用户真实包验收。
+- 需要用户明确路径及独立副本后继续；不得修改原始包/存档。
 
-### P0-4 房主看不到成员 — **双客户端真实验证通过**
+### P0-4 真实升级 — 未执行（用户要求停止测试，直接发布）
 
-- 已认证加入后，房主（owner）将 `authorizePeer` 验证通过的新成员写入签名 manifest（`store.addMember`），revision 增加并持久化。
-- 通过已认证 P2P 共享 `freesRoom` 清单；游客重试拉取并 `adoptRoomManifest`（拒绝降级/不同 owner/被撤销设备），随后刷新。
-- 房间页订阅 `rooms[].revision` 与会话状态，成员/会话变化自动 `load()`，无需退出重进。
-- 单元测试：store 增加“游客采纳新成员清单、拒绝旧 revision/其他 owner”用例。
-- 真实验证：使用 `XMCL_E2E_APP_DATA` + 独立 user-data-dir 启动第二个隔离身份的客户端。生成邀请、加入、交换 Offer/Answer 后，双方会话均为 `authorized`；房主成员表由 1 人实时变为 2 人并列出 `Frees_5d22`，游客本地清单同步为相同 revision；无需重启页面。
-- 邀请被标记为已消费；重复使用会被签名 manifest 拒绝。
-- 仍未在第二台物理设备跨公网验证。
+- 已下载公开 alpha.15 darwin-arm64 安装包并解压为独立测试应用。
+- 用户在本轮要求“不要测试了，直接全部发布收尾”，因此未执行 alpha.15→alpha.16 的客户端升级动作；不得标记 VERIFIED。
+- 后续可从该独立 alpha.15 应用继续：检查更新、下载、验签/SHA-256、手动确认安装并核对数据。
 
-### P0-5 房间实际可玩 — PARTIAL（服务端真实就绪，跨设备入口待第二台机器）
+### P0-5 最终发行 — 进行中
 
-- 修复发布整合包读取错误字段：Fabric 实例曾被发布成 vanilla。现在按 `runtime` 发布，服务端与客户端校验一致。
-- 持久化房间整合包源实例；重启后房主页自动选中该实例，不再错误绑定游戏库第一个实例。
-- 游客无兼容实例时自动创建房间专属实例、安装对应加载器并同步缺失文件（复用 packTransaction）。
-- 真实验证：Fabric 0.16.14 服务端安装并输出 `Done (8.818s)!`，房主真实客户端加入世界（`Frees_6602 joined the game`）。
-- 本机双客户端入口仍受 TCP 代理端口冲突限制（同一 127.0.0.1）；跨设备真实入口需要第二台机器，未伪造成功。
+- 修复已通过针对性测试与真实双客户端联机；待完整类型检查/测试后推送 alpha.16，由现有 Actions 自动 Draft→公开。
 
-### P0-6 macOS x64 原生模块 — 构建已修复
+## 本批新增修复（alpha.16）
 
-- 发现已安装 x64 应用内 `node_datachannel.node` 为 arm64，运行时报 incompatible architecture；这也会导致联机/房间功能异常。
-- `BUILD_ARCH` 限制目标架构；release 矩阵改为 macOS arm64 原生、macOS x64 原生 Intel 服务器、Linux x64/ARM64 原生服务器，并断言 runner 架构。本地 arm64 单架构构建 23 秒完成，产物只含 arm64。
-
-## 当前验证证据
-
-- 真实 Electron（macOS ARM64 本地构建，与 alpha.15 同代码）：游戏库、原版 1.20.1、Fabric 实例、导入整合包实例均到达 Minecraft 主菜单；双客户端房间测试后服务端正常保存全维度，测试 JVM 与 Electron 进程已停止。
-- 三处类型检查通过；根 `tsc`/测试通过；渲染器校验守卫通过（39 chunks）。
-- alpha.15 已由提交 `094fa2e` 触发自动 Release 并公开（2026-12-07T14:20:11Z）：8 个平台产物 + SHA256SUMS + update-manifest.json/.sig；下载的清单内嵌签名验签通过（`update manifest OK: 0.1.0-alpha.15 (8 assets)`），五个关键产物匿名 HEAD 均返回 200。未覆盖 alpha.12–alpha.14。
+- 房间整合包排除 `instance.json`（XMCL 会改写 path/playtime/lastAccessDate）；旧签名清单中的该条目在 diff 中忽略，避免永久 `pack_not_ready` 和覆盖对端本地路径。
+- 游客本地没有 pack 清单时，从已认证主机获取 owner 签名清单，校验 roomId/owner/packDigest 后持久化（`adoptPackManifest`），再创建/安装房间实例并同步。
+- 游客没有预选实例时也允许进入世界（由 `prepareRoomClient` 自动创建）。
+- 测试：packTransaction 旧清单兼容、store 游客清单采纳/拒绝篡改、peer 动态端口、生产 LocalNetwork 动态端口。
 
 ## 剩余与阻塞
 
-- 用户真实大型整合包：需要明确路径或由用户在 UI 指定；未获取前不能宣称该整合包可玩。
-- 双机真实联机 / 游客进入同一世界：需要有第二台真实设备。本机双客户端已验证成员登记/实时列表/房主进服与服务端保存；本机游客入口受同一 127.0.0.1 TCP 代理端口冲突限制，标记 PARTIAL。
-- Windows/Linux 实机安装、运行与升级：未验证。
-- 客户端真实下载/安装 alpha.15 的完整升级动作本轮未重跑；更新清单、签名、平台资产选择与安装安全锁由代码/单测覆盖。
-- 安全评审（自动）对 `094fa2e` 的两条 MEDIUM 已人工核查：`applyAnswer` 的兜底仅选择本地待答房主会话，随后必须通过签名 `authorizePeer`（房间绑定、成员/邀请、设备密钥、游戏名）才标记 authorized，未授权会关闭会话，非认证绕过；实例名路径由 `InstanceService.getCandidatePath` 的 `filenamify` 限制在 instances 目录内，未采用评审中的额外过滤但不构成路径穿越。
+- 用户真实大型整合包路径（P0-3）。
+- 第二台真实设备/跨公网（P0-2、成员实时同步）。
+- Windows/Linux 实机安装、启动与升级；macOS x64 真实 Intel 运行。
+- alpha.16 自动发行与 alpha.15→alpha.16 真实升级验证。
 
 ## 下一条任务
 
-1. 由用户提供真实大型整合包路径，完成导入→启动→进入临时世界验收。
-2. 有第二台设备时完成跨设备邀请加入、游客自动准备整合包并进入同一世界；本机限制不得伪造为 VERIFIED。
-3. 在 Windows/Linux 实机验证安装、启动与升级；macOS x64 需在真实 Intel 机器复验原生模块。
-4. 下批修改前先检查本恢复点，并保持零服务器运维约束与既有签名密钥。
+1. 推送 alpha.16，等待自动 Release，验证公开产物与签名。
+2. 用公开 alpha.15 客户端完成真实升级验证并记录数据保留证据。
+3. 用户提供真实整合包路径后完成 P0-3。
+4. 有第二设备时完成跨设备验收。
 
 # 历史记录（只作当时证据；旧恢复命令与仓库可见性不再适用）
 

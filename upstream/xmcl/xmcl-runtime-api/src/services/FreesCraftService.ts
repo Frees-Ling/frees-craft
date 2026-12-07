@@ -420,6 +420,8 @@ export interface FreesCraftService {
     loader: { name: 'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt' | 'optifine'; version?: string },
   ): Promise<string>
   getInstanceLoaderVersions(minecraft: string, loader: 'fabric' | 'forge' | 'neoforge' | 'quilt' | 'optifine'): Promise<string[]>
+  /** Change or remove a loader on an existing instance. Pass name 'vanilla' to remove the loader. */
+  updateInstanceLoader(instancePath: string, loader: { name: 'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt' | 'optifine'; version?: string }): Promise<void>
   searchMods(query: string, instancePath: string, limit?: number): Promise<FreesCraftModHit[]>
   installMod(instancePath: string, projectId: string): Promise<string[]>
   searchMarket(

@@ -43,6 +43,7 @@
           <button class="ui-btn secondary" @click="openDirectory">打开游戏目录</button>
           <button class="ui-btn secondary" @click="repair">校验游戏文件</button>
           <button class="ui-btn secondary" @click="exportPack">导出为 MRPACK</button>
+          <button class="ui-btn secondary" @click="loaderOpen = true">更换加载器</button>
         </div>
       </div>
     </section>
@@ -88,6 +89,49 @@
         <div class="ui-dialog-actions">
           <button class="ui-btn secondary" @click="deleteOpen = false">取消</button>
           <button class="ui-btn danger" style="border-color: var(--danger)" @click="removeInstance">删除实例</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="loaderOpen" class="ui-overlay" @click.self="loaderOpen = false">
+      <div class="ui-dialog" role="dialog" aria-modal="true" aria-labelledby="loader-dialog-title">
+        <div class="ui-dialog-head">
+          <div>
+            <h2 id="loader-dialog-title">更换加载器</h2>
+            <p>当前：{{ loaderName }}。更换后将重新安装加载器文件；mods 目录内容不会自动清除，请手动检查兼容性。</p>
+          </div>
+          <button class="ui-icon-btn" aria-label="关闭" @click="loaderOpen = false">✕</button>
+        </div>
+        <div class="ui-dialog-body">
+          <div class="ui-field">
+            <label for="loader-select">加载器</label>
+            <select id="loader-select" v-model="loaderChoice" class="ui-select" @change="loaderVersion = ''">
+              <option value="vanilla">原版（移除加载器）</option>
+              <option value="fabric">Fabric</option>
+              <option value="forge">Forge</option>
+              <option value="neoforge">NeoForge</option>
+              <option value="quilt">Quilt</option>
+              <option value="optifine">OptiFine</option>
+            </select>
+          </div>
+          <div v-if="loaderChoice !== 'vanilla'" class="ui-field">
+            <label for="loader-version-select">版本</label>
+            <select id="loader-version-select" v-model="loaderVersion" class="ui-select">
+              <option value="">选择版本…</option>
+              <option v-for="v in loaderVersions" :key="v" :value="v">{{ v }}</option>
+            </select>
+          </div>
+          <p v-if="loaderError" class="ui-error">{{ loaderError }}</p>
+        </div>
+        <div class="ui-dialog-actions">
+          <button class="ui-btn secondary" @click="loaderOpen = false">取消</button>
+          <button
+            class="ui-btn primary"
+            :disabled="loaderBusy || (loaderChoice !== 'vanilla' && !loaderVersion)"
+            @click="applyLoaderChange"
+          >
+            {{ loaderBusy ? '安装中…' : '确认更换' }}
+          </button>
         </div>
       </div>
     </div>
@@ -152,6 +196,46 @@ const menuOpen = ref(false)
 const error = ref('')
 const message = ref('')
 const deleteOpen = ref(false)
+const loaderOpen = ref(false)
+const loaderChoice = ref<'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt' | 'optifine'>('fabric')
+const loaderVersion = ref('')
+const loaderVersions = ref<string[]>([])
+const loaderBusy = ref(false)
+const loaderError = ref('')
+
+watch([loaderOpen, loaderChoice], async ([open]) => {
+  if (!open) return
+  loaderError.value = ''
+  loaderVersions.value = []
+  loaderVersion.value = ''
+  if (loaderChoice.value === 'vanilla') return
+  const minecraft = instance.value?.runtime?.minecraft
+  if (!minecraft) return
+  try {
+    loaderVersions.value = await frees.getInstanceLoaderVersions(minecraft, loaderChoice.value as any)
+    if (loaderVersions.value[0]) loaderVersion.value = loaderVersions.value[0]
+  } catch (e: any) {
+    loaderError.value = e?.message ?? String(e)
+  }
+})
+
+async function applyLoaderChange() {
+  if (!instance.value) return
+  loaderBusy.value = true
+  loaderError.value = ''
+  try {
+    await frees.updateInstanceLoader(instance.value.path, {
+      name: loaderChoice.value,
+      version: loaderChoice.value === 'vanilla' ? undefined : loaderVersion.value,
+    })
+    loaderOpen.value = false
+    message.value = `加载器已更换为 ${loaderChoice.value === 'vanilla' ? '原版' : `${loaderChoice.value} ${loaderVersion.value}`}。`
+  } catch (e: any) {
+    loaderError.value = e?.message ?? String(e)
+  } finally {
+    loaderBusy.value = false
+  }
+}
 const logNames = ref<string[]>([])
 const logName = ref('latest.log')
 const logContent = ref('')

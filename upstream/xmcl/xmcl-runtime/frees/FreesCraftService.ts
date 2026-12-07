@@ -668,6 +668,36 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     return installed
   }
 
+  async updateInstanceLoader(
+    instancePath: string,
+    loader: { name: 'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt' | 'optifine'; version?: string },
+  ): Promise<void> {
+    await this.initialize()
+    await this.assertInstance(instancePath)
+    if (!['vanilla', 'fabric', 'forge', 'neoforge', 'quilt', 'optifine'].includes(loader.name)) throw new Error('loader_invalid')
+    const loaderVersion = (loader.version ?? '').trim()
+    if (loader.name !== 'vanilla' && !/^[0-9A-Za-z._+-]{1,64}$/.test(loaderVersion)) throw new Error('loader_version_invalid')
+    const instanceService = await this.app.registry.getOrCreate(InstanceService)
+    const state = await instanceService.getSharedInstancesState()
+    const instance = state.instances.find(candidate => resolve(candidate.path) === resolve(instancePath))
+    if (!instance) throw new Error('instance_not_found')
+    if (loader.name !== 'vanilla' && !(await this.getInstanceLoaderVersions(instance.runtime.minecraft, loader.name as any)).includes(loaderVersion)) throw new Error('loader_version_incompatible')
+    const runtime: any = { minecraft: instance.runtime.minecraft }
+    if (loader.name === 'fabric') runtime.fabricLoader = loaderVersion
+    if (loader.name === 'forge') runtime.forge = loaderVersion
+    if (loader.name === 'neoforge') runtime.neoForged = loaderVersion
+    if (loader.name === 'quilt') runtime.quiltLoader = loaderVersion
+    if (loader.name === 'optifine') runtime.optifine = loaderVersion
+    await instanceService.editInstance({ instancePath, runtime })
+    const installService = await this.app.registry.getOrCreate(VersionInstallService)
+    await installService.install({
+      type: 'instance',
+      instancePath,
+      runtime,
+      selectedVersion: loader.name === 'vanilla' ? instance.runtime.minecraft : '',
+    })
+  }
+
   async importModpack(filePath: string): Promise<{ instancePath: string }> {
     await this.initialize()
     const resolved = resolve(filePath)

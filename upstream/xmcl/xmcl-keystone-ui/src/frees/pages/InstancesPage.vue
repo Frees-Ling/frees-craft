@@ -56,6 +56,7 @@
         </div>
         <div class="game-status">
           <span class="ui-chip" :class="instance.lastPlayedDate ? 'plain' : 'brand'">{{ instance.lastPlayedDate ? relativeTime(instance.lastPlayedDate) : '尚未游玩' }}</span>
+          <span v-if="instance.playtime" class="ui-dim">{{ formatPlaytime(instance.playtime) }}</span>
           <span class="ui-dim">{{ instance.maxMemory ? `${instance.maxMemory} MB` : '自动内存' }}</span>
         </div>
         <button class="ui-btn secondary full" :disabled="busyPath === instance.path" @click.stop="launch(instance)">
@@ -253,6 +254,14 @@ function relativeTime(value: number) {
   if (delta < 3_600_000) return `${Math.floor(delta / 60_000)} 分钟前`
   if (delta < 86_400_000) return `${Math.floor(delta / 3_600_000)} 小时前`
   return `${Math.floor(delta / 86_400_000)} 天前`
+}
+
+function formatPlaytime(ms: number) {
+  const h = Math.floor(ms / 3_600_000)
+  const m = Math.floor((ms % 3_600_000) / 60_000)
+  if (h > 0) return `${h} 小时 ${m} 分`
+  if (m > 0) return `${m} 分钟`
+  return '< 1 分钟'
 }
 
 async function refresh() {

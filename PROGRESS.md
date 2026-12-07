@@ -2,10 +2,10 @@
 
 - 项目状态：ACTIVE
 - 当前规范：V1.8.3（EXTREME BUGFIX / PLAYABLE_MULTIPLAYER）
-- 软件版本：`0.1.0-alpha.15`（VERSION 权威；alpha.14 已公开）
+- 软件版本：`0.1.0-alpha.15`（VERSION 权威；alpha.15 已公开）
 - 时间：2026-12-07，Asia/Shanghai
 - 仓库：https://github.com/Frees-Ling/frees-craft，PUBLIC，main
-- 已公开版本：alpha.12、alpha.13、alpha.14；本批修复目标 alpha.15
+- 已公开版本：alpha.12、alpha.13、alpha.14、alpha.15；本批 P0 修复随 alpha.15 发布
 
 ## P0 实际复现与修复
 
@@ -53,22 +53,24 @@
 
 ## 当前验证证据
 
-- 真实 Electron（macOS ARM64 alpha.14 本地构建）：游戏库、原版 1.20.1、Fabric 实例、导入整合包实例均到达 Minecraft 主菜单；测试进程已正常停止。
+- 真实 Electron（macOS ARM64 本地构建，与 alpha.15 同代码）：游戏库、原版 1.20.1、Fabric 实例、导入整合包实例均到达 Minecraft 主菜单；双客户端房间测试后服务端正常保存全维度，测试 JVM 与 Electron 进程已停止。
 - 三处类型检查通过；根 `tsc`/测试通过；渲染器校验守卫通过（39 chunks）。
-- alpha.13 已由自动流水线公开（含原生架构构建与真实更新说明）。
+- alpha.15 已由提交 `094fa2e` 触发自动 Release 并公开（2026-12-07T14:20:11Z）：8 个平台产物 + SHA256SUMS + update-manifest.json/.sig；下载的清单内嵌签名验签通过（`update manifest OK: 0.1.0-alpha.15 (8 assets)`），五个关键产物匿名 HEAD 均返回 200。未覆盖 alpha.12–alpha.14。
 
 ## 剩余与阻塞
 
 - 用户真实大型整合包：需要明确路径或由用户在 UI 指定；未获取前不能宣称该整合包可玩。
-- 双机真实联机 / 成员列表双向可见：需要第二台真实设备或独立应用数据身份；当前共享 app data 限制本机模拟。
-- Windows/Linux 实机安装与升级：未验证。
-- alpha.14 需推送触发自动发行并验证真实公开下载；不覆盖 alpha.13。
+- 双机真实联机 / 游客进入同一世界：需要有第二台真实设备。本机双客户端已验证成员登记/实时列表/房主进服与服务端保存；本机游客入口受同一 127.0.0.1 TCP 代理端口冲突限制，标记 PARTIAL。
+- Windows/Linux 实机安装、运行与升级：未验证。
+- 客户端真实下载/安装 alpha.15 的完整升级动作本轮未重跑；更新清单、签名、平台资产选择与安装安全锁由代码/单测覆盖。
+- 安全评审（自动）对 `094fa2e` 的两条 MEDIUM 已人工核查：`applyAnswer` 的兜底仅选择本地待答房主会话，随后必须通过签名 `authorizePeer`（房间绑定、成员/邀请、设备密钥、游戏名）才标记 authorized，未授权会关闭会话，非认证绕过；实例名路径由 `InstanceService.getCandidatePath` 的 `filenamify` 限制在 instances 目录内，未采用评审中的额外过滤但不构成路径穿越。
 
 ## 下一条任务
 
-1. 提交并推送 alpha.14，等待自动 Release；验证匿名下载与更新清单。
-2. 使用用户真实整合包路径完成导入→启动→进入临时世界验收。
-3. 有第二设备时完成成员登记/实时列表/进入同一世界的双机验收。
+1. 由用户提供真实大型整合包路径，完成导入→启动→进入临时世界验收。
+2. 有第二台设备时完成跨设备邀请加入、游客自动准备整合包并进入同一世界；本机限制不得伪造为 VERIFIED。
+3. 在 Windows/Linux 实机验证安装、启动与升级；macOS x64 需在真实 Intel 机器复验原生模块。
+4. 下批修改前先检查本恢复点，并保持零服务器运维约束与既有签名密钥。
 
 # 历史记录（只作当时证据；旧恢复命令与仓库可见性不再适用）
 

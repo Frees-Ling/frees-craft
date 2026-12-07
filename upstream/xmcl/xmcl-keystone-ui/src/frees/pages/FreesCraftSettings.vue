@@ -2,7 +2,7 @@
   <div>
     <div class="ui-page-head">
       <div>
-        <h1>设置</h1>
+        <h1>设置</h1><router-link class="ui-btn secondary" to="/settings/game">默认游戏设置</router-link>
         <p>外观、玩家身份、下载与软件更新。</p>
       </div>
     </div>

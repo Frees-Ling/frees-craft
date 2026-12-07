@@ -3,6 +3,16 @@
 All notable changes to the Frees Craft launcher are recorded here. Development
 specification versions (V1.x) are not application versions.
 
+## 0.1.0-alpha.8 — 2026-12-07
+
+- Running Games page tracks each launcher-managed client by events, with
+  separate normal/forced stop confirmations. Server processes are excluded;
+  runtime checks the expected launch ID before sending a stop signal.
+- Global game settings now expose memory mode/bounds, JVM and Minecraft
+  arguments, window/fullscreen, launcher visibility and log behavior. Instance
+  overrides continue to take priority; unrelated settings are preserved.
+- Confirmed alpha.7 Core CI and all Desktop checks passed on GitHub Actions.
+
 ## 0.1.0-alpha.7 — 2026-12-07
 
 - V1.7 takeover: one current recovery point, public-repository guidance and a

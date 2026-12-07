@@ -162,6 +162,7 @@ const navGroups = [
     items: [
       { path: '/', label: '首页', icon: 'home' },
       { path: '/instances', label: '游戏库', icon: 'monitor' },
+      { path: '/running', label: '运行中的游戏', icon: 'play' },
       { path: '/worlds', label: '私人世界', icon: 'users' },
     ],
   },

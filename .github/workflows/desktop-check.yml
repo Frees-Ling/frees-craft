@@ -42,7 +42,7 @@ jobs:
         run: |
           pnpm --prefix upstream/xmcl/xmcl-runtime-api check
           pnpm --prefix upstream/xmcl/xmcl-runtime check
-          pnpm --dir upstream/xmcl exec vitest run xmcl-runtime/frees xmcl-keystone-ui/src/frees/composables xmcl-runtime/instance/safeSaveExport.test.ts xmcl-runtime/instance/InstanceService.edit.test.ts xmcl-electron-app/main/pluginFreesCapabilities.test.ts xmcl-runtime/user/pluginOfficialUserApi.test.ts
+          pnpm --dir upstream/xmcl exec vitest run xmcl-runtime/frees xmcl-keystone-ui/src/frees/composables xmcl-runtime/instance/safeSaveExport.test.ts xmcl-runtime/instance/InstanceService.edit.test.ts xmcl-runtime/launch/LaunchService.stop.test.ts xmcl-electron-app/main/pluginFreesCapabilities.test.ts xmcl-runtime/user/pluginOfficialUserApi.test.ts
       - name: Renderer types and bundle
         if: matrix.scope == 'renderer'
         run: |

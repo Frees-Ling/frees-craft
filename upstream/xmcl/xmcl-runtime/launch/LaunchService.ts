@@ -725,8 +725,11 @@ export class LaunchService extends AbstractService implements ILaunchService {
     }
   }
 
-  async kill(pid: number, force?: boolean) {
+  async kill(pid: number, force?: boolean, expectedLaunchId?: string) {
     const process = this.processes[pid]
+    if (expectedLaunchId !== undefined && (!process || process.launchId !== expectedLaunchId || process.side !== 'client')) {
+      throw new Error('game_process_changed')
+    }
     if (process) {
       if (process.side === 'client') {
         if (force) {

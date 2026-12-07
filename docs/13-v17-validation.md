@@ -60,3 +60,15 @@ pnpm --dir upstream/xmcl exec vitest run \
 - Release 改为不可覆盖既有版本、版本预检、Alpha prerelease；macOS 使用官方表支持的 macos-15 ARM64 并在运行时断言架构。交叉产物仍待实机。
 - `gh secret list` 未发现 `FREES_UPDATE_SIGNING_KEY`；`gh release list` 为空。因此本批不发布无签名 Release，不生成替代信任密钥；代码推送与开发 CI 不受阻。
 - 软件签名 Secret、合法 Microsoft public-client 配置、第二台真实跨网络设备、Windows x64 实机仍为外部条件。所有剩余功能/验收见 FEATURE-MATRIX 与 PROGRESS。
+
+## alpha.8 增量：运行管理与全局默认
+
+- alpha.7 commit `69c97a23e7fe69c8a0eb14223bfbed907f240723` 已推送；[Core CI 47711105369](https://github.com/Frees-Ling/frees-craft/actions/runs/47711105369) 与 [Desktop checks 47711105314](https://github.com/Frees-Ling/frees-craft/actions/runs/47711105314) 全部 success，后者 Runtime/Renderer/Electron/秘密扫描均通过。
+- 运行管理页沿用 LaunchService 进程跟踪与事件，排除 server。停止操作核对 PID、launchId、实例路径，Runtime 原子核对预期 launchId 和 client side，再发送信号；不把结束客户端等同于安全保存单人世界。
+- 新增默认游戏设置通过 Settings.globalJavaSetting/globalInstanceSetting 真实写入；验证全表单后写入，保留表单外 Java/环境/高级配置，部分提交失败准确提示重新载入。实例独立覆盖优先。
+- 新增 3 files / 11 tests；合并既有安全增量为 16 files / 65 tests passed。覆盖初始进程查询与 ready/exit 事件竞争、过期进程拒绝、服务端拒绝、隐藏配置保留、参数和内存校验。
+- Runtime、Renderer、Electron 类型检查通过；Renderer build / verify-bundle 33 chunks 通过；新增 helper/UI scoped lint 0 warnings/errors。
+- 实际 Electron 全局日志默认开关：false→true→保存→页面重载仍为 true；原内存配置未变；再次保存恢复为原 false，临时 sessionStorage 基线已清理。
+- 实际先后从游戏库启动两个不同缓存原版 1.20.1 实例；PID 32223（Frees 1.20.11）、32471（Frees 1.20.1）同时就绪。通过页面确认结束 32223 后，32471 仍运行且页面保留一行；再通过页面结束 32471，最终列表为空。没有进入/改动世界，没有操作其他进程。
+- 单独的早期探测 PID 29971 也经该页面结束。第一次同一事件内连点两个启动请求被库页现有 busy 防重保护只执行一个，未将其计为双客户端实测；随后逐个启动才得到上述双客户端证据。
+- 临时截图：`/tmp/frees-craft-alpha8-running-two.png`、`running-one.png`、`global-settings.png`。未运行强制终止真机实验，force 的身份拒绝与页面确认由针对测试/代码检查覆盖。

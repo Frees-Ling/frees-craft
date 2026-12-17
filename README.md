@@ -1,6 +1,6 @@
 # Frees Craft
 
-状态：ACTIVE / V1.7 持续开发（2026-12-07）——Frees Craft 已使用独立 renderer 入口、路由与 UI，旧 XMCL 主界面已删除；D0-D2 核心能力、D3 整合包发布/差异、D4 快照与 D5 租约核心已实现。双网络、真实游戏会话、D4/D5 runtime UI 与正版在线仍未验收。证据见 `PROGRESS.md` 与 `docs/`。
+**开发中 · 0.1.0-alpha.17 候选版**（2026-12-17）。本批重点是安装续传、Java 选择、启动与日志、存档保护、模组和更新可靠性。候选版不等于已发布版本；跨设备联机、真实大型整合包及原生升级尚未完成验收。查看 [PCL 功能对照与验收步骤](docs/15-pcl2-acceptance.md) 和 [本轮验证记录](PROGRESS.md)。
 
 面向可信好友的 Minecraft Java 跨平台启动器二次开发工程。以 XMCL 为母体，目标是无需自建公网服务器、无需 Radmin VPN、无需公开大厅的私密联机；玩家电脑按需运行游戏服务端，持久化房间、统一整合包、版本化存档与授权迁移均以本地优先和 P2P 为原则。
 
@@ -11,6 +11,7 @@
 - 桌面开发：`cd upstream/xmcl && pnpm install`，然后同时运行：
   - `pnpm --prefix=xmcl-keystone-ui dev`
   - `pnpm --prefix=xmcl-electron-app dev`
+- 桌面回归：在根目录运行 `pnpm --dir upstream/xmcl run test:frees`，统一覆盖安装、启动、实例、房间同步、更新与界面状态。桌面测试使用合成数据、临时文件和回环服务；不要求真实账号。
 - 独立 renderer 入口是 `upstream/xmcl/xmcl-keystone-ui/src/frees/index.ts`；旧的 XMCL 主界面路由与页面已删除。
 - 进度与恢复点以 `PROGRESS.md` 为准；公开仓库 [Frees-Ling/frees-craft](https://github.com/Frees-Ling/frees-craft)。
 

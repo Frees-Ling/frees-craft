@@ -1,6 +1,19 @@
 # Frees Craft V1.8.4 功能资产与验收矩阵
 
-项目状态 **ACTIVE**；当前里程碑 **PLAYABLE_MULTIPLAYER（V1.8.4 P0 修复，ACTIVE/PARTIAL）**；延期项标注 `Current milestone: DEFERRED`，详见 `docs/ROADMAP-DEFERRED.md`，不参与当前里程碑完成率。调查日期：2026-12-07；本批软件版本 `0.1.0-alpha.16`。同批次新增功能由实现者在提交前更新对应行；该基线不替代 `VERSION`、`PROGRESS.md` 的当前恢复点。
+项目状态 **ACTIVE**；当前里程碑 **PLAYABLE_MULTIPLAYER（V1.8.4 P0 修复，ACTIVE/PARTIAL）**；延期项标注 `Current milestone: DEFERRED`，详见 `docs/ROADMAP-DEFERRED.md`，不参与当前里程碑完成率。调查日期：2026-12-17；本批软件版本 `0.1.0-alpha.17`。同批次新增功能由实现者在提交前更新对应行；该基线不替代 `VERSION`、`PROGRESS.md` 的当前恢复点。
+
+## alpha.17 主流程增量（2026-12-17）
+
+原有行保留历史验证范围，以下为本轮新增证据。参考 [PCL 对照](15-pcl2-acceptance.md)，最终测试结果见 [恢复点](../PROGRESS.md)。
+
+| 范围 | 状态及证据 | 尚待用户环境验证 |
+|---|---|---|
+| 下载和安装 | IMPLEMENTED：分段回退、短写、取消、镜像 profile 校验；file-transfer 与 installer 本地 HTTP/目录测试 | 真实镜像限速、断网与多加载器实装 |
+| Java 和启动 | IMPLEMENTED：固定路径检查、兼容版本选择、供应商回退、启动日志和输出上限；gameLaunchJava、LaunchService、InstallCoordinator | 真实 Microsoft 登录及启动不同版本 JVM |
+| 实例与整合包 | IMPLEMENTED：删除前迁移存档、导入临时目录、启停模组冲突回滚、整合包安装依赖；instance、backup、zip_manager、packInstall | 用户大型整合包和跨盘升级 |
+| 资源市场与界面 | IMPLEMENTED：按实例绑定结果、下载状态与渠道隔离；resourceScope、downloadCenter、updateNotice | 联网资源下载及切换完整操作 |
+| 私人世界 | IMPLEMENTED：私有目录大小写处理、事务完成后释放暂存文件、失败保留原件；packTransaction | 双机跨公网测试，不将回环视为公网 |
+| 启动器更新 | IMPLEMENTED：重启后重验签名、版本、平台与 SHA-256；FreesUpdateService、根签名测试 | Windows 安装程序、macOS 手动安装、真实跨版本升级 |
 
 ## 读法与证据边界
 

@@ -102,7 +102,7 @@ jobs:
           node tools/release/check-version.mjs
           pnpm --prefix upstream/xmcl/xmcl-runtime-api check
           pnpm --prefix upstream/xmcl/xmcl-runtime check
-          pnpm --dir upstream/xmcl exec vitest run xmcl-runtime/frees xmcl-keystone-ui/src/frees/composables xmcl-runtime/backup/autoBackupRetention.test.ts xmcl-runtime/instance/datapackToggle.test.ts xmcl-runtime/instance/safeSaveExport.test.ts xmcl-runtime/user/pluginOfficialUserApi.test.ts xmcl-electron-app/main/pluginFreesCapabilities.test.ts
+          pnpm --dir upstream/xmcl run test:frees
       - name: Renderer checks and build
         if: matrix.scope == 'renderer'
         run: |

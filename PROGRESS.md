@@ -2,10 +2,19 @@
 
 - 项目状态：ACTIVE
 - 当前规范：V1.8.4（最终实际可玩修复；延续 V1.8.3）
-- 软件版本：`0.1.0-alpha.16`（VERSION 权威；alpha.15 已公开）
-- 时间：2026-12-08，Asia/Shanghai
-- 仓库：https://github.com/Frees-Ling/frees-craft，PUBLIC，main
+- 软件版本：`0.1.0-alpha.17`（VERSION 权威；候选，未发布）
+- 时间：2026-12-17，Asia/Shanghai
+- 仓库：https://github.com/Frees-Ling/frees-craft，PUBLIC，fix/launcher-reliability-20261217
 - 已公开版本：alpha.12、alpha.13、alpha.14、alpha.15、alpha.16
+
+## alpha.17 主流程集成 — ACTIVE / PARTIAL
+
+基线 `81db23c`。按顺序：下载及安装 `c425031`、更新校验和本地服务 `d236a1b`、实例保护 `3f83708`、资源隔离 `9ee5698`、启动与跨模块集成 `cb3db0c`。旧里程碑验收记录保留，不代替新版验收。详细范围见 [功能矩阵](docs/FEATURE-MATRIX.md) 与 [对照检查](docs/15-pcl2-acceptance.md)。
+
+- 本机 Mac ARM64：根目录 `tsc --noEmit`、`vitest run` 21 文件 94 例通过；在 upstream/xmcl 用已安装的 Vitest 执行 `test:frees` 的完整参数，82 文件 663 例通过。合计 757 例，不重复计入分组回归。Node 26 提示 localStorage 实验性警告。
+- 桌面 API、runtime、Electron 主进程与 preload 分别执行 `tsc --noEmit`，UI `vue-tsc --noEmit` 通过。UI `vite build --emptyOutDir`、`node scripts/verify-bundle.mjs`、根工具 check-renderer-globals 通过，39 chunks，0 孤立引用；Electron `BUILD_TARGET=none tsx build.ts` 成功，无分发安装包。
+- 隔离 Electron 双中文实例运行：9 个 DOM 检查点通过，覆盖首页、安装筛选、实例、下载中心、资源切换、模组与宽屏等。启动等待在 IPC 侧模拟，真实点击跨页取消并检查请求 ID 和等待状态；不等同于实际启动游戏。隐藏窗口截图不稳定，不算视觉验收。之后去除全局房间 PID 误显示、关闭旧 XMCL 后台检查，重新编译通过。
+- 下一步：真实账号与 JVM、Windows 原生安装、macOS 签名和升级、跨设备房间及真实大包尚未验收。无 Release、无 tag。核对发布签名和平台 ABI 后再考虑发布。
 
 ## alpha.16 P0 状态
 

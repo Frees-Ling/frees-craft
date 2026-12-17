@@ -13,7 +13,7 @@
 
     <section class="ui-card pad java-selection">
       <h2>游戏使用的 Java</h2>
-      <label>配置范围<select v-model="scope" class="ui-select"><option value="">全局默认</option><option v-for="instance in instances" :key="instance.path" :value="instance.path">{{ instance.name }}</option></select></label>
+      <label>配置范围<select v-model="scope" class="ui-select" :disabled="busy || !instanceState"><option value="">全局默认</option><option v-for="instance in instances" :key="instance.path" :value="instance.path">{{ instance.name }}</option></select></label>
       <label>运行环境<select :value="selectedPath" class="ui-select" :disabled="busy" @change="setPreference(($event.target as HTMLSelectElement).value)"><option value="">{{ scope ? '自动选择（优先全局默认）' : '按游戏兼容性自动选择' }}</option><option v-for="java in all.filter(j => j.valid)" :key="java.path" :value="java.path">Java {{ java.version }} · {{ java.path }}</option></select></label>
       <p class="ui-muted">{{ scope ? (selectedPath ? '此实例使用独立配置。' : '此实例没有独立覆盖，使用兼容的全局偏好或自动选择。') : '全局偏好只有兼容当前游戏时才会被自动选用。' }}</p>
       <p v-if="diagnosing" class="ui-muted">正在读取游戏元数据…</p>
@@ -113,8 +113,13 @@ const all = computed(() => [...(state.value?.all ?? [])].sort((a, b) => b.majorV
 const instances = computed(() => [...(instanceState.value?.instances ?? [])])
 const scope = ref('')
 const instance = computed(() => instances.value.find(instance => instance.path === scope.value))
-const selectedPath = computed(() => instance.value ? instance.value.java || '' : settings.value?.globalJava || '')
+const selectedPath = computed(() => scope.value ? instance.value?.java || '' : settings.value?.globalJava || '')
 const error = ref(''), message = ref(''), busy = ref(false)
+watch([scope, instances], ([path, available]) => {
+  if (!instanceState.value || !path || available.some(item => item.path === path)) return
+  scope.value = ''
+  message.value = '所选实例已移除，已切换到全局配置。'
+})
 const showCatalog = ref(false)
 const installing = ref(new Set<string>())
 const diagnostic = ref(''), diagnosticError = ref(''), diagnosing = ref(false)
@@ -149,7 +154,9 @@ const recommendations = computed(() => {
   return result
 })
 const recommendedFor = (path: string) => recommendations.value.get(path) ?? []
+let usageRequest = 0
 async function loadUsages() {
+  const request = ++usageRequest
   const entries = await Promise.all(all.value.map(async (java) => {
     try {
       return [java.path, await javaService.getJavaUsage(java.path)] as const
@@ -163,6 +170,7 @@ async function loadUsages() {
     if (typeof value === 'string') nextErrors[path] = value
     else next[path] = value
   }
+  if (request !== usageRequest) return
   usage.value = next
   usageErrors.value = nextErrors
 }
@@ -186,6 +194,7 @@ async function setPreference(path: string) {
   const target = scope.value
   await run(async () => {
     if (path) await validate(path)
+    if (target && !instances.value.some(item => item.path === target)) throw new Error('所选实例已移除，未保存此设置。')
     if (target) await instancesService.editInstance({ instancePath: target, java: path })
     else if (settings.value) await settings.value.globalJavaSet(path)
     else throw new Error('全局配置尚未加载，请稍后重试。')

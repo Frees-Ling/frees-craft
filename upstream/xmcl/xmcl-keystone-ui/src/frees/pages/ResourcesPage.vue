@@ -6,7 +6,7 @@
         <p>浏览并安装到当前游戏实例；搜索与版本兼容由 Modrinth 提供。</p>
       </div>
       <div class="ui-page-actions">
-        <select v-model="instancePath" class="ui-select" style="max-width: 300px">
+        <select v-model="instancePath" aria-label="选择游戏实例" :disabled="busy || !instances.length" class="ui-select" style="max-width: 300px">
           <option v-for="instance in instances" :key="instance.path" :value="instance.path">{{ instance.name || instance.path }}</option>
         </select>
       </div>
@@ -14,13 +14,13 @@
 
     <div class="resource-layout">
       <aside class="resource-side">
-        <button class="resource-tab" :class="{ active: kind === 'mod' }" @click="run(() => switchKind('mod'))">
+        <button :disabled="busy" class="resource-tab" :class="{ active: kind === 'mod' }" @click="kind = 'mod'">
           <FcIcon name="box" :size="16" />模组
         </button>
-        <button class="resource-tab" :class="{ active: kind === 'resourcepack' }" @click="run(() => switchKind('resourcepack'))">
+        <button :disabled="busy" class="resource-tab" :class="{ active: kind === 'resourcepack' }" @click="kind = 'resourcepack'">
           <FcIcon name="archive" :size="16" />资源包
         </button>
-        <button class="resource-tab" :class="{ active: kind === 'shader' }" @click="run(() => switchKind('shader'))">
+        <button :disabled="busy" class="resource-tab" :class="{ active: kind === 'shader' }" @click="kind = 'shader'">
           <FcIcon name="sun" :size="16" />光影包
         </button>
         <div class="ui-note" style="margin-top: 14px; font-size: 11.5px">
@@ -30,7 +30,8 @@
       </aside>
 
       <section style="min-width: 0">
-        <MarketBrowser :kind="kind" :instance-path="instancePath" :runtime="currentRuntime" @installed="refreshQuietly" />
+        <p v-if="!instancePath" class="ui-note" role="status">请先在游戏库中创建或选择实例。</p>
+        <MarketBrowser v-else :key="kind + ':' + instancePath" :kind="kind" :instance-path="instancePath" :runtime="currentRuntime" @installed="refreshQuietly" />
 
         <div class="resource-heading">
           <h2 style="margin: 0; font-size: 15px">已安装 <span class="ui-muted">{{ local.length }}</span></h2>
@@ -43,7 +44,7 @@
           </div>
         </div>
 
-        <div v-if="kind !== 'mod'" class="resource-filters">
+        <div class="resource-filters">
           <input v-model="query" class="ui-input" placeholder="搜索名称、文件名或描述" aria-label="搜索本地内容">
           <span class="ui-muted">显示 {{ visibleLocal.length }} 项</span>
         </div>
@@ -53,7 +54,7 @@
         <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
         <p v-if="message" class="ui-note" role="status">{{ message }}</p>
 
-        <div v-if="local.length" class="ui-card">
+        <div v-if="visibleLocal.length" class="ui-card">
           <table class="ui-table">
             <thead><tr><th>名称 / 文件</th><th>来源</th><th>状态</th><th>兼容性</th><th /></tr></thead>
             <tbody>
@@ -99,7 +100,7 @@
             </tbody>
           </table>
         </div>
-        <div v-else class="ui-empty">
+        <div v-else-if="instancePath" class="ui-empty">
           <h3>{{ query ? '没有匹配的内容' : '还没有内容' }}</h3>
           <p>{{ kind === 'mod' ? '使用上方搜索安装到当前实例。' : '使用上方搜索安装，或导入本地 ZIP 文件。' }}</p>
         </div>
@@ -109,7 +110,8 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { createResourceReader, missingShaderConfig, useResourceScope } from '../composables/resourceScope'
 import { useRoute } from 'vue-router'
 import {
   FreesCraftServiceKey,
@@ -154,10 +156,13 @@ const launchService = useService(LaunchServiceKey)
 const frees = useService(FreesCraftServiceKey)
 const { state: instanceState } = useState(() => instanceService.getSharedInstancesState(), InstanceState)
 const instances = computed(() => instanceState.value?.instances ?? [])
-const instancePath = ref('')
-const kind = ref<'mod' | 'resourcepack' | 'shader'>('resourcepack')
+const { instancePath, kind, busy } = useResourceScope(
+  () => instances.value.map(item => item.path),
+  () => route.query.instance,
+  () => route.path,
+)
+const reader = createResourceReader()
 const local = ref<Array<any>>([])
-const busy = ref(false)
 const error = ref('')
 const message = ref('')
 const query = ref('')
@@ -258,7 +263,7 @@ function updateFor(file: any) {
 }
 
 async function run(action: () => Promise<unknown>) {
-  if (busy.value) return
+  if (busy.value || !instancePath.value) return
   busy.value = true
   error.value = ''
   message.value = ''
@@ -279,15 +284,40 @@ async function ensureStopped() {
 }
 
 async function refreshLocal() {
-  if (!instancePath.value) return
-  const state = await resourceService().watch(instancePath.value)
-  local.value = [...(state.files ?? [])]
-  if (kind.value === 'resourcepack') {
-    const options = await optionsService.getGameOptions(instancePath.value)
-    resourcePacksRaw.value = Array.isArray(options.resourcePacks) ? [...options.resourcePacks] : []
-  } else if (kind.value === 'shader') {
-    await refreshShaderState()
-  }
+  const path = instancePath.value
+  const tab = kind.value
+  const runtime = currentRuntime.value
+  if (!path) return
+  const service = resourceService()
+  await reader.read(async () => {
+    const state = await service.watch(path)
+    const files = [...(state.files ?? [])]
+    if (tab === 'resourcepack') {
+      const options = await optionsService.getGameOptions(path)
+      return { files, packs: Array.isArray(options.resourcePacks) ? [...options.resourcePacks] : [] }
+    }
+    if (tab === 'shader') {
+      const modsState = await modService.watch(path)
+      const mods = [...(modsState.files ?? [])].map(({ path, metadata }) => ({
+        path,
+        metadata: { fabric: metadata.fabric, forge: metadata.forge, neoforge: metadata.neoforge },
+      }))
+      const detection = detectShaderBackend(
+        runtime,
+        mods.map(mod => ({ enabled: !mod.path.endsWith('.disabled'), metadata: mod.metadata })),
+      )
+      const active = detection.backend === 'none' ? '' : await readActiveShader(detection.backend, path)
+      return { files, mods, detection, active }
+    }
+    return { files }
+  }, (snapshot) => {
+    local.value = snapshot.files
+    resourcePacksRaw.value = snapshot.packs ?? []
+    shaderMods.value = snapshot.mods ?? []
+    shaderBackend.value = snapshot.detection?.backend ?? 'none'
+    shaderBackendMessage.value = snapshot.detection?.message ?? ''
+    activeShader.value = snapshot.active ?? ''
+  })
 }
 
 function refreshQuietly() {
@@ -296,45 +326,24 @@ function refreshQuietly() {
   })
 }
 
-async function refreshShaderState() {
-  const modsState = await modService.watch(instancePath.value)
-  shaderMods.value = [...(modsState.files ?? [])].map(file => ({ path: file.path, metadata: file.metadata }))
-  const detection = detectShaderBackend(
-    currentRuntime.value,
-    shaderMods.value.map(mod => ({ enabled: !mod.path.endsWith('.disabled'), metadata: mod.metadata })),
-  )
-  shaderBackend.value = detection.backend
-  shaderBackendMessage.value = detection.message
-  activeShader.value = detection.backend === 'none' ? '' : await readActiveShader(detection.backend)
-}
-
 function normalizeShaderPack(value: string | undefined) {
   // OptiFine and Iris both use an "off" sentinel; never present it as enabled.
   return !value || /^off$/i.test(value) ? '' : value
 }
 
-async function readActiveShader(backend: ShaderBackend) {
+async function readActiveShader(backend: ShaderBackend, path = instancePath.value) {
   if (backend === 'optifine') {
-    return normalizeShaderPack((await optionsService.getShaderOptions(instancePath.value)).shaderPack)
+    return normalizeShaderPack((await optionsService.getShaderOptions(path)).shaderPack)
   }
   if (backend === 'iris') {
-    const options = await optionsService.getIrisShaderOptions(instancePath.value)
+    const options = await optionsService.getIrisShaderOptions(path)
     return options.enableShaders === 'false' ? '' : normalizeShaderPack(options.shaderPack)
   }
   if (backend === 'oculus') {
-    const options = await optionsService.getOculusShaderOptions(instancePath.value)
+    const options = await optionsService.getOculusShaderOptions(path)
     return options.enableShaders === 'false' ? '' : normalizeShaderPack(options.shaderPack)
   }
   return ''
-}
-
-async function switchKind(value: 'mod' | 'resourcepack' | 'shader') {
-  if (kind.value === value) return
-  kind.value = value
-  updates.value = {}
-  error.value = ''
-  message.value = ''
-  await refreshLocal()
 }
 
 async function importFiles() {
@@ -393,7 +402,7 @@ async function backupShaderConfig(backend: ShaderBackend): Promise<ShaderConfigB
     return { options: { ...(await optionsService.getShaderOptions(instancePath.value)) } }
   }
   const name = backend === 'iris' ? 'iris.properties' : 'oculus.properties'
-  const text = await optionsService.getInstanceConfig(instancePath.value, name).catch(() => undefined)
+  const text = await optionsService.getInstanceConfig(instancePath.value, name).catch(missingShaderConfig)
   return { text }
 }
 async function restoreShaderConfig(backend: ShaderBackend, backup: ShaderConfigBackup) {
@@ -491,6 +500,9 @@ async function installUpdate(file: any) {
       const current = await optionsService.getGameOptions(instancePath.value)
       const raw = Array.isArray(current.resourcePacks) ? [...current.resourcePacks] : []
       await writeResourcePacks(replacePackInOptions(raw, file.fileName, newFileName))
+      if (!isPackEnabled(resourcePacksRaw.value, newFileName)) {
+        throw new Error('新资源包尚未启用，保留原文件。请刷新后检查配置。')
+      }
     } else if (currentKind === 'shader' && wasEnabled) {
       await writeShaderSelection(newFileName)
     }
@@ -522,21 +534,20 @@ async function remove(file: any) {
   message.value = `已删除 ${file.fileName}。`
 }
 
-watch(instances, (list) => {
-  if (!instancePath.value) instancePath.value = list.find(item => item.path === route.query.instance)?.path || list[0]?.path || ''
-}, { immediate: true })
-watch(instancePath, () => {
+watch([instancePath, kind], () => {
+  reader.invalidate()
+  local.value = []
+  query.value = ''
+  error.value = ''
+  message.value = ''
   resourcePacksRaw.value = []
+  shaderMods.value = []
+  shaderBackend.value = 'none'
+  shaderBackendMessage.value = ''
   activeShader.value = ''
   updates.value = {}
   refreshQuietly()
-})
-watch(() => route.path, (path) => {
-  if (path.startsWith('/mods')) kind.value = 'mod'
-  else if (path.startsWith('/resources') && kind.value === 'mod') kind.value = 'resourcepack'
-  refreshQuietly()
 }, { immediate: true })
-onMounted(refreshQuietly)
 </script>
 
 <style scoped>

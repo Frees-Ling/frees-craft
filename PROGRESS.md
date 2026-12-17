@@ -7,6 +7,21 @@
 - 仓库：https://github.com/Frees-Ling/frees-craft，PUBLIC，fix/launcher-reliability-20261217
 - 已公开版本：alpha.12、alpha.13、alpha.14、alpha.15、alpha.16
 
+## 2026-12-17 备份、Java 与下载 — ACTIVE / PARTIAL
+
+Mac 外置盘恢复后，从干净的 `eed0582` 工作区进入本轮：
+
+- `2e44ea9`：已选实例元数据、存档扫描或实际压缩读取失败会中止备份；设置、收藏、主题只接受明确缺失，不吞非正常 I/O 错误。失败不发布新档或用失败档轮换旧档。临时目录与文件删除夹具验证过，不涉及用户世界。
+- `0231d34`、`1cacded`：自动 Java 使用前重新探测，陈旧候选先择备、再扫描/安装；显式选择不替换。Java 管理忽略迟到的用量快照，实例消失后不向已失效范围写设置。
+- `82a9fd5`：重试按逻辑文件记一次进度；回环坏镜像后成功的两份文件只计 10 字节。`0231d34` 另加更新下载 60 秒无进展时限：持续有字节不受影响，旧完整文件保留，可重试。
+- Mac 本地根检查 **94** 例，桌面统一回归 **711** 例（合计 **805** 例、109 文件）。五组类型检查、生产主进程及渲染构建和 39 分块检查通过。共享 CI 门槛新增四个既有或新增的集成测试文件；本轮是本地运行，未触发 GitHub CI。
+- 基于 `2e44ea9` 的 Mac ARM64 未发布候选在 `upstream/xmcl/xmcl-electron-app/build/output/candidate-2e44ea9/`。旧候选未覆盖，前一候选两份哈希复核通过。DMG 的 `hdiutil verify`、ZIP 的 `unzip -tq`、SHA-256 对照及 ARM64 架构检查通过。实际 ASAR 在隔离 Electron 中以模拟 Java 与实例删除通知验证乱序与范围失效，退出码 0。未测试真实 Minecraft、Windows 原生安装或 macOS 签名/公证升级。
+
+| 候选文件 | 字节 | SHA-256 |
+|---|---:|---|
+| `frees-craft-0.1.0-alpha.17-arm64.dmg` | 127474989 | `b0203aadad2525517f9a20ef435f5416b71513048a4e160b7d7fea0a247a9584` |
+| `frees-craft-0.1.0-alpha.17-darwin-arm64.zip` | 127529409 | `e271de35d21c37388744649652cbf50b4d741ab24d28c87c47595b3c670ad784` |
+
 ## 2026-12-17 持续迭代 — ACTIVE / PARTIAL
 
 从 `6094e86` 开始，六位参与者分工并交叉验收；[迭代与验收流程](docs/16-iteration-loop.md) 保留复现、回归、修复和收尾规范。

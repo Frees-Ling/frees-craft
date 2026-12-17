@@ -18,9 +18,9 @@ export class ZipManager {
   #files = new Map<string, Promise<ManagedZipFile>>()
 
   async close() {
-    for (const file of new Set(this.#files.values())) {
-      const f = await file
-      f.file.close()
+    const files = await Promise.allSettled(this.#files.values())
+    for (const file of files) {
+      if (file.status === 'fulfilled') file.value.dispose()
     }
   }
 
@@ -30,45 +30,38 @@ export class ZipManager {
    * @returns The managed zip file.
    */
   async open(filePath: string): Promise<ManagedZipFile> {
-    const pathKey = `path:${filePath}`
-    const cachedByPath = this.#files.get(pathKey)
-    if (cachedByPath) return cachedByPath
+    // A path can be replaced while a preview is open. Reuse the same revision
+    // across aliases, not stale files or matching inode numbers on another disk.
+    const { dev, ino, size, mtimeMs } = await stat(filePath)
+    const identity = ino ? `inode:${dev}:${ino}` : `path:${filePath}`
+    const key = `${identity}:${size}:${mtimeMs}`
+    const cached = this.#files.get(key)
+    if (cached) return cached
 
-    const fStat = await stat(filePath)
-    const inodeKey = `inode:${fStat.ino}`
-
-    const cachedByInode = this.#files.get(inodeKey)
-    if (cachedByInode) {
-      // The same archive can be reached via a renamed path, hard link, or
-      // modpack cache alias. Reuse the inode cache rather than returning the
-      // (unset) path key, which left callers with `undefined` and caused
-      // openModpack to throw when reading `zip.entries`.
-      return cachedByInode
+    const evict = () => {
+      if (this.#files.get(key) === promise) this.#files.delete(key)
     }
-
-    const promise = open(filePath).then(async (zip) => {
+    const promise: Promise<ManagedZipFile> = open(filePath).then(async (zip) => {
       const dispose = () => {
-        if (zip.isOpen) {
-          zip.close()
-        }
-        this.#files.delete(pathKey)
-        this.#files.delete(inodeKey)
+        evict()
+        if (zip.isOpen) zip.close()
       }
-      zip.once('close', dispose)
-
-      Object.assign(zip, { fileName: filePath })
-
-      const file: ManagedZipFile = {
-        file: zip,
-        entries: Object.fromEntries((await readAllEntries(zip)).map(e => [e.fileName, e])),
-        dispose,
+      zip.once('close', evict)
+      try {
+        Object.assign(zip, { fileName: filePath })
+        const entries = Object.fromEntries((await readAllEntries(zip)).map(e => [e.fileName, e]))
+        return { file: zip, entries, dispose }
+      } catch (error) {
+        dispose()
+        throw error
       }
-      return file
     })
-
-    this.#files.set(pathKey, promise)
-    this.#files.set(inodeKey, promise)
-
-    return promise
+    this.#files.set(key, promise)
+    try {
+      return await promise
+    } catch (error) {
+      evict()
+      throw error
+    }
   }
 }

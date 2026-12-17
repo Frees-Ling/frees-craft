@@ -25,7 +25,7 @@ import { AnyError, isSystemError } from '@xmcl/utils'
 import filenamify from 'filenamify'
 import { fileTypeFromBuffer, fileTypeFromFile } from 'file-type'
 import { existsSync } from 'fs'
-import { ensureDir, readdir, readlink, readJson, rename, rm, writeFile, writeJson } from 'fs-extra'
+import { ensureDir, lstat, readdir, readJson, rename, rm, writeFile, writeJson } from 'fs-extra'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { Inject, LauncherAppKey, kGameDataPath, type PathResolver } from '~/app'
 import { ImageStorage, kTasks, Tasks } from '~/infra'
@@ -33,13 +33,20 @@ import { VersionMetadataService } from '~/install/VersionMetadataService'
 import { ExposeServiceKey, ServiceStateManager, Singleton, StatefulService } from '~/service'
 import { validateDirectory } from '~/util/validate'
 import { LauncherApp } from '../app/LauncherApp'
-import { ENOENT_ERROR, exists, isDirectory, isPathDiskRootPath, linkOrCopyFile, readdirEnsured } from '../util/fs'
+import { ENOENT_ERROR, isDirectory, isPathDiskRootPath, linkOrCopyFile, readdirEnsured } from '../util/fs'
 import { getMediaIconPath, resolveInstanceIcon, serializeInstanceIcon, toMediaIconUrl } from './instanceIcon'
 import { requireObject, requireString } from '../util/object'
 import { getTracker } from '~/util/taskHelper'
 import { getJavaReferenceGate } from '~/java/javaReferenceGate'
 
 const INSTANCES_FOLDER = 'instances'
+
+async function statIfPresent(path: string) {
+  return lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === ENOENT_ERROR) return undefined
+    throw error
+  })
+}
 
 /**
  * Provide instance splitting service. It can split the game into multiple environment and dynamically deploy the resource to run.
@@ -546,31 +553,39 @@ export class InstanceService extends StatefulService<InstanceState> implements I
    */
   private async moveSavesToShared(path: string) {
     const instanceSaves = join(path, 'saves')
-    if (!existsSync(instanceSaves)) {
-      return
-    }
-    // If linked to shared, saves already live in the shared folder.
-    if (await readlink(instanceSaves).catch(() => '')) {
-      return
-    }
+    const source = await statIfPresent(instanceSaves)
+    if (!source || source.isSymbolicLink()) return
+    if (!source.isDirectory()) throw new Error('存档目录异常，已停止删除实例。')
+
     const sharedSaves = this.getPath('saves')
-    try {
+    await this.mutex.of(`preserve-saves:${sharedSaves}`).runExclusive(async () => {
       await ensureDir(sharedSaves)
-      const saves = await readdir(instanceSaves)
-      for (const saveName of saves) {
-        if (saveName.startsWith('.')) continue
-        const savePath = join(instanceSaves, saveName)
-        // Skip individually linked saves
-        if (await readlink(savePath).catch(() => '')) continue
-        let dest = join(sharedSaves, saveName)
-        if (existsSync(dest)) {
-          dest = join(sharedSaves, `${saveName}-${Date.now()}`)
+      const moved: Array<[string, string]> = []
+      try {
+        for (const saveName of await readdir(instanceSaves)) {
+          const savePath = join(instanceSaves, saveName)
+          // Linked worlds already live elsewhere. Keep hidden local worlds too.
+          if ((await lstat(savePath)).isSymbolicLink()) continue
+          let dest = join(sharedSaves, saveName)
+          let suffix = 1
+          while (await statIfPresent(dest)) dest = join(sharedSaves, `${saveName} (${suffix++})`)
+          await rename(savePath, dest)
+          moved.push([savePath, dest])
         }
-        await rename(savePath, dest).catch((e) => this.warn(`Fail to move save ${savePath} to shared: ${e}`))
+      } catch (error) {
+        // Never remove the instance if a single world failed to move. Roll back
+        // any earlier moves without replacing files recreated by another writer.
+        for (const [original, shared] of moved.reverse()) {
+          try {
+            if (!await statIfPresent(original)) await rename(shared, original)
+            else this.warn(`Recovered world retained at ${shared}`)
+          } catch (rollbackError) {
+            this.warn(`Recovered world retained at ${shared}: ${rollbackError}`)
+          }
+        }
+        throw error
       }
-    } catch (e) {
-      this.warn(`Fail to move instance saves to shared for ${path}: ${e}`)
-    }
+    })
   }
 
   /**
@@ -582,12 +597,13 @@ export class InstanceService extends StatefulService<InstanceState> implements I
     requireString(path)
 
     const instance = this.state.instances.find(i => i.path === path)
-    const isBedrock = instance?.edition === 'bedrock'
+    if (!instance) return
+    const isBedrock = instance.edition === 'bedrock'
 
     const isManaged = this.isUnderManaged(path)
     const lock = this.mutex.of(LockKey.instanceRemove(path))
     const instanceLock = this.mutex.of(LockKey.instance(path))
-    if (isManaged && (await exists(path))) {
+    if (isManaged && (await statIfPresent(path))) {
       await lock.runExclusive(async () => {
         // Reject any install requests currently waiting for the instance
         // lock so they don't start work that we are about to wipe out.
@@ -618,6 +634,11 @@ export class InstanceService extends StatefulService<InstanceState> implements I
           // block deletion.
           await Promise.allSettled(handlerPromises)
 
+          const current = await statIfPresent(path)
+          if (!current) return
+          if (!current.isDirectory() || current.isSymbolicLink()) throw new Error('实例目录异常，已停止删除。')
+          if (deleteData) await this.moveSavesToShared(path)
+
           if (isBedrock && process.platform === 'win32') {
             try {
               const { execFile } = require('child_process')
@@ -634,11 +655,10 @@ export class InstanceService extends StatefulService<InstanceState> implements I
           }
 
           if (deleteData) {
-            await this.moveSavesToShared(path)
             try {
               await rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
             } catch (e) {
-              if (isSystemError(e) && (e.code === ENOENT_ERROR || e.code === 'EPERM')) {
+              if (isSystemError(e) && e.code === ENOENT_ERROR) {
                 this.warn(`Fail to remove instance ${path}: ${e}`)
               } else {
                 if (e instanceof Error && e.name === 'Error') {
@@ -651,7 +671,8 @@ export class InstanceService extends StatefulService<InstanceState> implements I
             // Rename to hidden
             const name = basename(path)
             const newPath = join(dirname(path), '.' + name)
-            await rename(path, newPath).catch(() => undefined)
+            if (await statIfPresent(newPath)) throw new Error('已存在同名隐藏实例，保留原实例。')
+            await rename(path, newPath)
           }
 
           this.#removeHandlers[path] = []
@@ -737,7 +758,7 @@ export class InstanceService extends StatefulService<InstanceState> implements I
   }
 
   isUnderManaged(path: string) {
-    return resolve(path).startsWith(resolve(this.getPathUnder()))
+    return dirname(resolve(path)) === resolve(this.getPathUnder())
   }
 
   async acquireInstanceById(id: string): Promise<string> {

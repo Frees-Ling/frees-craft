@@ -1,8 +1,8 @@
 import { getRestoreGate } from '~/infra/restoreGate'
 import { Resource, ResourceDomain, ResourceManager } from '@xmcl/resource'
-import { InstanceModsService as IInstanceModsService, InstanceModsServiceKey, UpdateInstanceResourcesOptions } from '@xmcl/runtime-api'
-import { emptyDir, ensureDir, rename, stat } from 'fs-extra'
-import { dirname, join } from 'path'
+import { InstanceModsService as IInstanceModsService, InstanceModsServiceKey, LockKey, UpdateInstanceResourcesOptions } from '@xmcl/runtime-api'
+import { emptyDir, ensureDir, lstat, move, stat } from 'fs-extra'
+import { basename, dirname, join } from 'path'
 import { Inject, LauncherAppKey } from '~/app'
 import { kResourceManager } from '~/resource'
 import { ExposeServiceKey } from '~/service'
@@ -22,39 +22,49 @@ export class InstanceModsService extends AbstractInstanceDomainService implement
     getRestoreGate(app).guardMethods(this, ['enable', 'disable', 'installToServerInstance'])
   }
 
-  async enable({ files: mods, path }: UpdateInstanceResourcesOptions): Promise<void> {
-    this.log(`Enable ${mods.length} mods from ${path}`)
-    const promises: Promise<void>[] = []
-    const instanceModsDir = join(path, ResourceDomain.Mods)
-    for (const resource of mods) {
-      if (dirname(resource) !== instanceModsDir) {
-        this.warn(`Skip to enable unmanaged mod file on ${resource}!`)
-      } else if (!resource.endsWith('.disabled')) {
-        this.warn(`Skip to enable enabled mod file on ${resource}!`)
-      } else {
-        promises.push(rename(resource, resource.substring(0, resource.length - '.disabled'.length)).catch(e => {
-        }))
-      }
-    }
-    await Promise.all(promises)
+  async enable(options: UpdateInstanceResourcesOptions): Promise<void> {
+    await this.setEnabled(options, true)
   }
 
-  async disable({ files: mods, path }: UpdateInstanceResourcesOptions) {
-    this.log(`Disable ${mods.length} mods from ${path}`)
-    const promises: Promise<void>[] = []
-    const instanceModsDir = join(path, ResourceDomain.Mods)
-    for (const resource of mods) {
-      if (dirname(resource) !== instanceModsDir) {
-        this.warn(`Skip to disable unmanaged mod file on ${resource}!`)
-      } else if (resource.endsWith('.disabled')) {
-        this.warn(`Skip to disable disabled mod file on ${resource}!`)
-      } else {
-        promises.push(rename(resource, resource + '.disabled').catch(e => {
-          this.warn(e)
-        }))
+  async disable(options: UpdateInstanceResourcesOptions): Promise<void> {
+    await this.setEnabled(options, false)
+  }
+
+  private async setEnabled({ files, path }: UpdateInstanceResourcesOptions, enabled: boolean) {
+    const directory = join(path, ResourceDomain.Mods)
+    const suffix = '.disabled'
+    await this.mutex.of(LockKey.instance(path)).runExclusive(async () => {
+      const plan: Array<[string, string]> = []
+      for (const from of new Set(files)) {
+        if (dirname(from) !== directory || ['.', '..', suffix].includes(basename(from))) {
+          throw new Error('请选择当前实例的模组文件。')
+        }
+        if (from.endsWith(suffix) !== enabled) continue
+        const to = enabled ? from.slice(0, -suffix.length) : from + suffix
+        await lstat(from)
+        const occupied = await lstat(to).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw error
+          return undefined
+        })
+        if (occupied) throw new Error(`已存在同名模组 ${basename(to)}，请先处理冲突，未修改本批模组。`)
+        plan.push([from, to])
       }
-    }
-    await Promise.all(promises)
+
+      const changed: Array<[string, string]> = []
+      try {
+        for (const [from, to] of plan) {
+          await move(from, to, { overwrite: false })
+          changed.push([from, to])
+        }
+      } catch (failure) {
+        const remaining: string[] = []
+        for (const [from, to] of changed.reverse()) {
+          try { await move(to, from, { overwrite: false }) } catch { remaining.push(basename(to)) }
+        }
+        if (remaining.length) throw new Error(`部分模组未能恢复，请刷新并检查：${remaining.join('、')}`, { cause: failure })
+        throw failure
+      }
+    })
   }
 
   async installToServerInstance(options: UpdateInstanceResourcesOptions): Promise<void> {

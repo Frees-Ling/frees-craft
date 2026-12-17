@@ -25,12 +25,10 @@ import {
   type UpdateSaveOptions,
 } from '@xmcl/runtime-api'
 import { deserialize } from '@xmcl/nbt'
-import { open, openEntryReadStream, readAllEntries } from '@xmcl/unzip'
 import { readPackMetaAndIcon } from '@xmcl/resourcepack'
 import { AnyError, isSystemError } from '@xmcl/utils'
 import { FSWatcher } from 'chokidar'
-import filenamify from 'filenamify'
-import { createWriteStream, existsSync } from 'fs'
+import { existsSync } from 'fs'
 import { mkdir } from 'fs/promises'
 import { ensureDir, ensureFile, readFile, readdir, rename, rm, rmdir, stat, unlink, writeFile } from 'fs-extra'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path'
@@ -42,9 +40,10 @@ import { kResourceManager } from '~/resource'
 import { getInstanceSaveHeader, readInstanceSaveMetadata, readWorldGenSettings, updateSaveMetadata, listSaveDimensions, getSaveRegions, deleteSaveChunks, readSaveChunks, writeSaveChunks, relocateSaveChunks, readSaveProgress, kSaveWorker, type SaveWorker } from '~/save'
 import { AbstractService, ExposeServiceKey, ServiceStateManager } from '~/service'
 import { LauncherApp } from '../app/LauncherApp'
-import { copyPassively, isDirectory, linkDirectory, missing, pipeline, readdirIfPresent } from '../util/fs'
+import { copyPassively, linkDirectory, missing, readdirIfPresent } from '../util/fs'
 import { isNonnull, requireObject, requireString } from '../util/object'
 import { readlinkSafe, isLinkTo } from './utils/readLinkSafe'
+import { importLocalWorld } from './safeSaveImport'
 import { safeSaveExportDestination, safeSaveExportSource, writeSaveExportArchive } from './safeSaveExport'
 import {
   isDatapackEnabled,
@@ -378,79 +377,14 @@ export class InstanceSavesService extends AbstractService implements IInstanceSa
   }
 
   async importSave(options: ImportSaveOptions) {
-    let { instancePath, saveName, path, curseforge } = options
-
-    if (!path) {
-      throw new ImportSaveException({ type: 'instanceImportMissingPath' })
-    }
-
-    if (!this.instanceService.state.all[instancePath]) {
-      throw new Error(`Cannot find managed instance ${instancePath}`)
-    }
-
-    // normalize the save name
-    saveName = filenamify(saveName ?? basename(path))
-    let dest = join(instancePath, 'saves', basename(saveName, extname(saveName)))
-    let i = 1
-    while (existsSync(dest)) {
-      dest = join(instancePath, 'saves', `${saveName} (${i++})`)
-    }
-
-    const isDir = await isDirectory(path)
-
-    if (isDir) {
-      if (!existsSync(join(path, 'level.dat'))) {
-        throw new ImportSaveException({ type: 'instanceImportIllegalSave', path })
+    const { instancePath, path } = options
+    if (!path) throw new ImportSaveException({ type: 'instanceImportMissingPath' })
+    const dest = await this.mutex.of(LockKey.instance(instancePath)).runExclusive(async () => {
+      if (!this.instanceService.state.all[instancePath] || await missing(instancePath)) {
+        throw new Error(`Cannot find managed instance ${instancePath}`)
       }
-
-      const sharedSavesDir = this.getPath('saves')
-      // if path is direct child of saves, we need to link it else we copy it
-      if (path.startsWith(sharedSavesDir)) {
-        await linkDirectory(path, dest, this)
-      } else {
-        await copyPassively(path, dest)
-      }
-    } else {
-      // validate the source
-      const zipFile = await open(path).catch((e) => {
-        throw new ImportSaveException({ type: 'instanceImportIllegalSave', path }, e.message, { cause: e })
-      })
-      const entries = await readAllEntries(zipFile)
-
-      let saveRoot = undefined as string | undefined
-      for (const e of entries) {
-        if (e.fileName.endsWith('/level.dat')) {
-          saveRoot = e.fileName.substring(0, e.fileName.length - '/level.dat'.length)
-          break
-        }
-        if (e.fileName === 'level.dat') {
-          saveRoot = ''
-          break
-        }
-      }
-
-      if (saveRoot === undefined) {
-        throw new ImportSaveException({ type: 'instanceImportIllegalSave', path })
-      }
-
-      const root = saveRoot
-
-      const entriesToExtract = entries.filter(e => !e.fileName.endsWith('/') && e.fileName.startsWith(root))
-      for (const entry of entriesToExtract) {
-        const relativePath = entry.fileName.substring(root.length)
-        const destPath = join(dest, relativePath)
-        await ensureDir(dirname(destPath))
-        const stream = await openEntryReadStream(zipFile, entry)
-        await pipeline(stream, createWriteStream(destPath))
-      }
-    }
-
-    if (curseforge) {
-      await writeFile(join(dest, '.curseforge'), JSON.stringify({
-        projectId: curseforge.projectId,
-        fileId: curseforge.fileId,
-      }))
-    }
+      return importLocalWorld(options, this.getPath('saves'), this.logger)
+    })
 
     const stateManager = await this.app.registry.get(ServiceStateManager)
     const state = stateManager.get<Saves>(getInstanceSaveKey(instancePath))

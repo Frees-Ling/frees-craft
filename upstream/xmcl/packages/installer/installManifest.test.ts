@@ -613,13 +613,14 @@ test.each([undefined, true, false])('controls skipping Java with valid outputs (
   expect(commands).toHaveLength(skipIfOutputsValid === false ? 1 : 0)
 })
 
-test('the Node runtime never accepts directories as files or removes their contents', async ({ temp }) => {
-  const directory = join(temp, 'not-a-file.jar')
-  await mkdir(directory)
-  const sibling = join(directory, 'keep.txt')
-  await writeFile(sibling, 'keep')
-  const runtime = createNodeInstallRuntime({ runJava: async () => {} })
+test('the Node runtime never accepts directories as files or removes their contents', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'xmcl-directory-output-'))
   try {
+    const directory = join(root, 'not-a-file.jar')
+    await mkdir(directory)
+    const sibling = join(directory, 'keep.txt')
+    await writeFile(sibling, 'keep')
+    const runtime = createNodeInstallRuntime({ runJava: async () => {} })
     expect(await runtime.stat(directory)).toBeUndefined()
     expect(await runtime.validate(directory, 'file')).toBe(false)
     expect(await runtime.validate(directory, 'zip')).toBe(false)
@@ -633,13 +634,12 @@ test('the Node runtime never accepts directories as files or removes their conte
     }, runtime)).rejects.toThrow('invalid output')
     expect(await readFile(sibling, 'utf8')).toBe('keep')
   } finally {
-    await rm(directory, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true })
   }
 })
 
-test('forcing Java execution still rejects empty, corrupt and checksum-invalid files', async ({ temp }) => {
-  const root = join(temp, 'invalid-java-files')
-  await mkdir(root)
+test('forcing Java execution still rejects empty, corrupt and checksum-invalid files', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'xmcl-invalid-java-files-'))
   try {
     for (const output of [
       { path: join(root, 'empty'), validator: 'file' as const, content: '' },

@@ -1,5 +1,6 @@
 import { rebuild } from '@electron/rebuild'
 import chalk from 'chalk'
+import { createRequire } from 'node:module'
 import { createHash } from 'crypto'
 import { Configuration, Platform, build as electronBuilder } from 'electron-builder'
 import { BuildOptions, build as esbuild } from 'esbuild'
@@ -54,7 +55,9 @@ async function buildMain(
     : target.arch
   if (!targetArch || targetArch === 'universal') throw new Error(`Unsupported native target architecture: ${target.arch}`)
   if (target.platform === 'win32') {
-    const msalRuntimeDir = path.dirname(require.resolve('@azure/msal-node-runtime/package.json'))
+    const runtimeRequire = createRequire(join(__dirname, '../xmcl-runtime/package.json'))
+    const brokerRequire = createRequire(runtimeRequire.resolve('@azure/msal-node-extensions/package.json'))
+    const msalRuntimeDir = path.dirname(brokerRequire.resolve('@azure/msal-node-runtime/package.json'))
     const runtime = targetArch === 'x64'
       ? { directory: 'x64', dll: 'msalruntime.dll' }
       : targetArch === 'ia32'

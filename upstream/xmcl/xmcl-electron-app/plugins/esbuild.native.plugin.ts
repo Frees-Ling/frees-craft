@@ -2,6 +2,7 @@ import { build as esbuild, Plugin } from 'esbuild'
 import { existsSync } from 'fs'
 import { mkdir, readFile, writeFile } from 'fs/promises'
 import { platform } from 'os'
+import { createRequire } from 'node:module'
 import { basename, dirname, join } from 'path'
 
 /**
@@ -53,7 +54,7 @@ export default function createNativeModulePlugin(): Plugin {
       if (process.env.NODE_ENV === 'production') {
         build.onResolve({ filter: /^@azure\/msal-node-extensions$/ }, () => ({
           path: join(
-            dirname(require.resolve('@azure/msal-node-extensions/package.json')),
+            dirname(createRequire(join(__dirname, '../../xmcl-runtime/package.json')).resolve('@azure/msal-node-extensions/package.json')),
             'dist/broker/NativeBrokerPlugin.mjs',
           ),
         }))

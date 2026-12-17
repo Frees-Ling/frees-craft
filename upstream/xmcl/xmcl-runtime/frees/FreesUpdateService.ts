@@ -15,8 +15,9 @@ import {
 } from '@xmcl/frees-craft'
 import { createHash, randomBytes } from 'node:crypto'
 import { version as developmentVersion } from '../../../../package.json'
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createReadStream, createWriteStream, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { once } from 'node:events'
 import { spawn } from 'node:child_process'
 import { assetMatchesTarget, matchesUpdateChannel } from './updateChannel'
 import { Readable, Transform } from 'node:stream'
@@ -52,16 +53,18 @@ interface GithubRelease {
 
 @ExposeServiceKey(FreesUpdateServiceKey)
 export class FreesUpdateService extends AbstractService implements IFreesUpdateService {
+  private checkRevision = 0
   private lastCheck:
-    | { release: GithubRelease; payload: UpdatePayload; token: string }
+    | { release: GithubRelease; payload: UpdatePayload; manifest: SignedUpdateManifest; token: string }
     | undefined
-  private downloaded?: Map<string, { path: string; name: string; bytes: number; sha256: string; version: string }>
+  private downloaded?: Map<string, SignedUpdateManifest>
 
   constructor(@Inject(LauncherAppKey) app: LauncherApp) {
     super(app)
   }
 
   async checkUpdate(token?: string, channel: FreesUpdateChannel = 'stable'): Promise<FreesUpdateCheckResult> {
+    const revision = this.checkRevision = (this.checkRevision ?? 0) + 1
     this.lastCheck = undefined
     // Public releases use anonymous requests. Old saved credentials must not
     // turn an otherwise public update check into an authentication failure.
@@ -78,23 +81,29 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
       notes: '',
       usedStoredToken: false,
     }
-    let releases: GithubRelease[]
+    const published: GithubRelease[] = []
+    // Stable releases may be buried behind dozens of alpha builds.
+    const pageSize = 100
     try {
-      releases = await this.fetchJson<GithubRelease[]>(
-        `https://api.github.com/repos/${repository}/releases?per_page=10`,
-        effectiveToken,
-      )
+      for (let page = 1; page <= 5; page++) {
+        const releases = await this.fetchJson<GithubRelease[]>(
+          `https://api.github.com/repos/${repository}/releases?per_page=${pageSize}&page=${page}`,
+          effectiveToken,
+        )
+        if (!Array.isArray(releases)) return { ...base, error: 'update_check_failed' }
+        published.push(...releases.filter(release => release && !release.draft &&
+          typeof release.tag_name === 'string' && Array.isArray(release.assets) &&
+          matchesUpdateChannel(release, channel)))
+        if (releases.length < pageSize || published.length) break
+        if (page === 5) return { ...base, error: 'update_release_scan_limit' }
+      }
     } catch (error) {
       return { ...base, error: describeError(error, 'update_check_failed') }
     }
-    if (!Array.isArray(releases)) return { ...base, error: 'update_check_failed' }
-    const published = releases.filter((release) =>
-      !release.draft && Array.isArray(release.assets) && matchesUpdateChannel(release, channel))
     if (!published.length) return { ...base, error: 'update_no_release' }
     const latest = published.reduce((best, release) =>
       compareVersions(release.tag_name, best.tag_name) > 0 ? release : best)
     base.latestVersion = latest.tag_name.replace(/^v/, '')
-    base.available = compareVersions(base.latestVersion, currentVersion) > 0
     base.releaseUrl = latest.html_url
     base.notes = typeof latest.body === 'string' ? latest.body.slice(0, 20_000) : ''
     const manifestAsset = latest.assets.find((asset) => asset.name === 'update-manifest.json')
@@ -113,7 +122,7 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
       base.latestVersion = payload.version
       base.available = compareVersions(payload.version, currentVersion) > 0
       base.assets = payload.assets.map((asset) => ({ ...asset }))
-      this.lastCheck = { release: latest, payload, token: effectiveToken }
+      if (base.available && revision === this.checkRevision) this.lastCheck = { release: latest, payload, manifest, token: effectiveToken }
       return base
     } catch (error) {
       return { ...base, error: describeError(error, 'update_manifest_invalid') }
@@ -125,7 +134,7 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
       const result = await this.checkUpdate(token)
       if (result.error || !this.lastCheck) throw new Error(result.error ?? 'update_not_checked')
     }
-    const { release, payload, token: checkedToken } = this.lastCheck
+    const { release, payload, manifest, token: checkedToken } = this.lastCheck
     const meta = payload.assets.find((asset) => asset.name === assetName)
     if (!meta) throw new Error('update_asset_unknown')
     const asset = release.assets.find((candidate) => candidate.name === assetName)
@@ -200,8 +209,8 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
         renameSync(temporary, target)
         progress.speed = 0
         const record = { path: target, name: meta.name, bytes: meta.bytes, sha256: meta.sha256, version: payload.version }
-        ;(this.downloaded ??= new Map()).set(meta.name, record)
-        this.persistDownloaded(record)
+        ;(this.downloaded ??= new Map()).set(meta.name, manifest)
+        this.persistDownloaded(meta.name, manifest)
         return record
       } catch (error) {
         progress.speed = 0
@@ -215,44 +224,65 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
     return this.getAppDataPath('frees-update-download.json')
   }
 
-  private readDownloadedRecords(): Record<string, FreesUpdateDownloadResult> {
+  // A cache is only a hint. Never accept a path or a digest supplied by
+  // local metadata. Legacy unsigned records require a new download.
+  private readDownloadedRecords(): Map<string, SignedUpdateManifest> {
     try {
-      const raw = JSON.parse(readFileSync(this.downloadedRecordPath(), 'utf8'))
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
-      const records: Record<string, FreesUpdateDownloadResult> = {}
-      for (const value of Object.values(raw)) {
-        const record = value as Partial<FreesUpdateDownloadResult>
-        if (typeof record?.path !== 'string' || typeof record.name !== 'string' ||
-          typeof record.bytes !== 'number' || typeof record.sha256 !== 'string' ||
-          typeof record.version !== 'string') continue
-        records[record.name] = record as FreesUpdateDownloadResult
-      }
-      return records
+      const path = this.downloadedRecordPath()
+      const stat = lstatSync(path)
+      if (!stat.isFile() || stat.size > maxManifestBytes * 8) return new Map()
+      const raw = JSON.parse(readFileSync(path, 'utf8'))
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return new Map()
+      return new Map(Object.entries<SignedUpdateManifest>(raw).slice(-4))
     } catch {
-      return {}
+      return new Map()
     }
   }
 
-  private persistDownloaded(record: FreesUpdateDownloadResult) {
+  private persistDownloaded(name: string, manifest: SignedUpdateManifest) {
+    let temp: string | undefined
     try {
       const records = this.readDownloadedRecords()
-      records[record.name] = record
-      writeFileSync(this.downloadedRecordPath(), JSON.stringify(records, null, 2), { mode: 0o600 })
+      records.delete(name)
+      records.set(name, manifest)
+      const destination = this.downloadedRecordPath()
+      temp = destination + '.' + randomBytes(6).toString('hex') + '.tmp'
+      const recent = Object.fromEntries([...records].slice(-4))
+      writeFileSync(temp, JSON.stringify(recent), { mode: 0o600, flag: 'wx' })
+      renameSync(temp, destination)
     } catch {
-      // A stale download is still usable this session; cache failure is not fatal.
+      // An unavailable cache must not invalidate the in-memory download.
+      if (temp) {
+        try { rmSync(temp, { force: true }) } catch {}
+      }
     }
   }
 
   async getDownloadedUpdate(assetName?: string): Promise<FreesUpdateDownloadResult | null> {
     const records = this.readDownloadedRecords()
-    const candidates = Object.values(records)
-      .filter(record => !assetName || record.name === assetName)
-      .sort((left, right) => compareVersions(right.version, left.version))
+    for (const [key, manifest] of this.downloaded ?? []) records.set(key, manifest)
+    const target = await this.getUpdateTarget()
+    const candidates: FreesUpdateDownloadResult[] = []
+    for (const [name, manifest] of records) {
+      if (assetName && name !== assetName) continue
+      try {
+        const { version, assets } = verifyUpdateManifest(manifest)
+        if (compareVersions(version, freesSoftwareVersion(this.app.version)) <= 0) continue
+        const asset = assets.find(a => a.name === name)
+        if (!asset || !assetMatchesTarget(name, target.platform, target.arch)) continue
+        const path = join(this.app.host.getPath('downloads'), 'Frees Craft Updates', version, name)
+        const stat = lstatSync(path)
+        if (stat.isFile() && stat.size === asset.bytes) candidates.push({ ...asset, path, version })
+      } catch {
+        // Ignore stale, unreadable or unsigned entries independently.
+      }
+    }
+    candidates.sort((a, b) => compareVersions(b.version, a.version))
     for (const record of candidates) {
       try {
-        if (existsSync(record.path) && statSync(record.path).size === record.bytes) return record
+        if (await sha256File(record.path) === record.sha256) return record
       } catch {
-        // Ignore an unreadable stale cache entry.
+        // A cleaned downloads folder must not interrupt application startup.
       }
     }
     return null
@@ -266,16 +296,8 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
   }
 
   async installDownloadedUpdate(assetName: string): Promise<FreesUpdateInstallResult> {
-    const record = this.downloaded?.get(assetName) ?? await this.getDownloadedUpdate(assetName)
+    const record = await this.getDownloadedUpdate(assetName)
     if (!record) throw new Error('update_not_downloaded')
-    if (!existsSync(record.path) || statSync(record.path).size !== record.bytes) {
-      this.downloaded?.delete(assetName)
-      throw new Error('update_asset_verify_failed')
-    }
-    if (await sha256File(record.path) !== record.sha256) {
-      this.downloaded?.delete(assetName)
-      throw new Error('update_asset_verify_failed')
-    }
     const target = await this.getUpdateTarget()
     if (!assetMatchesTarget(record.name, target.platform, target.arch)) throw new Error('update_asset_platform_mismatch')
 
@@ -295,6 +317,8 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
       // executed as an installer; it is revealed for manual replacement.
       if (target.platform === 'win32' && /-setup\.exe$/i.test(record.name)) {
         const child = spawn(record.path, ['/S'], { detached: true, stdio: 'ignore', windowsHide: true })
+        // A failed spawn is asynchronous; keep the app alive and unlock it.
+        await once(child, 'spawn')
         child.unref()
         setTimeout(() => { void this.app.quit() }, 1200)
         return { status: 'installing', path: record.path, message: '安装程序已启动，应用即将退出。' }
@@ -332,6 +356,7 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
 
   private async fetchJson<T>(url: string, token: string): Promise<T> {
     const response = await fetch(url, {
+      signal: AbortSignal.timeout(20_000),
       headers: {
         accept: 'application/vnd.github+json',
         'x-github-api-version': '2022-11-28',
@@ -347,7 +372,7 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
   private assetUrl(asset: GithubAsset, token: string) {
     const url = new URL(token ? asset.url : asset.browser_download_url)
     // Only GitHub release endpoints may receive an optional credential.
-    if (url.protocol !== 'https:' || (token
+    if (url.protocol !== 'https:' || url.port || url.username || url.password || (token
       ? url.hostname !== 'api.github.com' || !url.pathname.startsWith(`/repos/${repository}/releases/assets/`)
       : url.hostname !== 'github.com' || !url.pathname.startsWith(`/${repository}/releases/download/`))) {
       throw new Error('update_asset_url_invalid')
@@ -358,6 +383,7 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
   private async downloadAsset(asset: GithubAsset, token: string) {
     if (asset.size > maxManifestBytes) throw new Error('update_manifest_too_large')
     const response = await fetch(this.assetUrl(asset, token), {
+      signal: AbortSignal.timeout(30_000),
       headers: {
         accept: 'application/octet-stream',
         ...(token ? { authorization: `Bearer ${token}` } : {}),

@@ -140,7 +140,7 @@ const defaultExcludedNested = new Set([
 ])
 
 export function scanPackDirectory(root: string, options: ScanOptions = {}): PackScan {
-  const exclude = new Set([...defaultExcludedTopLevel, ...(options.exclude ?? [])])
+  const exclude = new Set([...defaultExcludedTopLevel, ...(options.exclude ?? [])].map(name => name.toLowerCase()))
   const maxFiles = options.maxFiles ?? maxPackFiles
   const files: PackFile[] = []
   const skipped: string[] = []
@@ -152,13 +152,13 @@ export function scanPackDirectory(root: string, options: ScanOptions = {}): Pack
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const absolute = join(dir, entry.name)
       const rel = relativeDir ? `${relativeDir}/${entry.name}` : entry.name
-      if (relativeDir === '' && exclude.has(entry.name)) {
+      if (relativeDir === '' && exclude.has(entry.name.toLowerCase())) {
         skipped.push(rel)
         continue
       }
       if (entry.isSymbolicLink()) throw new Error(`pack_symlink_unsupported:${rel}`)
       if (entry.isDirectory()) {
-        if (defaultExcludedNested.has(entry.name)) {
+        if (defaultExcludedNested.has(entry.name.toLowerCase())) {
           skipped.push(rel)
           continue
         }
@@ -169,7 +169,7 @@ export function scanPackDirectory(root: string, options: ScanOptions = {}): Pack
         skipped.push(rel)
         continue
       }
-      if (relativeDir === '' && exclude.has(entry.name)) {
+      if (relativeDir === '' && exclude.has(entry.name.toLowerCase())) {
         skipped.push(rel)
         continue
       }
@@ -266,7 +266,7 @@ export function diffPack(manifest: SignedPackManifest, local: PackScan): PackDif
   }
   // Legacy manifests published before instance.json was excluded still list
   // it. Never require or copy launcher metadata; the local instance owns it.
-  const wanted = new Set(manifest.files.map((file) => file.path).filter(path => path !== 'instance.json'))
+  const wanted = new Set(manifest.files.map((file) => file.path).filter(path => path.toLowerCase() !== 'instance.json'))
   const entries: PackDiffEntry[] = []
   let totalBytes = 0
   let missingBytes = 0
@@ -274,7 +274,7 @@ export function diffPack(manifest: SignedPackManifest, local: PackScan): PackDif
   let updateBytes = 0
   let ok = 0
   for (const file of manifest.files) {
-    if (file.path === 'instance.json') continue
+    if (file.path.toLowerCase() === 'instance.json') continue
     totalBytes += file.bytes
     const existing = byPath.get(file.path)
     if (existing?.sha256 === file.sha256) {

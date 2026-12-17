@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { EventEmitter } from 'node:events'
+import { spawn } from 'node:child_process'
 import { version as softwareVersion } from '../../../../package.json'
 
+vi.mock('./FreesCraftService', () => ({ FreesCraftService: class {} }))
+vi.mock('node:child_process', () => ({ spawn: vi.fn() }))
 vi.mock('~/app', () => ({ Inject: () => () => {}, LauncherAppKey: 'app', LauncherApp: class {} }))
 vi.mock('~/service', () => ({ AbstractService: class {}, ExposeServiceKey: () => (value: unknown) => value }))
 vi.mock('@xmcl/runtime-api', () => ({ FreesUpdateServiceKey: 'update', TaskState: { Running: 0, Cancelled: 1, Succeed: 2, Failed: 3 } }))
@@ -64,8 +68,16 @@ describe('public signed release transport', () => {
     const { service, fetchMock } = setup()
     fetchMock.mockReset().mockResolvedValueOnce(Response.json([release]))
       .mockResolvedValueOnce(Response.json({ payload: { ...payload, version: '0.3.0' } }))
-    expect(await service.checkUpdate()).toMatchObject({ error: 'update_manifest_release_mismatch' })
+    expect(await service.checkUpdate()).toMatchObject({ available: false, error: 'update_manifest_release_mismatch' })
     await expect(service.downloadUpdate('anything')).rejects.toThrow()
+  })
+  it('looks beyond a full page of prereleases for a stable upgrade', async () => {
+    const { service, fetchMock } = setup()
+    fetchMock.mockReset().mockResolvedValueOnce(Response.json(Array(100).fill({ ...release, prerelease: true, tag_name: 'v0.3.0-alpha.1' })))
+      .mockResolvedValueOnce(Response.json([release]))
+      .mockResolvedValueOnce(Response.json({ payload }))
+    expect(await service.checkUpdate()).toMatchObject({ available: true, latestVersion: '0.2.0' })
+    expect(fetchMock.mock.calls[1][0]).toContain('&page=2')
   })
   it('does not request an untrusted asset location', async () => {
     const { service, fetchMock } = setup()
@@ -87,7 +99,7 @@ describe('public signed release transport', () => {
 })
 
 
-function setupDownload(expected: Uint8Array) {
+function setupDownload(expected: Uint8Array, platform = 'darwin') {
   const directory = mkdtempSync(join(tmpdir(), 'frees-update-test-'))
   directories.push(directory)
   const service = Object.create(FreesUpdateService.prototype) as FreesUpdateService
@@ -104,12 +116,17 @@ function setupDownload(expected: Uint8Array) {
   }
   pluginTasks(app as never, {} as never)
   const sha256 = createHash('sha256').update(expected).digest('hex')
-  const downloadAsset = { ...asset, name: 'frees-craft-test.zip' }
+  const downloadAsset = { ...asset, name: platform === 'win32' ? 'frees-craft-0.2.0-win-arm64-setup.exe' : 'frees-craft-0.2.0-darwin-arm64.zip' }
+  const signedPayload = { ...payload, assets: [{ name: downloadAsset.name, bytes: expected.length, sha256 }] }
+  const cache = join(directory, 'cache.json')
   Object.assign(service, {
-    app,
+    app: { ...app, version: '0.1.0' },
+    getAppDataPath: () => cache,
+    getUpdateTarget: async () => ({ platform, arch: 'arm64' }),
     lastCheck: {
       release: { ...release, assets: [downloadAsset] },
-      payload: { ...payload, assets: [{ name: downloadAsset.name, bytes: expected.length, sha256 }] },
+      payload: signedPayload,
+      manifest: { payload: signedPayload, signature: 'fixture' },
       token: '',
     },
   })
@@ -117,7 +134,7 @@ function setupDownload(expected: Uint8Array) {
   vi.stubGlobal('fetch', fetchMock)
   const output = join(directory, 'Frees Craft Updates', payload.version)
   const poll = () => handlers.get('task-poll')!({}) as Array<{ id: string; state: number; progress: { progress: number; total: number; speed: number; acceptRanges: boolean }; error?: Error }>
-  return { service, fetchMock, output, poll, cancel: (id: string) => handlers.get('task-operation')!({}, { type: 'cancel', id }), downloadAsset }
+  return { service, fetchMock, output, cache, poll, cancel: (id: string) => handlers.get('task-operation')!({}, { type: 'cancel', id }), downloadAsset }
 }
 
 describe('signed update asset task and disk transaction', () => {
@@ -130,6 +147,41 @@ describe('signed update asset task and disk transaction', () => {
     expect(readdirSync(output)).toEqual([downloadAsset.name])
     expect(poll()[0]).toMatchObject({ type: 'downloaUpdate', state: 2, operation: 'manual', version: '0.2.0', progress: { progress: bytes.length, total: bytes.length, speed: 0, acceptRanges: false } })
     expect(fetchMock.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal)
+  })
+  it('restores a verified update after restart but ignores stale bytes, unsigned records and downgrades', async () => {
+    const bytes = Buffer.from('fixture')
+    const { service, fetchMock, cache, downloadAsset } = setupDownload(bytes)
+    fetchMock.mockResolvedValue(new Response(bytes))
+    const record = await service.downloadUpdate(downloadAsset.name)
+    Object.assign(service, { downloaded: undefined, lastCheck: undefined })
+    expect(await service.getDownloadedUpdate()).toEqual(record)
+    const signedCache = readFileSync(cache)
+    writeFileSync(cache, JSON.stringify({ [record.name]: record }))
+    expect(await service.getDownloadedUpdate()).toBeNull()
+    writeFileSync(cache, signedCache)
+    writeFileSync(record.path, Buffer.from('changed'))
+    expect(await service.getDownloadedUpdate()).toBeNull()
+    writeFileSync(record.path, bytes)
+    Object.assign((service as any).app, { version: '0.2.1' })
+    expect(await service.getDownloadedUpdate()).toBeNull()
+  })
+  it('releases the install guard when Windows cannot start the installer', async () => {
+    const bytes = Buffer.from('fixture')
+    const { service, fetchMock, downloadAsset } = setupDownload(bytes, 'win32')
+    fetchMock.mockResolvedValue(new Response(bytes))
+    await service.downloadUpdate(downloadAsset.name)
+    const guard = { beginUpdateInstall: vi.fn(async () => []), cancelUpdateInstall: vi.fn(async () => {}) }
+    const quit = vi.fn()
+    Object.assign((service as any).app, { registry: { get: async () => guard }, quit })
+    const child = Object.assign(new EventEmitter(), { unref: vi.fn() })
+    vi.mocked(spawn).mockImplementationOnce(() => {
+      queueMicrotask(() => child.emit('error', new Error('installer unavailable')))
+      return child as never
+    })
+    await expect(service.installDownloadedUpdate(downloadAsset.name)).rejects.toThrow('installer unavailable')
+    expect(guard.cancelUpdateInstall).toHaveBeenCalledOnce()
+    expect(child.unref).not.toHaveBeenCalled()
+    expect(quit).not.toHaveBeenCalled()
   })
   it('rejects an oversized stream, removes partial bytes and preserves a previous verified file', async () => {
     const { service, fetchMock, output, poll, downloadAsset } = setupDownload(Buffer.from('abc'))

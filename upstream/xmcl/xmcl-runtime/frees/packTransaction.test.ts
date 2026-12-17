@@ -18,6 +18,13 @@ function fixture() {
 }
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 describe('room pack transaction', () => {
+  it('excludes differently cased private files consistently on case-insensitive volumes', () => {
+    const root = dir()
+    write(root, 'Saves/world/level.dat', 'private')
+    write(root, 'INSTANCE.JSON', 'metadata')
+    write(root, 'mods/A.jar', 'mod')
+    expect(scanPackDirectory(root).files.map(file => file.path)).toEqual(['mods/A.jar'])
+  })
   it('ignores volatile instance.json in scans and legacy signed manifests', () => {
     const source = dir()
     write(source, 'mods/a.jar', 'new-a')
@@ -79,6 +86,7 @@ describe('room pack transaction', () => {
     expect(() => assertNoPendingPackTransaction(f.target)).not.toThrow()
     expect(readFileSync(join(f.target, 'saves/world/level.dat'), 'utf8')).toBe('world')
     const tx = readdirSync(join(f.target, '.frees-craft/pack-transactions')).find(n => n !== 'current.json')!
+    expect(existsSync(join(f.target, '.frees-craft/pack-transactions', tx, 'staged/mods/a.jar'))).toBe(false)
     expect(readFileSync(join(f.target, '.frees-craft/pack-transactions', tx, 'previous/mods/extra.jar'), 'utf8')).toBe('extra')
   })
   it('rejects bad content and running-instance writes before touching the instance', async () => {

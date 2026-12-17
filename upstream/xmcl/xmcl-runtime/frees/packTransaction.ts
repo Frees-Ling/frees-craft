@@ -4,7 +4,7 @@ import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, o
 import { dirname, join, resolve, sep } from 'node:path'
 
 const active = new Set<string>()
-const privatePaths = new Set(['.frees-craft', 'saves', 'logs', 'crash-reports', 'screenshots', 'backups', 'shaderpacks', 'options.txt', 'optionsof.txt', 'servers.dat', 'servers.dat_old', 'usercache.json', 'usernamecache.json', 'launcher_profiles.json', 'launcher_accounts.json', 'launcher_profiles_microsoft_store.json', 'realms_persistence.json', '.mixin.out', 'downloads', '.cache', 'temp', 'libraries', 'versions', 'assets', 'jre', 'runtime', 'natives'])
+const privatePaths = new Set(['instance.json', '.frees-craft', 'saves', 'logs', 'crash-reports', 'screenshots', 'backups', 'shaderpacks', 'options.txt', 'optionsof.txt', 'servers.dat', 'servers.dat_old', 'usercache.json', 'usernamecache.json', 'launcher_profiles.json', 'launcher_accounts.json', 'launcher_profiles_microsoft_store.json', 'realms_persistence.json', '.mixin.out', 'downloads', '.cache', 'temp', 'libraries', 'versions', 'assets', 'jre', 'runtime', 'natives'])
 
 interface Operation { path: string; original: boolean; started: boolean }
 interface Journal {
@@ -27,7 +27,7 @@ function safePath(root: string, relative: string): string {
   let cursor = root
   for (const part of relative.split('/')) {
     cursor = join(cursor, part)
-    if (existsSync(cursor) && lstatSync(cursor).isSymbolicLink()) throw new Error('pack_path_escape')
+    if (lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('pack_path_escape')
   }
   return result
 }
@@ -115,9 +115,15 @@ export async function installPackTransaction(options: InstallPackOptions) {
 }
 async function install(options: InstallPackOptions) {
   verifyPack(options.manifest)
-  const names = options.manifest.files.map(file => file.path.toLowerCase()).sort()
-  if (names.some((name, index) => index > 0 && (name === names[index - 1] || name.startsWith(names[index - 1] + '/')))) throw new Error('pack_path_conflict')
+  const names = new Set(options.manifest.files.map(file => file.path.toLowerCase()))
+  if (names.size !== options.manifest.files.length) throw new Error('pack_path_conflict')
+  for (const name of names) {
+    for (let slash = name.indexOf('/'); slash !== -1; slash = name.indexOf('/', slash + 1)) {
+      if (names.has(name.slice(0, slash))) throw new Error('pack_path_conflict')
+    }
+  }
   for (const file of options.manifest.files) {
+    if (file.path.toLowerCase() === 'instance.json') continue // Legacy signed metadata is ignored by diffPack.
     if (privatePaths.has(file.path.split('/')[0].toLowerCase())) throw new Error('pack_private_path_forbidden')
   }
   await options.assertIdle()
@@ -135,6 +141,7 @@ async function install(options: InstallPackOptions) {
   const pending = diff.entries.filter(e => e.action !== 'ok')
   const totalBytes = pending.reduce((sum, entry) => sum + entry.bytes, 0)
   if (totalBytes > 16 * 1024 ** 3) throw new Error('pack_transfer_too_large')
+  const pendingPaths = new Set(pending.map(e => e.path))
   let bytes = 0
   let files = 0
   for (const entry of pending) {
@@ -172,7 +179,7 @@ async function install(options: InstallPackOptions) {
         mkdirSync(dirname(backup), { recursive: true, mode: 0o700 })
         renameSync(target, backup)
       }
-      if (pending.some(e => e.path === op.path)) {
+      if (pendingPaths.has(op.path)) {
         mkdirSync(dirname(target), { recursive: true, mode: 0o700 })
         const staged = safePath(root, `.frees-craft/pack-transactions/${journal.id}/staged/${op.path}`)
         const temporary = safePath(root, `.frees-craft/pack-transactions/${journal.id}/commit.tmp`)
@@ -184,7 +191,14 @@ async function install(options: InstallPackOptions) {
     if (finalDiff.ok !== finalDiff.entries.length || finalDiff.extra.length) throw new Error('pack_final_verification_failed')
     journal.phase = 'committed'
     persist(locations.journal, journal)
-    // previous/ retains replaced and extra files as a private quarantine.
+    // Only discard our staged copies after the committed journal is durable.
+    // Retain previous/ for recovery; cleanup failures cannot undo a verified pack.
+    for (const entry of pending) {
+      try {
+        const stage = safePath(root, '.frees-craft/pack-transactions/' + journal.id + '/staged/' + entry.path)
+        rmSync(stage, { force: true })
+      } catch { /* Non-fatal if the staged copy is still open. */ }
+    }
     return finalDiff
   } catch (error) {
     rollback(root, journal)

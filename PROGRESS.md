@@ -12,9 +12,22 @@
 基线 `81db23c`。按顺序：下载及安装 `c425031`、更新校验和本地服务 `d236a1b`、实例保护 `3f83708`、资源隔离 `9ee5698`、启动与跨模块集成 `cb3db0c`。旧里程碑验收记录保留，不代替新版验收。详细范围见 [功能矩阵](docs/FEATURE-MATRIX.md) 与 [对照检查](docs/15-pcl2-acceptance.md)。
 
 - 本机 Mac ARM64：根目录 `tsc --noEmit`、`vitest run` 21 文件 94 例通过；在 upstream/xmcl 用已安装的 Vitest 执行 `test:frees` 的完整参数，82 文件 663 例通过。合计 757 例，不重复计入分组回归。Node 26 提示 localStorage 实验性警告。
-- 桌面 API、runtime、Electron 主进程与 preload 分别执行 `tsc --noEmit`，UI `vue-tsc --noEmit` 通过。UI `vite build --emptyOutDir`、`node scripts/verify-bundle.mjs`、根工具 check-renderer-globals 通过，39 chunks，0 孤立引用；Electron `BUILD_TARGET=none tsx build.ts` 成功，无分发安装包。
+- 桌面 API、runtime、Electron 主进程与 preload 分别执行 `tsc --noEmit`，UI `vue-tsc --noEmit` 通过。UI `vite build --emptyOutDir`、`node scripts/verify-bundle.mjs`、根工具 check-renderer-globals 通过，39 chunks，0 孤立引用；Electron `BUILD_TARGET=none tsx build.ts` 成功。后续本地候选包见下节。
 - 隔离 Electron 双中文实例运行：9 个 DOM 检查点通过，覆盖首页、安装筛选、实例、下载中心、资源切换、模组与宽屏等。启动等待在 IPC 侧模拟，真实点击跨页取消并检查请求 ID 和等待状态；不等同于实际启动游戏。隐藏窗口截图不稳定，不算视觉验收。之后去除全局房间 PID 误显示、关闭旧 XMCL 后台检查，重新编译通过。
 - 下一步：真实账号与 JVM、Windows 原生安装、macOS 签名和升级、跨设备房间及真实大包尚未验收。无 Release、无 tag。核对发布签名和平台 ABI 后再考虑发布。
+
+### alpha.17 本地 Mac ARM64 原生候选包
+
+源码提交 `f08be97`。正式构建首次卡在严格 pnpm 布局中 MSAL broker 从错误的依赖包定位；已改为从 runtime 解析 broker、再由 broker 解析其 runtime 依赖，不改变认证逻辑。Electron 类型检查、原生重编、生产打包（Electron 43.8.1）、校验通过。构建命令：在 `upstream/xmcl/xmcl-electron-app` 运行 `CSC_IDENTITY_AUTO_DISCOVERY=false BUILD_ARCH=arm64 BUILD_TARGET=mac NODE_ENV=production node_modules/.bin/tsx build.ts`。
+
+产物在本地 checkout 的 `upstream/xmcl/xmcl-electron-app/build/output/`，未上传：
+
+| 文件 | 字节 | SHA-256 |
+|---|---:|---|
+| `frees-craft-0.1.0-alpha.17-arm64.dmg` | 127481244 | `74c13028e77bd73f8acc04a5749be86bdc8c10631df2529ac24e82d6f494449a` |
+| `frees-craft-0.1.0-alpha.17-darwin-arm64.zip` | 127525961 | `62c29338ed75131c23b30e324f0d9cb838db75a21200580ad077c66857849078` |
+
+DMG `hdiutil verify`、ZIP `unzip -tq` 成功；应用主二进制 Mach-O ARM64、版本 0.1.0-alpha.17。主二进制为 linker ad-hoc 签名（无开发者签名、公证或 Gatekeeper 验收）。从实际打包后的 ASAR 用 Electron 开隔离配置，9 点 UI 回归与模拟 IPC 取消通过。这不是 Finder 安装或实际 Minecraft 进程验收。没有专用授权测试账户，未复用用户账号、游戏缓存或存档；Windows 仅有发布工作流的原生 runner，未触发发布。未打 tag、未合并 main。
 
 ## alpha.16 P0 状态
 

@@ -3,13 +3,19 @@ import {
   LocalCollectionState,
   Settings,
 } from '@xmcl/runtime-api'
-import { ensureDir, mkdtemp, realpath, readFile, readJson, readlink, rm, symlink, writeFile, writeJson } from 'fs-extra'
+import { ensureDir, ensureFile, mkdtemp, realpath, readdir, readFile, readJson, readlink, rm, symlink, writeFile, writeJson } from 'fs-extra'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { open, readAllEntries } from '@xmcl/unzip'
 import { kRestoreMaintenance } from './restoreMaintenance'
 import { RestoreTransaction } from './restoreTransaction'
+
+vi.mock('fs-extra', async (importOriginal) => {
+  const module = await importOriginal<typeof import('fs-extra') & { default?: typeof import('fs-extra') }>()
+  const original = module.default ?? module
+  return { ...original, readdir: vi.fn(original.readdir), readFile: vi.fn(original.readFile), ensureFile: vi.fn(original.ensureFile) }
+})
 
 vi.mock('~/app', () => ({
   LauncherAppKey: Symbol('LauncherAppKey'),
@@ -532,6 +538,113 @@ describe('BackupService', () => {
     const entries = await readAllEntries(zip)
     const hasBedrock = entries.some((e) => e.fileName.includes('BedrockInst'))
     expect(hasBedrock).toBe(false)
+  })
+
+  test('does not publish an archive for corrupt selected instance metadata', async () => {
+    const instancePath = join(gameDataDir, 'broken')
+    await ensureDir(instancePath)
+    await writeFile(join(instancePath, 'instance.json'), '{')
+    const destinationPath = join(tempDir, 'broken.xmclbackup')
+    await expect(backupService.createBackup({ destinationPath, instances: [{ instancePath, includeSaves: true }] }))
+      .rejects.toThrow('Cannot read selected backup instance metadata')
+    expect(await readdir(tempDir)).not.toContain('broken.xmclbackup')
+  })
+
+  test('does not publish a partial backup when a selected save directory is unreadable', async () => {
+    const instancePath = join(gameDataDir, 'instance')
+    const world = join(instancePath, 'saves', 'world')
+    await ensureDir(world)
+    await writeJson(join(instancePath, 'instance.json'), { name: 'Backup test' })
+    await writeFile(join(world, 'level.dat'), 'synthetic world')
+    const original = vi.mocked(readdir).getMockImplementation()!
+    const dir = original as unknown as (path: string) => Promise<string[]>
+    vi.mocked(readdir).mockImplementation(((path: string) => path === world
+      ? Promise.reject(Object.assign(new Error('Permission denied for synthetic save'), { code: 'EACCES' }))
+      : dir(path)) as typeof readdir)
+    try {
+      const destinationPath = join(tempDir, 'partial.xmclbackup')
+      await expect(backupService.createBackup({ destinationPath, instances: [{ instancePath, includeSaves: true }] }))
+        .rejects.toMatchObject({ code: 'EACCES' })
+      expect(await dir(tempDir)).not.toContain('partial.xmclbackup')
+    } finally {
+      vi.mocked(readdir).mockImplementation(original)
+    }
+  })
+
+  test.each([
+    ['setting.json', { includeSettings: true }],
+    ['collections.json', { includeCollections: true }],
+    ['theme.css', { includeThemes: true }],
+  ] as const)('rejects a selected %s that exists but cannot be read', async (name, selection) => {
+    const source = join(appDataDir, name)
+    await writeFile(source, 'synthetic')
+    const original = vi.mocked(readFile).getMockImplementation()!
+    const read = original as unknown as (path: string) => Promise<Buffer>
+    vi.mocked(readFile).mockImplementation(((path: string) => path === source
+      ? Promise.reject(Object.assign(new Error('Synthetic disk read failed'), { code: 'EIO' }))
+      : read(path)) as typeof readFile)
+    try {
+      const destinationPath = join(tempDir, 'partial-config.xmclbackup')
+      await expect(backupService.createBackup({ destinationPath, ...selection })).rejects.toMatchObject({ code: 'EIO' })
+      expect(await readdir(tempDir)).not.toContain('partial-config.xmclbackup')
+    } finally {
+      vi.mocked(readFile).mockImplementation(original)
+    }
+  })
+
+  test('allows selected launcher settings that have not been created yet', async () => {
+    const archive = await backupService.createBackup({ destinationPath: join(tempDir, 'empty'), includeSettings: true, includeCollections: true, includeThemes: true })
+    const manifest = await backupService.loadBackupManifest(archive)
+    expect(manifest.includes).toMatchObject({ settings: false, collections: false, themes: false })
+  })
+
+  test('rejects when a save disappears after enumeration but before ZIP streaming', async () => {
+    const instancePath = join(gameDataDir, 'usb-instance')
+    const world = join(instancePath, 'saves', 'world')
+    const level = join(world, 'level.dat')
+    await ensureDir(world)
+    await writeJson(join(instancePath, 'instance.json'), { name: 'USB instance' })
+    await writeFile(level, 'synthetic world')
+    const original = vi.mocked(ensureFile).getMockImplementation()!
+    const ensure = original as unknown as (path: string) => Promise<void>
+    vi.mocked(ensureFile).mockImplementation((async (path: string) => {
+      if (path.endsWith('archive.partial')) await rm(level)
+      return ensure(path)
+    }) as typeof ensureFile)
+    try {
+      const destinationPath = join(tempDir, 'source-disconnected.xmclbackup')
+      await expect(backupService.createBackup({ destinationPath, instances: [{ instancePath, includeSaves: true }] }))
+        .rejects.toMatchObject({ code: 'ENOENT' })
+      expect(await readdir(tempDir)).not.toContain('source-disconnected.xmclbackup')
+    } finally {
+      vi.mocked(ensureFile).mockImplementation(original)
+    }
+  })
+
+  test('keeps the last successful auto-backup when a selected instance is unavailable', async () => {
+    const instancePath = join(gameDataDir, 'available')
+    const external = join(gameDataDir, 'external')
+    for (const path of [instancePath, external]) {
+      await ensureDir(path)
+      await writeJson(join(path, 'instance.json'), { name: path === external ? 'External' : 'Local' })
+    }
+    await backupService.setAutoBackupConfig({
+      enabled: false,
+      destinationDir: join(tempDir, 'auto-backups'),
+      maxBackups: 1,
+      instancePaths: [instancePath, external],
+      includeSaves: true,
+    })
+    // No saves folder is a valid empty selection for these new instances.
+    const prior = await backupService.runAutoBackupNow()
+    expect(prior).toBeTruthy()
+    await rm(external, { recursive: true })
+    await expect(backupService.runAutoBackupNow()).rejects.toThrow('Cannot read selected backup instance metadata')
+    const files = await backupService.listAutoBackups()
+    expect(files.map(file => file.filePath)).toEqual([prior])
+    const cfg = await backupService.getAutoBackupConfig()
+    expect(cfg.lastBackupPath).toBe(prior)
+    expect(cfg.lastError).toContain('Cannot read selected backup instance metadata')
   })
 
   test('auto-backup is disabled by default and backs up one or multiple Java instances with retention rotation', async () => {

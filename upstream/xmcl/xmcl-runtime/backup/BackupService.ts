@@ -15,9 +15,9 @@ import {
 import { open, openEntryReadStream, readAllEntries } from '@xmcl/unzip'
 
 type ZipEntry = Awaited<ReturnType<typeof readAllEntries>>[number]
-import { createWriteStream } from 'fs'
+import { createReadStream, createWriteStream, type Stats } from 'fs'
 import { InstanceSchema } from '@xmcl/instance'
-import { Writable } from 'stream'
+import { Readable, Writable } from 'stream'
 import { copyFile, link, mkdir, mkdtemp, open as openFile, rm, symlink, writeFile } from 'fs/promises'
 import { safeBackupPath, validateInstanceFolder } from './safePath'
 import { backupByteLimiter, readBackupJSON, readBoundedBackupEntries, validateBackupEntries, validateBackupManifest } from './archiveValidation'
@@ -28,11 +28,9 @@ import { recoverRestore } from '~/infra/recoverRestore'
 import { selectAutoBackupDeletions } from './autoBackupRetention'
 import { kRestoreMaintenance, type RestorePublishPlan } from './restoreMaintenance'
 import {
-  close as closeFs,
   ensureDir,
   existsSync,
   lstat,
-  open as openFs,
   readdir,
   readFile,
   readJson,
@@ -112,16 +110,24 @@ function isKnownInstanceDir(dir: string): boolean {
   )
 }
 
-async function isSafeRegularFile(fullPath: string): Promise<boolean> {
+async function readSelectedInstance(instancePath: string) {
+  const metadata = join(instancePath, 'instance.json')
   try {
-    const s = await lstat(fullPath)
-    if (!s.isFile() || s.isSymbolicLink()) return false
-    const fd = await openFs(fullPath, 'r')
-    await closeFs(fd)
-    return true
-  } catch {
-    return false
+    if (!(await lstat(metadata)).isFile()) throw new Error('Instance metadata must be a regular file')
+    const content = await readFile(metadata)
+    const data = JSON.parse(content.toString('utf8').replace(/^\uFEFF/, ''))
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid instance metadata')
+    return { data, content }
+  } catch (cause) {
+    throw new Error(`Cannot read selected backup instance metadata: ${metadata}`, { cause })
   }
+}
+
+async function statOptionalBackupSource(path: string) {
+  return lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return undefined
+    throw error
+  })
 }
 
 async function copyRestoreTree(source: string, destination: string, signal?: AbortSignal, managedLinks?: ManagedRestoreLinks, sourceRoot = source): Promise<void> {
@@ -224,6 +230,20 @@ export class BackupService extends AbstractService implements IBackupService {
     }
 
     const zipFile = new ZipFile()
+    // Yazl addFile starts stat/read as soon as a source is queued, before
+    // writeZipFile awaits its destination and installs error handlers. Use
+    // cold file streams so the pipeline owns failures from the first read.
+    const output = zipFile.outputStream as Readable
+    const readyToRead = new Promise<void>(resolve => output.once('resume', resolve))
+    const addBackupFile = (source: string, entry: string, stat: Stats) => {
+      const data = Readable.from((async function* () {
+        await readyToRead
+        signal?.throwIfAborted()
+        yield* createReadStream(source, { signal })
+      })(), { objectMode: false })
+      data.once('error', error => output.destroy(error))
+      zipFile.addReadStream(data, entry, { size: stat.size, mode: stat.mode, mtime: stat.mtime })
+    }
     const manifestInstances: BackupManifestInstanceItem[] = []
     let totalUncompressedBytes = 0
 
@@ -236,16 +256,17 @@ export class BackupService extends AbstractService implements IBackupService {
       configs: options.instances?.some((i) => i.includeConfigs) ? { current: 0, total: 0 } : undefined,
     }
 
-    // Quick pre-count for selected instances to provide immediate totals in UI
-    if (options.instances && options.instances.length > 0) {
-      for (const inst of options.instances) {
-        if (!existsSync(inst.instancePath)) continue
+    const selectedInstances = []
+    for (const inst of options.instances ?? []) {
+      signal?.throwIfAborted()
+      const { data, content } = await readSelectedInstance(inst.instancePath)
+      // Bedrock is explicitly outside the Java backup format.
+      if (data.edition !== 'bedrock') selectedInstances.push({ inst, data, content })
+    }
 
-        const instanceJsonPath = join(inst.instancePath, 'instance.json')
-        if (existsSync(instanceJsonPath)) {
-          const instData = await readJson(instanceJsonPath).catch(() => undefined)
-          if (instData?.edition === 'bedrock') continue
-        }
+    // These totals are estimates only. The actual archive scan fails on I/O errors.
+    if (selectedInstances.length > 0) {
+      for (const { inst } of selectedInstances) {
 
         if (inst.includeSaves && counts.saves) {
           const savesDir = join(inst.instancePath, 'saves')
@@ -320,6 +341,17 @@ export class BackupService extends AbstractService implements IBackupService {
       message: 'Preparing backup archive...',
     })
 
+    const addOptionalFile = async (name: string, archivePath: string): Promise<boolean> => {
+      const source = this.getAppDataPath(name)
+      const info = await statOptionalBackupSource(source)
+      if (!info) return false
+      if (!info.isFile()) throw new Error(`Backup source is not a regular file: ${source}`)
+      const content = await readFile(source)
+      zipFile.addBuffer(content, archivePath)
+      totalUncompressedBytes += content.length
+      return true
+    }
+
     // 1. Settings
     let includedSettings = false
     if (options.includeSettings) {
@@ -328,17 +360,7 @@ export class BackupService extends AbstractService implements IBackupService {
         percent: 6,
         message: 'Backing up launcher settings...',
       })
-      const settingJsonPath = this.getAppDataPath('setting.json')
-      if (existsSync(settingJsonPath)) {
-        try {
-          const content = await readFile(settingJsonPath)
-          zipFile.addBuffer(content, 'settings/setting.json')
-          totalUncompressedBytes += content.length
-          includedSettings = true
-        } catch (e) {
-          this.warn(`Failed to read setting.json for backup: ${e}`)
-        }
-      }
+      includedSettings = await addOptionalFile('setting.json', 'settings/setting.json')
     }
 
     // 2. Collections
@@ -349,17 +371,7 @@ export class BackupService extends AbstractService implements IBackupService {
         percent: 9,
         message: 'Backing up saved collections...',
       })
-      const collectionsJsonPath = this.getAppDataPath('collections.json')
-      if (existsSync(collectionsJsonPath)) {
-        try {
-          const content = await readFile(collectionsJsonPath)
-          zipFile.addBuffer(content, 'collections/collections.json')
-          totalUncompressedBytes += content.length
-          includedCollections = true
-        } catch (e) {
-          this.warn(`Failed to read collections.json for backup: ${e}`)
-        }
-      }
+      includedCollections = await addOptionalFile('collections.json', 'collections/collections.json')
     }
 
     // 3. Themes
@@ -370,74 +382,31 @@ export class BackupService extends AbstractService implements IBackupService {
         percent: 12,
         message: 'Backing up custom themes and media...',
       })
-      const themeJsonPath = this.getAppDataPath('theme.json')
-      const themeCssPath = this.getAppDataPath('theme.css')
+      includedThemes = await addOptionalFile('theme.json', 'themes/theme.json')
+      includedThemes = await addOptionalFile('theme.css', 'themes/theme.css') || includedThemes
+
       const themeMediaFolder = this.getAppDataPath('theme-media')
-
-      if (existsSync(themeJsonPath)) {
-        try {
-          const content = await readFile(themeJsonPath)
-          zipFile.addBuffer(content, 'themes/theme.json')
-          totalUncompressedBytes += content.length
+      const mediaStat = await statOptionalBackupSource(themeMediaFolder)
+      if (mediaStat) {
+        if (!mediaStat.isDirectory()) throw new Error(`Backup source is not a directory: ${themeMediaFolder}`)
+        for (const file of await readdir(themeMediaFolder)) {
+          const filePath = join(themeMediaFolder, file)
+          const info = await lstat(filePath)
+          if (!info.isFile()) continue
+          addBackupFile(filePath, `themes/theme-media/${file}`, info)
+          totalUncompressedBytes += info.size
           includedThemes = true
-        } catch (e) {
-          this.warn(`Failed to read theme.json for backup: ${e}`)
-        }
-      }
-
-      if (existsSync(themeCssPath)) {
-        try {
-          const content = await readFile(themeCssPath)
-          zipFile.addBuffer(content, 'themes/theme.css')
-          totalUncompressedBytes += content.length
-        } catch (e) {
-          this.warn(`Failed to read theme.css for backup: ${e}`)
-        }
-      }
-
-      if (existsSync(themeMediaFolder)) {
-        try {
-          const mediaFiles = await readdir(themeMediaFolder)
-          for (const file of mediaFiles) {
-            const filePath = join(themeMediaFolder, file)
-            const safe = await isSafeRegularFile(filePath)
-            if (safe) {
-              const fstat = await lstat(filePath).catch(() => undefined)
-              if (fstat) {
-                zipFile.addFile(filePath, `themes/theme-media/${file}`)
-                totalUncompressedBytes += fstat.size
-              }
-            }
-          }
-        } catch (e) {
-          this.warn(`Failed to read theme-media for backup: ${e}`)
         }
       }
     }
 
     // 4. Instances
-    if (options.instances && options.instances.length > 0) {
-      const totalInstances = options.instances.length
+    if (selectedInstances.length > 0) {
+      const totalInstances = selectedInstances.length
       for (let instIdx = 0; instIdx < totalInstances; instIdx++) {
         signal?.throwIfAborted()
-        const instOpt = options.instances[instIdx]
+        const { inst: instOpt, data: instData, content } = selectedInstances[instIdx]
         const instancePath = instOpt.instancePath
-        if (!existsSync(instancePath)) continue
-
-        const instanceJsonPath = join(instancePath, 'instance.json')
-        if (!existsSync(instanceJsonPath)) continue
-
-        let instData: any
-        try {
-          instData = await readJson(instanceJsonPath)
-        } catch {
-          continue
-        }
-
-        // Strictly exclude Bedrock edition instances
-        if (instData.edition === 'bedrock') {
-          continue
-        }
 
         const rawName = instData.name || basename(instancePath)
         let safeFolderName = filenamify(rawName, { replacement: '_' }) || 'instance'
@@ -446,6 +415,8 @@ export class BackupService extends AbstractService implements IBackupService {
         while (manifestInstances.some(i => i.folderName.normalize('NFC').toLowerCase() === safeFolderName.normalize('NFC').toLowerCase())) safeFolderName = `${baseName}-${++suffix}`
         validateInstanceFolder(safeFolderName)
         const zipPrefix = `instances/${safeFolderName}`
+        zipFile.addBuffer(content, `${zipPrefix}/instance.json`)
+        totalUncompressedBytes += content.length
 
         const baseInstPercent = Math.round(15 + (instIdx / totalInstances) * 45)
         emitProgress({
@@ -461,38 +432,37 @@ export class BackupService extends AbstractService implements IBackupService {
         const modsList: Array<{ fileName: string; size: number }> = []
 
         const scanAndAddDir = async (currentDir: string) => {
-          const entries = await readdir(currentDir).catch(() => [])
+          const entries = await readdir(currentDir)
           for (const entryName of entries) {
             signal?.throwIfAborted()
             const fullPath = join(currentDir, entryName)
             const relToInst = relative(instancePath, fullPath).replace(/\\/g, '/')
 
-            if (isExcludedPath(relToInst)) {
+            if (relToInst === 'instance.json' || isExcludedPath(relToInst)) {
               continue
             }
 
-            const s = await lstat(fullPath).catch(() => undefined)
-            if (!s) continue
+            const [topDir] = relToInst.split('/')
+            if (topDir === 'saves' && !instOpt.includeSaves) continue
+            if ((topDir === 'config' || topDir === 'defaultconfigs') && !instOpt.includeConfigs) continue
+            if (topDir === 'resourcepacks' && !instOpt.includeResourcePacks) continue
+            if (topDir === 'shaderpacks' && !instOpt.includeShaderPacks) continue
+            if (topDir === 'mods' && !instOpt.includeMods) continue
 
-            // Strictly never follow directory symlinks or junctions
+            const s = await lstat(fullPath)
+            // Strictly never follow directory symlinks or junctions.
             if (s.isSymbolicLink()) continue
 
-            const topDir = relToInst.split('/')[0]
-
             if (s.isDirectory()) {
-              if (topDir === 'saves' && !instOpt.includeSaves) continue
-              if ((topDir === 'config' || topDir === 'defaultconfigs') && !instOpt.includeConfigs) continue
-              if (topDir === 'resourcepacks' && !instOpt.includeResourcePacks) continue
-              if (topDir === 'shaderpacks' && !instOpt.includeShaderPacks) continue
               if (topDir === 'mods') {
-                if (!instOpt.includeMods) continue
                 // If modListOnly, do not recursively zip mods directory files
                 if (instOpt.modListOnly) {
-                  const modEntries = await readdir(fullPath).catch(() => [])
+                  const modEntries = await readdir(fullPath)
                   for (const m of modEntries) {
                     const mPath = join(fullPath, m)
-                    const ms = await lstat(mPath).catch(() => undefined)
-                    if (ms?.isFile() && !ms.isSymbolicLink() && (m.endsWith('.jar') || m.endsWith('.zip'))) {
+                    if (!m.endsWith('.jar') && !m.endsWith('.zip')) continue
+                    const ms = await lstat(mPath)
+                    if (ms.isFile()) {
                       modsCount++
                       modsList.push({ fileName: m, size: ms.size })
                       if (counts.mods) {
@@ -522,19 +492,15 @@ export class BackupService extends AbstractService implements IBackupService {
 
               await scanAndAddDir(fullPath)
             } else if (s.isFile()) {
-              // Ensure file is safely readable before adding to zip
-              const safe = await isSafeRegularFile(fullPath)
-              if (!safe) continue
-
-              if (relToInst === 'instance.json' || relToInst === 'icon.png' || relToInst === 'icon.ico' || relToInst === 'icon.gif') {
-                zipFile.addFile(fullPath, `${zipPrefix}/${relToInst}`)
+              if (relToInst === 'icon.png' || relToInst === 'icon.ico' || relToInst === 'icon.gif') {
+                addBackupFile(fullPath, `${zipPrefix}/${relToInst}`, s)
                 totalUncompressedBytes += s.size
                 continue
               }
 
               if (topDir === 'saves') {
                 if (instOpt.includeSaves) {
-                  zipFile.addFile(fullPath, `${zipPrefix}/${relToInst}`)
+                  addBackupFile(fullPath, `${zipPrefix}/${relToInst}`, s)
                   totalUncompressedBytes += s.size
                 }
                 continue
@@ -542,7 +508,7 @@ export class BackupService extends AbstractService implements IBackupService {
 
               if (topDir === 'config' || topDir === 'defaultconfigs' || relToInst === 'options.txt' || relToInst === 'servers.dat' || relToInst === 'servers.dat_old') {
                 if (instOpt.includeConfigs) {
-                  zipFile.addFile(fullPath, `${zipPrefix}/${relToInst}`)
+                  addBackupFile(fullPath, `${zipPrefix}/${relToInst}`, s)
                   totalUncompressedBytes += s.size
                   if (counts.configs) {
                     counts.configs.current++
@@ -553,7 +519,7 @@ export class BackupService extends AbstractService implements IBackupService {
 
               if (topDir === 'resourcepacks') {
                 if (instOpt.includeResourcePacks) {
-                  zipFile.addFile(fullPath, `${zipPrefix}/${relToInst}`)
+                  addBackupFile(fullPath, `${zipPrefix}/${relToInst}`, s)
                   totalUncompressedBytes += s.size
                   if (counts.resourcePacks && (relToInst.endsWith('.zip') || relToInst.endsWith('.png'))) {
                     counts.resourcePacks.current++
@@ -572,7 +538,7 @@ export class BackupService extends AbstractService implements IBackupService {
 
               if (topDir === 'shaderpacks') {
                 if (instOpt.includeShaderPacks) {
-                  zipFile.addFile(fullPath, `${zipPrefix}/${relToInst}`)
+                  addBackupFile(fullPath, `${zipPrefix}/${relToInst}`, s)
                   totalUncompressedBytes += s.size
                   if (counts.shaderPacks && relToInst.endsWith('.zip')) {
                     counts.shaderPacks.current++
@@ -607,7 +573,7 @@ export class BackupService extends AbstractService implements IBackupService {
                     }
                   }
                   if (!instOpt.modListOnly) {
-                    zipFile.addFile(fullPath, `${zipPrefix}/${relToInst}`)
+                    addBackupFile(fullPath, `${zipPrefix}/${relToInst}`, s)
                     totalUncompressedBytes += s.size
                   }
                 }
@@ -616,7 +582,7 @@ export class BackupService extends AbstractService implements IBackupService {
 
               // Other root config or meta files (e.g. servers.dat, modpack-metadata.json, mod-groups.json)
               if (instOpt.includeConfigs && (relToInst.endsWith('.json') || relToInst.endsWith('.txt'))) {
-                zipFile.addFile(fullPath, `${zipPrefix}/${relToInst}`)
+                addBackupFile(fullPath, `${zipPrefix}/${relToInst}`, s)
                 totalUncompressedBytes += s.size
                 if (counts.configs) {
                   counts.configs.current++
@@ -1082,21 +1048,6 @@ export class BackupService extends AbstractService implements IBackupService {
     if (this.isAutoBackupRunning) return undefined
     const cfg = await this.loadAutoBackupConfig()
 
-    const validInstancePaths: string[] = []
-    for (const p of cfg.instancePaths) {
-      if (!existsSync(p)) continue
-      const instJsonPath = join(p, 'instance.json')
-      if (existsSync(instJsonPath)) {
-        const instData = await readJson(instJsonPath).catch(() => undefined)
-        if (instData?.edition === 'bedrock') continue
-      }
-      validInstancePaths.push(p)
-    }
-
-    if (validInstancePaths.length === 0 && !cfg.includeSettings) {
-      return undefined
-    }
-
     this.isAutoBackupRunning = true
     this.emit('auto-backup-status', {
       running: true,
@@ -1104,6 +1055,14 @@ export class BackupService extends AbstractService implements IBackupService {
     })
 
     try {
+      const validInstancePaths: string[] = []
+      for (const instancePath of cfg.instancePaths) {
+        signal.throwIfAborted()
+        const { data } = await readSelectedInstance(instancePath)
+        if (data.edition !== 'bedrock') validInstancePaths.push(instancePath)
+      }
+      if (validInstancePaths.length === 0 && !cfg.includeSettings) return undefined
+
       const destDir = cfg.destinationDir || this.getAppDataPath('backups')
       await ensureDir(destDir)
 

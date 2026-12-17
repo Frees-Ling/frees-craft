@@ -5,6 +5,7 @@ import { join } from 'path'
 import { afterEach, expect, test } from 'vitest'
 import { createDefaultNodeInstallRuntime } from './installManifest.default'
 import { executeInstallManifest } from './installManifest'
+import { ProgressTrackerMultiple } from './tracker'
 
 const roots: string[] = []
 
@@ -40,6 +41,42 @@ test('uses file-transfer as the default Node download adapter', async () => {
     }, createDefaultNodeInstallRuntime())
 
     await expect(readFile(destination, 'utf8')).resolves.toBe(content)
+  } finally {
+    server.close()
+  }
+})
+
+test('counts a retried download once even when its staging path changes', async () => {
+  const server = createServer((request, response) => {
+    response.end(request.url === '/mirror' ? 'stale' : 'valid')
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('Missing server address')
+  const root = await mkdtemp(join(tmpdir(), 'xmcl-retry-progress-'))
+  roots.push(root)
+  const destination = join(root, 'file.jar')
+  const origin = 'http://127.0.0.1:' + address.port
+  const tracker = new ProgressTrackerMultiple()
+  try {
+    await executeInstallManifest({
+      schemaVersion: 1,
+      tasks: [{ id: 'download', type: 'files', files: [
+        {
+          path: destination, urls: [origin + '/mirror', origin + '/official'], size: 5,
+          checksum: { algorithm: 'sha1', value: 'valid' },
+        },
+        { path: join(root, 'other.jar'), urls: [origin + '/official'], size: 5 },
+      ] }],
+    }, createDefaultNodeInstallRuntime({
+      tracker,
+      checksum: (path) => readFile(path, 'utf8'),
+    }), { attempts: 2, retryBaseDelay: 0 })
+
+    expect(tracker.trackers).toHaveLength(2)
+    expect(tracker.progress).toBe(10)
+    expect(tracker.total).toBe(10)
+    expect(tracker.trackers.every((item) => item.done)).toBe(true)
   } finally {
     server.close()
   }

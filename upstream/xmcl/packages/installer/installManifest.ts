@@ -41,6 +41,8 @@ export interface InstallFileChecksum {
 
 export interface InstallFile {
   path: string
+  /** Original destination for download progress when path is a staging file. */
+  progressKey?: string
   urls: string[]
   size?: number
   checksum?: InstallFileChecksum
@@ -277,6 +279,7 @@ async function executeFiles(
     const staged = commitDownload
       ? pending.map((file) => ({
           ...file,
+          progressKey: file.path,
           path: join(dirname(file.path), `.xmcl-install-${randomUUID()}${extname(file.path)}`),
         }))
       : pending

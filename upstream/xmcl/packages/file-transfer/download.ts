@@ -69,12 +69,12 @@ export interface DownloadOptions extends DownloadBaseOptions {
 export type DownloadMultipleOption = Pick<
   DownloadOptions,
   'url' | 'headers' | 'destination' | 'expectedTotal' | 'controller'
->
+> & { progressKey?: string }
 
 export interface DownloadMultipleOptions extends DownloadBaseOptions {
   options: DownloadMultipleOption[]
 
-  tracker?: ProgressTrackerMultiple
+  tracker?: Pick<ProgressTrackerMultiple, 'subSingle' | 'expectedTotal'>
 
   signal?: AbortSignal
   /** Runs after each file is closed, before that download is considered complete. */
@@ -106,7 +106,7 @@ export async function downloadMultiple(
       download({
         ...baseOptions,
         ...opt,
-        tracker: tracker?.subSingle(),
+        tracker: tracker?.subSingle(opt.progressKey),
         signal: options.signal,
       }).then(() => options.onFileComplete?.(index)),
     ),
@@ -114,7 +114,11 @@ export async function downloadMultiple(
 }
 
 export async function download(options: DownloadOptions): Promise<void> {
-  if (options.tracker) options.tracker.done = false
+  if (options.tracker) {
+    options.tracker.done = false
+    options.tracker.accessor = undefined
+    options.tracker.expectedTotal = Math.max(0, options.expectedTotal ?? 0)
+  }
   try {
     await transfer(options)
   } finally {

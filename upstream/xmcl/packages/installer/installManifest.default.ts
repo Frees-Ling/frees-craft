@@ -3,7 +3,6 @@ import {
   ConcurrencyDispatcher,
   getDownloadBaseOptions,
   type DownloadBaseOptions,
-  type ProgressTrackerMultiple as FileTransferProgressTrackerMultiple,
 } from '@xmcl/file-transfer'
 import {
   createNodeInstallRuntime,
@@ -30,9 +29,10 @@ export function createFileTransferInstallDownload(
         url: file.urls,
         destination: file.path,
         expectedTotal: file.size,
+        ...(file.progressKey ? { progressKey: file.progressKey } : {}),
       })),
       signal: options.signal,
-      tracker: options.tracker as FileTransferProgressTrackerMultiple | undefined,
+      tracker: options.tracker,
       ...base,
       dispatcher,
     })

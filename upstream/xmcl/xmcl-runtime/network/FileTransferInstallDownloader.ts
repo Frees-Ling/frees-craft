@@ -16,6 +16,7 @@ export function createFileTransferInstallDownloader(
           url: file.urls,
           destination: file.path,
           expectedTotal: file.size,
+          ...(file.progressKey ? { progressKey: file.progressKey } : {}),
           controller: file.urls.some((url) => {
             try {
               return new URL(url).hostname === 'bmclapi2.bangbang93.com'

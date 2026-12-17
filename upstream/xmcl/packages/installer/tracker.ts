@@ -26,9 +26,14 @@ export class ProgressTrackerMultiple implements ProgressTracker {
   trackers: ProgressTrackerSingle[] = []
   expectedTotal = 0
 
-  subSingle() {
+  private readonly byKey = new Map<string, ProgressTrackerSingle>()
+
+  subSingle(key?: string) {
+    const previous = key === undefined ? undefined : this.byKey.get(key)
+    if (previous?.done) return previous
     const single = new ProgressTrackerSingle()
     this.trackers.push(single)
+    if (key !== undefined) this.byKey.set(key, single)
     return single
   }
 

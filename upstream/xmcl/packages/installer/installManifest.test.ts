@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest'
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import {
@@ -58,6 +58,64 @@ function createRuntime(files = new Map<string, { content: string; mtimeMs: numbe
 }
 
 describe('install manifest executor', () => {
+  test('keeps a previous install file until a mirror produces the correct checksum', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'xmcl-install-commit-'))
+    const path = join(root, 'library.jar')
+    const mirrors: string[] = []
+    try {
+      await writeFile(path, 'original')
+      const runtime = createNodeInstallRuntime({
+        checksum: (candidate) => readFile(candidate, 'utf8'),
+        download: async ([candidate]) => {
+          mirrors.push(candidate.urls[0])
+          expect(await readFile(path, 'utf8')).toBe('original')
+          await writeFile(candidate.path, candidate.urls[0] === 'official' ? 'correct!' : 'mismatch')
+        },
+      })
+      const manifest: InstallManifest = {
+        schemaVersion: 1,
+        tasks: [{ id: 'libs', type: 'files', files: [
+          { path, urls: ['mirror', 'official'], checksum: { algorithm: 'sha1', value: 'correct!' } },
+        ] }],
+      }
+      await expect(executeInstallManifest(manifest, runtime, { attempts: 1 })).rejects.toThrow('Cannot recover')
+      expect(await readFile(path, 'utf8')).toBe('original')
+      expect(await readdir(root)).toEqual(['library.jar'])
+      await executeInstallManifest(manifest, runtime, { attempts: 2, retryBaseDelay: 0 })
+      expect(await readFile(path, 'utf8')).toBe('correct!')
+      expect(mirrors).toEqual(['mirror', 'mirror', 'official'])
+      expect(await readdir(root)).toEqual(['library.jar'])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test('cancellation during checksum keeps the original file and discards the staged copy', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'xmcl-install-cancel-'))
+    const path = join(root, 'loader.jar')
+    const controller = new AbortController()
+    try {
+      await writeFile(path, 'original')
+      const runtime = createNodeInstallRuntime({
+        checksum: async (candidate) => {
+          if (candidate !== path) controller.abort()
+          return readFile(candidate, 'utf8')
+        },
+        download: async ([file]) => writeFile(file.path, 'replacement'),
+      })
+      await expect(executeInstallManifest({
+        schemaVersion: 1,
+        tasks: [{ id: 'loader', type: 'files', files: [
+          { path, urls: ['mirror'], checksum: { algorithm: 'sha1', value: 'replacement' } },
+        ] }],
+      }, runtime, { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' })
+      expect(await readFile(path, 'utf8')).toBe('original')
+      expect(await readdir(root)).toEqual(['loader.jar'])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test('rejects a truncated cache entry even when its timestamp looks valid', async () => {
     const { runtime, downloads } = createRuntime(new Map([
       ['library', { content: 'bad', mtimeMs: 100 }],

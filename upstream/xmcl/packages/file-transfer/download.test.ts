@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { createServer, IncomingMessage, ServerResponse, Server } from 'http'
-import { mkdtemp, rm, readFile, stat, writeFile } from 'fs/promises'
+import { mkdtemp, rm, readFile, readdir, stat, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { download } from './download'
@@ -45,6 +45,27 @@ async function tempDir() {
 }
 
 describe('@xmcl/file-transfer download', () => {
+  it('keeps the previous file until a replacement download succeeds', async () => {
+    const dir = await tempDir()
+    const destination = join(dir, 'library.jar')
+    const { server, baseUrl } = await startServer({
+      '/missing': { status: 404 },
+      '/complete': { body: 'replacement' },
+    })
+    try {
+      await writeFile(destination, 'previous')
+      await expect(download({ url: baseUrl + '/missing', destination })).rejects.toThrow('404')
+      expect(await readFile(destination, 'utf8')).toBe('previous')
+      expect(await readdir(dir)).toEqual(['library.jar'])
+      await download({ url: baseUrl + '/complete', destination })
+      expect(await readFile(destination, 'utf8')).toBe('replacement')
+      expect(await readdir(dir)).toEqual(['library.jar'])
+    } finally {
+      server.close()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('keeps the destination intact if no URLs were supplied', async () => {
     const dir = await tempDir()
     const destination = join(dir, 'existing.jar')

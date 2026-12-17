@@ -1,5 +1,6 @@
-import { close as sclose, ftruncate as sftruncate, mkdir as smkdir, open as sopen, unlink } from 'fs'
-import { dirname } from 'path'
+import { close as sclose, ftruncate as sftruncate, mkdir as smkdir, open as sopen, rename as srename, unlink } from 'fs'
+import { dirname, join } from 'path'
+import { randomUUID } from 'crypto'
 import { Dispatcher } from 'undici'
 import { promisify } from 'util'
 import { getDefaultAgent } from './agent'
@@ -138,7 +139,16 @@ async function transfer(options: DownloadOptions): Promise<void> {
     tracker.expectedTotal = expectedTotal
   }
 
-  const fd = await openFd(options.destination)
+  // Write beside the target so commit is a same-filesystem rename.
+  const temporary = join(dirname(destination), `.xmcl-download-${randomUUID()}.part`)
+  const fd = await openFd(temporary)
+  let closed = false
+  const commit = async () => {
+    await close(fd)
+    closed = true
+    signal?.throwIfAborted()
+    await rename(temporary, destination)
+  }
   // Move the post-open abort check inside the try/finally so an abort
   // race here (signal fires between openFd resolving and this line)
   // still results in fd being closed.
@@ -159,7 +169,7 @@ async function transfer(options: DownloadOptions): Promise<void> {
         expectedTotal: expectedTotal ?? 0,
       })
       signal?.throwIfAborted()
-      await close(fd).catch(() => {})
+      await commit()
       return
     }
 
@@ -248,11 +258,11 @@ async function transfer(options: DownloadOptions): Promise<void> {
       throw new AggregateError(errors, 'All urls failed to download')
     }
 
-    await close(fd).catch(() => {})
+    await commit()
   } catch (e) {
     if (!signal?.aborted) decorateError(e as any, urls, headers, destination)
-    await close(fd).catch(() => {})
-    await unlinkAsync(destination).catch(() => {})
+    if (!closed) await close(fd).catch(() => {})
+    await unlinkAsync(temporary).catch(() => {})
     throw e
   }
 }
@@ -635,6 +645,7 @@ const ftruncateAsync = promisify(sftruncate)
 const mkdir = promisify(smkdir)
 const open = promisify(sopen)
 const close = promisify(sclose)
+const rename = promisify(srename)
 
 /**
  * undici's retry interceptor wraps a transient socket failure by
@@ -660,10 +671,10 @@ function assignError(e: Error) {
 }
 
 async function openFd(output: string) {
-  const fd = await open(output, 'w').catch(async (e) => {
+  const fd = await open(output, 'wx').catch(async (e) => {
     if (e.code === 'ENOENT') {
       await mkdir(dirname(output), { recursive: true })
-      return await open(output, 'w').catch((e) => {
+      return await open(output, 'wx').catch((e) => {
         assignError(e)
         throw e
       })

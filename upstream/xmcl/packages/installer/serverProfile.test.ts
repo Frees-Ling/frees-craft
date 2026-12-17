@@ -75,7 +75,7 @@ async function modernInstaller(mc: MinecraftFolder, installProfile: InstallProfi
 }
 
 test('1.7.10 legacy installer emits a server manifest without requiring a vanilla client profile', async () => {
-  const { minecraft: mc, runtime, download } = await setup()
+  const { minecraft: mc, runtime, download, jar } = await setup()
   const artifact = '1.7.10-10.13.4.1614-1.7.10'
   const name = `net.minecraftforge:forge:${artifact}`
   const id = '1.7.10-forge'
@@ -113,9 +113,12 @@ test('1.7.10 legacy installer emits a server manifest without requiring a vanill
   expect(server.mainClass).toBe('cpw.mods.fml.relauncher.ServerLaunchWrapper')
   expect(server.minecraftVersion).toBe('1.7.10')
   expect(server.libraries.map((l) => l.name)).toEqual(expect.arrayContaining([name, dependency, scala]))
-  expect(download.mock.calls.flatMap(([files]) => files).map((f) => f.path)).toEqual(expect.arrayContaining([
-    libraryPath(mc, dependency), libraryPath(mc, scala),
-  ]))
+  for (const coordinate of [dependency, scala]) {
+    const path = libraryPath(mc, coordinate)
+    await expect(readFile(path)).resolves.toEqual(jar)
+    expect(download.mock.calls.flatMap(([files]) => files)
+      .some((file) => dirname(file.path) === dirname(path))).toBe(true)
+  }
   const result = await workflow.next()
   expect(result).toMatchObject({ done: true, result: { version: id } })
   if (!result.done) throw new Error('Workflow did not finish')
@@ -173,11 +176,12 @@ test.each(['forge', 'neoforge'])('%s args mode preserves server classpath and re
   expect(server.arguments.jvm).toContain('libraries/' + LibraryInfo.resolve(module).path)
   expect(server.arguments.jvm).toContain('-DlibraryDirectory=libraries')
   const downloaded = download.mock.calls.flatMap(([files]) => files)
-  expect(downloaded.find((f) => f.path === libraryPath(mc, launcher))?.urls).toContain(
+  await expect(readFile(libraryPath(mc, launcher))).resolves.toEqual(jar)
+  expect(downloaded.flatMap((file) => file.urls)).toContain(
     'https://fixture.invalid/fml/' + LibraryInfo.resolve(launcher).path,
   )
-  expect(downloaded.map((f) => f.path)).not.toContain(libraryPath(mc, 'net.minecraft:client:1.20.1'))
-  expect(downloaded.some((f) => /-(extra|srg)\.jar$/.test(f.path))).toBe(false)
+  await expect(readFile(libraryPath(mc, 'net.minecraft:client:1.20.1'))).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(downloaded.flatMap((file) => file.urls).some((url) => /-(extra|srg)\.jar$/.test(url))).toBe(false)
   expect(result.profile.version).toBe(customId)
   const saved: InstallProfile = JSON.parse(await readFile(join(mc.getVersionRoot(customId), 'install_profile.json'), 'utf8'))
   expect(saved.version).toBe(customId)

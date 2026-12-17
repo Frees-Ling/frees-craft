@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto'
 import { open, openEntryReadStream, readAllEntries, walkEntriesGenerator } from '@xmcl/unzip'
 import { spawn } from 'child_process'
 import { createReadStream, createWriteStream } from 'fs'
@@ -7,13 +8,14 @@ import {
   link,
   mkdir,
   readFile,
+  rename,
   rm,
   stat,
   symlink,
   unlink,
   writeFile,
 } from 'fs/promises'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'path'
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { pipeline } from 'stream/promises'
 import { setTimeout as wait } from 'timers/promises'
 import { extract } from 'tar-stream'
@@ -129,6 +131,8 @@ export interface InstallRuntime {
   stat(path: string): Promise<{ size: number; mtimeMs: number } | undefined>
   checksum(path: string, algorithm: string): Promise<string>
   download(files: InstallFile[]): Promise<void>
+  /** Atomically commit a verified download staged on the same filesystem. */
+  commitDownload?(staged: string, destination: string): Promise<void>
   java(command: JavaCommand): Promise<void>
   materialize(operations: InstallMaterializeOperation[]): Promise<{
     commit(): Promise<void>
@@ -269,25 +273,35 @@ async function executeFiles(
 
   for (let attempt = 0; attempt < options.attempts && pending.length > 0; attempt++) {
     options.signal?.throwIfAborted()
+    const commitDownload = runtime.commitDownload?.bind(runtime)
+    const staged = commitDownload
+      ? pending.map((file) => ({
+          ...file,
+          path: join(dirname(file.path), `.xmcl-install-${randomUUID()}${extname(file.path)}`),
+        }))
+      : pending
+    const invalid: InstallFile[] = []
     try {
-      await runtime.download(pending)
-      lastError = undefined
-    } catch (error) {
-      lastError = error
+      try {
+        await runtime.download(staged)
+        lastError = undefined
+      } catch (error) {
+        lastError = error
+      }
+      options.signal?.throwIfAborted()
+      const valid = await Promise.all(staged.map((file) => isFileValid(file, runtime, false)))
+      options.signal?.throwIfAborted()
+      for (const [index, file] of pending.entries()) {
+        if (!valid[index]) invalid.push(file)
+        else if (commitDownload) {
+          options.signal?.throwIfAborted()
+          await commitDownload(staged[index].path, file.path)
+        }
+      }
+      if (!commitDownload) await runtime.remove(invalid.map((file) => file.path))
+    } finally {
+      if (commitDownload) await runtime.remove(staged.map((file) => file.path))
     }
-    options.signal?.throwIfAborted()
-    const invalid = (
-      await Promise.all(
-        pending.map(async (file) => ({
-          file,
-          valid: await isFileValid({ ...file, validatedAt: undefined }, runtime, false),
-        })),
-      )
-    )
-      .filter(({ valid }) => !valid)
-      .map(({ file }) => file)
-    options.signal?.throwIfAborted()
-    await runtime.remove(invalid.map((file) => file.path))
     pending = invalid.map((file) =>
       file.urls.length > 1 ? { ...file, urls: [...file.urls.slice(1), file.urls[0]] } : file,
     )
@@ -673,6 +687,7 @@ export function createNodeInstallRuntime(options: NodeInstallRuntimeOptions = {}
         () => undefined,
       ),
     checksum: options.checksum ?? checksumFile,
+    commitDownload: rename,
     download:
       options.download ??
       (async (files) => {

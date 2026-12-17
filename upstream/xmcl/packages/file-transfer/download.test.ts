@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { createServer, IncomingMessage, ServerResponse, Server } from 'http'
-import { mkdtemp, rm, readFile, stat } from 'fs/promises'
+import { mkdtemp, rm, readFile, stat, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { download } from './download'
@@ -45,6 +45,111 @@ async function tempDir() {
 }
 
 describe('@xmcl/file-transfer download', () => {
+  it('keeps the destination intact if no URLs were supplied', async () => {
+    const dir = await tempDir()
+    const destination = join(dir, 'existing.jar')
+    try {
+      await writeFile(destination, 'existing')
+      await expect(download({ url: [], destination })).rejects.toThrow('No download URLs')
+      expect(await readFile(destination, 'utf8')).toBe('existing')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it.each([false, true])('falls back on a mismatched mirror size (adaptive: %s)', async (adaptive) => {
+    const dir = await tempDir()
+    const tracker = new ProgressTrackerSingle()
+    const destination = join(dir, 'library.jar')
+    let doneDuringFallback: boolean | undefined
+    const { server, baseUrl } = await startServer({
+      '/wrong': { body: 'stale-library', headers: { 'Content-Length': '13' } },
+      '/valid': {
+        handle: (_req, res) => {
+          doneDuringFallback = tracker.done
+          res.end('valid')
+        },
+      },
+    })
+    try {
+      await download({
+        url: [baseUrl + '/wrong', baseUrl + '/valid'],
+        destination,
+        expectedTotal: 5,
+        controller: adaptive ? {} : undefined,
+        tracker,
+      })
+      expect(await readFile(destination, 'utf8')).toBe('valid')
+      expect(doneDuringFallback).toBe(false)
+      expect(tracker.done).toBe(true)
+    } finally {
+      server.close()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('rewinds once if a child segment ignores the requested range and preserves the query', async () => {
+    const dir = await tempDir()
+    const destination = join(dir, 'client.jar')
+    const requests: Array<[string | undefined, string | undefined]> = []
+    const { server, baseUrl } = await startServer({
+      '/client': {
+        handle: (req, res) => {
+          requests.push([req.url, req.headers.range])
+          if (req.headers.range === 'bytes=0-3') {
+            res.writeHead(206, { 'Content-Range': 'bytes 0-3/8' })
+            res.end('abcd')
+          } else {
+            res.end(req.headers.range ? 'stale' : 'abcdefgh')
+          }
+        },
+      },
+    })
+    try {
+      await download({
+        url: baseUrl + '/client?v=1',
+        destination,
+        expectedTotal: 8,
+        rangePolicy: { rangeThreshold: 4 },
+      })
+      expect(await readFile(destination, 'utf8')).toBe('abcdefgh')
+      expect(requests).toEqual([
+        ['/client?v=1', 'bytes=0-3'],
+        ['/client?v=1', 'bytes=4-7'],
+        ['/client?v=1', undefined],
+      ])
+    } finally {
+      server.close()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('preserves cancellation identity without trying another mirror', async () => {
+    const dir = await tempDir()
+    const destination = join(dir, 'loader.jar')
+    const controller = new AbortController()
+    const tracker = new ProgressTrackerSingle()
+    const fallback = vi.fn((_req: IncomingMessage, res: ServerResponse) => res.end('unused'))
+    const { server, baseUrl } = await startServer({
+      '/cancel': { handle: () => controller.abort() },
+      '/fallback': { handle: fallback },
+    })
+    try {
+      await expect(download({
+        url: [baseUrl + '/cancel', baseUrl + '/fallback'],
+        destination,
+        tracker,
+        signal: controller.signal,
+      })).rejects.toMatchObject({ name: 'AbortError' })
+      expect(fallback).not.toHaveBeenCalled()
+      expect(tracker.done).toBe(true)
+      await expect(stat(destination)).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      server.close()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('downloads a basic 200 response into the destination', async () => {
     const content = 'hello world'
     const { server, baseUrl } = await startServer({

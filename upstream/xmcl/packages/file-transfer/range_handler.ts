@@ -1,6 +1,6 @@
 import { Dispatcher } from 'undici'
 import { ProgressTracker, ProgressTrackerSingle } from './progress'
-import { FileHandler } from './file_handler'
+import { DownloadWriteError, FileHandler } from './file_handler'
 import { RangePolicy } from './range_policy'
 
 export class RangeRequestHandler extends FileHandler {
@@ -10,7 +10,7 @@ export class RangeRequestHandler extends FileHandler {
     url: '',
   }
 
-  private childrenResolvers = Promise.withResolvers<void>()
+  private readonly group = new AbortController()
   private children: FileHandler[] = []
   private childRequestFailed = false
 
@@ -25,84 +25,85 @@ export class RangeRequestHandler extends FileHandler {
     destinationExtension?: string,
   ) {
     super(options.signal, fd, `${options.origin}${options.path}`, destinationExtension)
-    // If the parent's response fails before `onHeaderParsed` runs
-    // (e.g. HTTP 4xx/5xx, malformed headers, network error), we will
-    // never spawn child range requests and the existing code paths
-    // would leave `childrenResolvers` pending forever — leaking the
-    // promise pair and preventing `tracker.done` from ever being set.
-    // Folding children to "resolved" on parent rejection is safe: if
-    // children were never spawned there is nothing to wait for, and
-    // if they were spawned the inner `Promise.all` wiring will settle
-    // them independently (subsequent calls on an already-settled
-    // resolver are no-ops).
-    this.resolvers.promise.catch(() => this.childrenResolvers.resolve())
     if (tracker) {
       tracker.setAccessor(this.rangeInfo)
       this.rangeInfo.url = options.origin + options.path
-      Promise.allSettled([this.resolvers.promise, this.childrenResolvers.promise]).finally(() => {
-        tracker.done = true
-      })
     }
   }
 
   protected override onHeaderParsed(acceptRanges: boolean, total: number): void {
+    const requestedStart = Number(/^bytes=(\d+)-/i.exec(
+      (this.options.headers as Record<string, string>)?.Range ?? '',
+    )?.[1] ?? 0)
+    if (this.statusCode === 206 && this.start !== requestedStart) {
+      this.resolvers.reject(new Error('content-range mismatch'))
+      return
+    }
     const [origin, path] = [
       this.context?.history?.[0]?.origin ?? this.options.origin,
-      this.context?.history?.[0]?.pathname ?? this.options.path,
+      this.options.path,
     ]
     this.rangeInfo.total = total
     this.rangeInfo.url = origin + path
 
     if (!acceptRanges || total === this.contentLength) {
-      this.childrenResolvers.resolve()
       return
     }
 
     const remainingStart = this.start + this.contentLength
     const remainingEnd = total - 1
     if (remainingStart > remainingEnd) {
-      this.childrenResolvers.resolve()
       return
     }
 
     const ranges = this.rangePolicy.computeRangesInRange(remainingStart, remainingEnd)
 
-    const childrenPromises: Promise<void>[] = []
+    const signal = this.options.signal
+      ? AbortSignal.any([this.options.signal, this.group.signal])
+      : this.group.signal
 
     for (const range of ranges) {
-      const handler = new FileHandler(this.options.signal, this.fd, `${origin}${path}`, this.destinationExtension)
+      const handler = new FileHandler(
+        signal, this.fd, `${origin}${path}`, this.destinationExtension, { ...range, total },
+      )
       this.children.push(handler)
       handler.onWritten = this.onWritten
-      childrenPromises.push(handler.wait())
-      this.dispatcher.dispatch(
-        {
-          ...this.options,
-          origin,
-          path,
-          headers: {
-            ...this.options.headers,
-            Range: `bytes=${range.start}-${range.end}`,
-          },
-        },
-        handler,
-      )
-    }
-
-    Promise.all(childrenPromises)
-      .then(() => this.childrenResolvers.resolve())
-      .catch((err) => {
+      handler.wait().catch((error) => {
         this.childRequestFailed = true
-        this.childrenResolvers.reject(err)
+        this.group.abort(error)
+        this.resolvers.reject(error)
       })
+      const childOptions = {
+        ...this.options,
+        signal,
+        origin,
+        path,
+        headers: {
+          ...this.options.headers,
+          Range: `bytes=${range.start}-${range.end}`,
+        },
+      }
+      this.dispatcher.dispatch(childOptions, handler)
+    }
   }
 
-  onWritten = (bytesWritten: number) => {
+  onWritten = () => {
     this.rangeInfo.progress =
-      this.position - this.start + this.children.reduce((a, b) => a + b.position - b.start, 0)
+      this.position + this.children.reduce((a, b) => a + b.position - b.start, 0)
   }
 
-  override wait(): Promise<void> {
-    return Promise.all([super.wait(), this.childrenResolvers.promise]).then(() => {})
+  override async wait(): Promise<void> {
+    try {
+      await super.wait()
+      await Promise.all(this.children.map((handler) => handler.wait()))
+    } catch (error) {
+      this.group.abort(error)
+      const settled = await Promise.allSettled(this.children.map((handler) => handler.wait()))
+      for (const result of settled) {
+        if (result.status === 'rejected' && result.reason instanceof DownloadWriteError) throw result.reason
+      }
+      throw error
+    }
   }
 
   get childFailed() {

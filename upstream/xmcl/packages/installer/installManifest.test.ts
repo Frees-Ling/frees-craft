@@ -58,6 +58,81 @@ function createRuntime(files = new Map<string, { content: string; mtimeMs: numbe
 }
 
 describe('install manifest executor', () => {
+  test('rejects a truncated cache entry even when its timestamp looks valid', async () => {
+    const { runtime, downloads } = createRuntime(new Map([
+      ['library', { content: 'bad', mtimeMs: 100 }],
+    ]))
+    await executeInstallManifest({
+      schemaVersion: 1,
+      tasks: [{ id: 'libraries', type: 'files', files: [
+        { path: 'library', urls: ['mirror'], validatedAt: 101, size: 10 },
+      ] }],
+    }, runtime)
+    expect(downloads).toHaveLength(1)
+  })
+
+  test('does not start an already cancelled workflow', async () => {
+    const { runtime } = createRuntime()
+    const next = vi.fn(async () => ({ done: true as const, result: 'installed' }))
+    await expect(executeInstallWorkflow({ next }, runtime, {
+      signal: AbortSignal.abort(),
+    })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(next).not.toHaveBeenCalled()
+  })
+
+  test('does not switch processor strategies or remove files on cancellation', async () => {
+    const { runtime } = createRuntime()
+    const controller = new AbortController()
+    const remove = vi.spyOn(runtime, 'remove')
+    const java = vi.spyOn(runtime, 'java').mockImplementation(async () => {
+      controller.abort()
+      throw new Error('process stopped')
+    })
+    await expect(executeInstallManifest({
+      schemaVersion: 1,
+      tasks: [{ id: 'loader', type: 'java', strategies: [
+        [{ executable: 'java', args: ['batch'] }],
+        [{ executable: 'java', args: ['single'] }],
+      ], outputs: [{ path: 'loader.jar' }] }],
+    }, runtime, { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(java).toHaveBeenCalledTimes(1)
+    expect(remove).not.toHaveBeenCalled()
+  })
+
+  test('rolls back materialization if cancelled before the commit', async () => {
+    const { runtime } = createRuntime()
+    const controller = new AbortController()
+    const commit = vi.fn(async () => {})
+    const rollback = vi.fn(async () => {})
+    runtime.materialize = async () => {
+      controller.abort()
+      return { commit, rollback }
+    }
+    await expect(executeInstallManifest({
+      schemaVersion: 1,
+      tasks: [{ id: 'version', type: 'materialize', operations: [], outputs: [] }],
+    }, runtime, { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(rollback).toHaveBeenCalledOnce()
+    expect(commit).not.toHaveBeenCalled()
+  })
+
+  test('drains independent writers before returning a failure', async () => {
+    const { runtime } = createRuntime()
+    const order: string[] = []
+    runtime.java = async (command) => {
+      if (command.args[0] === 'fail') throw new Error('processor failed')
+      await new Promise((resolve) => setImmediate(resolve))
+      order.push('closed')
+    }
+    const tasks = ['fail', 'active'].map((id) => ({
+      id, type: 'java' as const, strategies: [[{ executable: 'java', args: [id] }]], outputs: [],
+    }))
+    await expect(executeInstallManifest({ schemaVersion: 1, tasks }, runtime))
+      .rejects.toThrow('processor failed')
+    order.push('released')
+    expect(order).toEqual(['closed', 'released'])
+  })
+
   test('implements timestamp-aware file diagnosis without unnecessary checksums', async () => {
     const { runtime, files, downloads } = createRuntime(new Map([
       ['unchanged', { content: 'unknown', mtimeMs: 100 }],

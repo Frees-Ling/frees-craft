@@ -22,6 +22,16 @@ import { ZipFile as WriteableZipFile } from 'yazl'
 import { checksum as checksumFile, waitProcess } from './utils'
 import { move } from './move'
 
+// Some mirrors answer an unavailable profile with HTTP 200 and a JSON
+// error object. Validate before the normal mirror retry/rotation step.
+export function isLoaderProfile(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false
+  const profile = value as { mainClass?: unknown; libraries?: unknown }
+  return typeof profile.mainClass === 'string' && !!profile.mainClass.trim() &&
+    Array.isArray(profile.libraries) && profile.libraries.length > 0 &&
+    profile.libraries.every((library) => typeof library?.name === 'string' && !!library.name.trim())
+}
+
 export interface InstallFileChecksum {
   algorithm: string
   value: string
@@ -32,7 +42,7 @@ export interface InstallFile {
   urls: string[]
   size?: number
   checksum?: InstallFileChecksum
-  validator?: 'file' | 'zip' | 'json' | 'exists'
+  validator?: 'file' | 'zip' | 'json' | 'exists' | 'loader-profile'
   /** Trust an existing file with the expected size, but still checksum newly downloaded content. */
   trustExistingSize?: boolean
   /** Replace the existing file before trusting any cached validation state. */
@@ -45,7 +55,7 @@ export interface InstallOutput {
   path: string
   checksum?: InstallFileChecksum
   size?: number
-  validator?: 'file' | 'zip' | 'json' | 'exists'
+  validator?: 'file' | 'zip' | 'json' | 'exists' | 'loader-profile'
 }
 
 export interface JavaCommand {
@@ -174,6 +184,7 @@ export interface ExecuteInstallWorkflowOptions extends ExecuteInstallManifestOpt
 }
 
 export interface RunInstallWorkflowOptions {
+  signal?: AbortSignal
   maxStages?: number
 }
 
@@ -192,7 +203,8 @@ async function isFileValid(
   if (
     trustCachedValidation &&
     file.validatedAt !== undefined &&
-    fileStat.mtimeMs <= file.validatedAt
+    fileStat.mtimeMs <= file.validatedAt &&
+    (file.size === undefined || file.size < 0 || fileStat.size === file.size)
   ) {
     return true
   }
@@ -263,6 +275,7 @@ async function executeFiles(
     } catch (error) {
       lastError = error
     }
+    options.signal?.throwIfAborted()
     const invalid = (
       await Promise.all(
         pending.map(async (file) => ({
@@ -273,6 +286,7 @@ async function executeFiles(
     )
       .filter(({ valid }) => !valid)
       .map(({ file }) => file)
+    options.signal?.throwIfAborted()
     await runtime.remove(invalid.map((file) => file.path))
     pending = invalid.map((file) =>
       file.urls.length > 1 ? { ...file, urls: [...file.urls.slice(1), file.urls[0]] } : file,
@@ -301,7 +315,7 @@ function isTerminalInstallError(error: unknown): boolean {
   if (error instanceof AggregateError) return error.errors.some(isTerminalInstallError)
   const value = error as { name?: string; code?: string; cause?: unknown }
   if (value.name === 'AbortError') return true
-  if (value.code && ['ABORT_ERR', 'EPERM', 'EACCES', 'ENOSPC', 'EROFS'].includes(value.code))
+  if (value.code && ['ABORT_ERR', 'EPERM', 'EACCES', 'ENOSPC', 'EROFS', 'ERR_DOWNLOAD_WRITE'].includes(value.code))
     return true
   return value.cause ? isTerminalInstallError(value.cause) : false
 }
@@ -311,6 +325,7 @@ async function executeJava(
   runtime: InstallRuntime,
   onStrategyStart?: (strategy: number) => void,
   onStrategyFailed?: (strategy: number, error: unknown) => void,
+  signal?: AbortSignal,
 ) {
   if (
     task.skipIfOutputsValid !== false &&
@@ -320,10 +335,15 @@ async function executeJava(
     return
   let lastError: unknown
   for (let strategyIndex = 0; strategyIndex < task.strategies.length; strategyIndex++) {
+    signal?.throwIfAborted()
     const strategy = task.strategies[strategyIndex]
     onStrategyStart?.(strategyIndex)
     try {
-      for (const command of strategy) await runtime.java(command)
+      for (const command of strategy) {
+        signal?.throwIfAborted()
+        await runtime.java(command)
+      }
+      signal?.throwIfAborted()
       const invalid = await invalidOutputs(task.outputs, runtime)
       if (task.outputs.length === 0 || invalid.length === 0) return
       await removeOutputs(task.outputs, runtime)
@@ -332,6 +352,8 @@ async function executeJava(
       )
       onStrategyFailed?.(strategyIndex, lastError)
     } catch (error) {
+      signal?.throwIfAborted()
+      if (isTerminalInstallError(error)) throw error
       lastError = error
       onStrategyFailed?.(strategyIndex, error)
       await removeOutputs(task.outputs, runtime)
@@ -340,7 +362,7 @@ async function executeJava(
   throw lastError ?? new Error(`No Java strategy produced valid outputs for ${task.id}`)
 }
 
-async function executeMaterialize(task: InstallMaterializeTask, runtime: InstallRuntime) {
+async function executeMaterialize(task: InstallMaterializeTask, runtime: InstallRuntime, signal?: AbortSignal) {
   const transaction = await runtime.materialize(task.operations)
   try {
     const invalid = await invalidOutputs(task.outputs, runtime)
@@ -349,6 +371,7 @@ async function executeMaterialize(task: InstallMaterializeTask, runtime: Install
         `Materialize task produced ${invalid.length} invalid output(s): ${invalid.map((output) => output.path).join(', ')}`,
       )
     }
+    signal?.throwIfAborted()
     await transaction.commit()
   } catch (error) {
     try {
@@ -367,6 +390,7 @@ export async function executeInstallManifest(
   runtime: InstallRuntime,
   options: ExecuteInstallManifestOptions = {},
 ): Promise<InstallResult> {
+  options.signal?.throwIfAborted()
   if (plan.schemaVersion !== 1)
     throw new Error(`Unsupported install manifest schema: ${plan.schemaVersion}`)
   const now = options.now ?? Date.now
@@ -394,9 +418,11 @@ export async function executeInstallManifest(
     const dependencies = (task.dependsOn ?? []).map(execute)
     visiting.delete(id)
     const promise = Promise.all(dependencies).then(async () => {
+      options.signal?.throwIfAborted()
       const taskStartedAt = now()
       options.onEvent?.({ type: 'task-start', task, at: taskStartedAt })
       try {
+        options.signal?.throwIfAborted()
         if (task.type === 'files')
           await executeFiles(task, runtime, {
             attempts,
@@ -422,8 +448,10 @@ export async function executeInstallManifest(
             (strategy) => options.onEvent?.({ type: 'java-strategy-start', task, strategy }),
             (strategy, error) =>
               options.onEvent?.({ type: 'java-strategy-failed', task, strategy, error }),
+            options.signal,
           )
-        else await executeMaterialize(task, runtime)
+        else await executeMaterialize(task, runtime, options.signal)
+        options.signal?.throwIfAborted()
         const endedAt = now()
         timings.push({
           task: task.id,
@@ -453,7 +481,15 @@ export async function executeInstallManifest(
     return promise
   }
 
-  await Promise.all(plan.tasks.map((task) => execute(task.id)))
+  // Do not release the installer lock while sibling tasks still own files.
+  const executions = plan.tasks.map((task) => execute(task.id))
+  try {
+    await Promise.all(executions)
+  } catch (error) {
+    await Promise.allSettled(executions)
+    throw error
+  }
+  options.signal?.throwIfAborted()
   const timestamp = now()
   return {
     timestamp,
@@ -481,7 +517,9 @@ export async function runInstallWorkflow<T>(
 ): Promise<T> {
   const maxStages = Math.max(1, options.maxStages ?? 32)
   for (let stage = 0; stage < maxStages; stage++) {
+    options.signal?.throwIfAborted()
     const step = await workflow.next()
+    options.signal?.throwIfAborted()
     if (step.done) return step.result
     await execute(step.plan, stage)
   }
@@ -827,12 +865,12 @@ export function createNodeInstallRuntime(options: NodeInstallRuntimeOptions = {}
           (entry) => entry.isFile(),
           () => false,
         )
-      if (validator === 'json') {
+      if (validator === 'json' || validator === 'loader-profile') {
         return readFile(path, 'utf8')
           .then(
             (content) => {
-              JSON.parse(content)
-              return true
+              const parsed = JSON.parse(content)
+              return validator === 'json' || isLoaderProfile(parsed)
             },
             () => false,
           )

@@ -3,6 +3,7 @@ import { dirname } from 'path'
 import { Dispatcher } from 'undici'
 import { promisify } from 'util'
 import { getDefaultAgent } from './agent'
+import { DownloadWriteError } from './file_handler'
 import { ControlledFileHandler } from './controlled_handler'
 import {
   DownloadController,
@@ -112,6 +113,15 @@ export async function downloadMultiple(
 }
 
 export async function download(options: DownloadOptions): Promise<void> {
+  if (options.tracker) options.tracker.done = false
+  try {
+    await transfer(options)
+  } finally {
+    if (options.tracker) options.tracker.done = true
+  }
+}
+
+async function transfer(options: DownloadOptions): Promise<void> {
   const urls = typeof options.url === 'string' ? [options.url] : options.url
   const headers = options.headers || {}
   const destination = options.destination
@@ -120,6 +130,7 @@ export async function download(options: DownloadOptions): Promise<void> {
   const expectedTotal = options.expectedTotal
   const { dispatcher, rangePolicy, controller } = getDownloadBaseOptions(options)
 
+  if (urls.length === 0) throw new Error('No download URLs provided')
   // Check if already aborted before opening file
   signal?.throwIfAborted()
 
@@ -147,11 +158,14 @@ export async function download(options: DownloadOptions): Promise<void> {
         signal,
         expectedTotal: expectedTotal ?? 0,
       })
+      signal?.throwIfAborted()
       await close(fd).catch(() => {})
       return
     }
 
     for (const url of urls) {
+      signal?.throwIfAborted()
+      if (errors.length > 0) await ftruncateAsync(fd, 0)
       const parsedUrl = new URL(url)
       const ops = {
         path: parsedUrl.pathname + parsedUrl.search,
@@ -180,6 +194,7 @@ export async function download(options: DownloadOptions): Promise<void> {
       let restartedForRangeRetry = false
       let streamResumes = 0
       while (true) {
+        signal?.throwIfAborted()
         const handler = new RangeRequestHandler(
           ops,
           dispatcher,
@@ -189,10 +204,14 @@ export async function download(options: DownloadOptions): Promise<void> {
           getDestinationExtension(destination),
         )
         dispatcher.dispatch(ops, handler)
-        const err = await handler.wait().catch((e) => e)
+        let err = await handler.wait().catch((e) => e)
+        signal?.throwIfAborted()
+        if (err instanceof DownloadWriteError) throw err
+        if (!err && expectedTotal && expectedTotal > 0 && handler.rangeInfo.progress !== expectedTotal) {
+          err = new Error('Incomplete download: response size does not match expected total')
+        }
         if (!err) {
           errors.length = 0
-          // break out of both loops by setting urls.length = 0 below
           break
         }
         signal?.throwIfAborted()
@@ -201,7 +220,7 @@ export async function download(options: DownloadOptions): Promise<void> {
           (isRangeRetryError(err) || handler.childFailed)
         ) {
           restartedForRangeRetry = true
-          await ftruncateAsync(fd, 0).catch(() => {})
+          await ftruncateAsync(fd, 0)
           delete ops.headers.Range
           continue
         }
@@ -231,7 +250,7 @@ export async function download(options: DownloadOptions): Promise<void> {
 
     await close(fd).catch(() => {})
   } catch (e) {
-    decorateError(e as any, urls, headers, destination)
+    if (!signal?.aborted) decorateError(e as any, urls, headers, destination)
     await close(fd).catch(() => {})
     await unlinkAsync(destination).catch(() => {})
     throw e
@@ -280,7 +299,7 @@ async function downloadWithController(params: ControlledDownloadParams): Promise
         if (!isRangeNotSupportedError(e)) throw e
         // A mirror ignored Range — abandon the split and re-download the
         // whole file as a single stream from a clean slate.
-        await ftruncateAsync(fd, 0).catch(() => {})
+        await ftruncateAsync(fd, 0)
       }
     }
 
@@ -337,27 +356,32 @@ async function downloadRanged(params: ControlledDownloadParams, concurrency: num
   }
 
   try {
-    await Promise.all(
-      chunks.map((segment, i) =>
-        runSegment({
-          urls,
-          headers,
-          fd,
-          dispatcher,
-          controller,
-          signal: ac.signal,
-          expectedTotal,
-          segment,
-          onAdvance: (pos) => {
-            segDone[i] = pos - segment.start
-            shared.progress = segDone.reduce((a, b) => a + b, 0)
-          },
-        }),
-      ),
+    const segments = chunks.map((segment, i) =>
+      runSegment({
+        urls,
+        headers,
+        fd,
+        dispatcher,
+        controller,
+        signal: ac.signal,
+        expectedTotal,
+        segment,
+        onAdvance: (pos) => {
+          segDone[i] = pos - segment.start
+          shared.progress = segDone.reduce((a, b) => a + b, 0)
+        },
+      }),
     )
-  } catch (e) {
-    ac.abort(e)
-    throw e
+    try {
+      await Promise.all(segments)
+    } catch (e) {
+      ac.abort(e)
+      const settled = await Promise.allSettled(segments)
+      for (const result of settled) {
+        if (result.status === 'rejected' && result.reason instanceof DownloadWriteError) throw result.reason
+      }
+      throw e
+    }
   } finally {
     signal?.removeEventListener('abort', onOuterAbort)
   }
@@ -416,6 +440,7 @@ async function runSegment(p: SegmentParams): Promise<void> {
   }
 
   for (; urlIndex < urls.length; ) {
+    signal?.throwIfAborted()
     const parsedUrl = new URL(urls[urlIndex])
     // Circuit breaker: when a re-assignable CDN is failing hard, skip its
     // URLs and fall straight through to a fallback — but never skip the
@@ -449,7 +474,7 @@ async function runSegment(p: SegmentParams): Promise<void> {
       tracker: p.tracker,
       segment: isSeg ? { start: segStart, total: segTotal } : undefined,
       requireRange: isSeg,
-      requestStart: isSeg ? resumeOffset : -1,
+      requestStart: resumeOffset,
       noAbort: committed,
       abortable: controller.isAbortable ? controller.isAbortable(ops.origin) : true,
       skippable: urlIndex < urls.length - 1,
@@ -460,6 +485,7 @@ async function runSegment(p: SegmentParams): Promise<void> {
     dispatcher.dispatch(ops, handler)
     const err = await handler.wait().catch((e) => e)
 
+    if (err instanceof DownloadWriteError) throw err
     const duration = Date.now() - startedAt
     const received = handler.received
     const managedAbort = isManagedAbortError(err) ? err : undefined
@@ -485,6 +511,7 @@ async function runSegment(p: SegmentParams): Promise<void> {
             : 'request',
     })
 
+    signal?.throwIfAborted()
     if (!err) {
       // Defend against a mirror that completed "successfully" but
       // delivered FEWER bytes than requested (a short, otherwise-valid
@@ -514,11 +541,24 @@ async function runSegment(p: SegmentParams): Promise<void> {
 
     // A mirror that ignored Range cannot be safely resumed within a
     // shared multi-segment file — bubble up to force a whole-file retry.
-    if (isRangeNotSupportedError(err)) throw err
+    if (isRangeNotSupportedError(err)) {
+      if (isSeg) throw err
+      // The resumed source supplied a different starting byte. Never use
+      // its reported offset when switching mirrors or restarting.
+      if (resumeOffset > 0 && !restartedCurrentUrlFromZero) {
+        await ftruncateAsync(fd, 0)
+        resumeOffset = 0
+        restartedCurrentUrlFromZero = true
+      } else {
+        lastError = err
+        advanceUrl()
+      }
+      continue
+    }
 
     // Carry the resume offset forward across both rerolls and URL
     // fallbacks so we never re-download bytes already on disk.
-    resumeOffset = Math.max(resumeOffset, handler.offset)
+    if (handler.received > 0) resumeOffset = handler.offset
     lastError = err
 
     if (

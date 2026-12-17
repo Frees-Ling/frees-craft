@@ -2,7 +2,7 @@ import type { Version } from '@xmcl/core'
 import { MinecraftFolder, MinecraftLocation } from '@xmcl/core'
 import { readFile } from 'fs/promises'
 import { DEFAULT_META_URL_FABRIC, FabricLoaderArtifact } from './fabric.browser'
-import { type InstallManifest, type InstallWorkflow } from './installManifest'
+import { isLoaderProfile, type InstallManifest, type InstallWorkflow } from './installManifest'
 import { InstallOptions } from './utils'
 import { doFetch, FetchOptions } from './utils.browser'
 
@@ -108,7 +108,7 @@ export function createFabricInstallWorkflow(
               files: [{
                 path: checkpoint,
                 urls: options.profileUrls ?? [url],
-                validator: 'json',
+                validator: 'loader-profile',
                 replace: true,
               }],
             }],
@@ -122,6 +122,7 @@ export function createFabricInstallWorkflow(
         version = resolved.version
         resolved.plan.tasks.push({
           id: 'fabric-profile-cleanup',
+          dependsOn: ['fabric-version-json'],
           type: 'materialize',
           operations: [{ type: 'remove', path: checkpoint }],
           outputs: [],
@@ -142,6 +143,7 @@ export async function resolveFabricInstallManifest(
       ? `${DEFAULT_META_URL_FABRIC}/v2/versions/loader/${options.minecraftVersion}/${options.version}/profile/json`
       : `${DEFAULT_META_URL_FABRIC}/v2/versions/loader/${options.minecraftVersion}/${options.version}/server/json`
   const response = await doFetch(options, url)
+  if (!response.ok) throw new Error('fabric profile request failed: HTTP ' + response.status)
   const content: Version = (await response.json()) as any
 
   return resolveFabricProfileInstallManifest(content, options)
@@ -151,6 +153,7 @@ export function resolveFabricProfileInstallManifest(
   content: Version,
   options: InstallFabricVersionOptions,
 ): { version: string; plan: InstallManifest } {
+  if (!isLoaderProfile(content)) throw new Error('Invalid fabric loader profile')
   content = structuredClone(content)
   const side = options.side ?? 'client'
 

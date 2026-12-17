@@ -2,6 +2,14 @@ import { write } from 'fs'
 import { Dispatcher, util } from 'undici'
 import { decorateHttpError } from './error'
 
+export class DownloadWriteError extends Error {
+  readonly code = 'ERR_DOWNLOAD_WRITE'
+
+  constructor(cause: Error) {
+    super('Cannot write downloaded content: ' + cause.message, { cause })
+  }
+}
+
 export class FileHandler implements Dispatcher.DispatchHandler {
   private abort?: (err?: Error) => void
 
@@ -25,6 +33,7 @@ export class FileHandler implements Dispatcher.DispatchHandler {
     readonly fd: number,
     private readonly requestUrl?: string,
     protected readonly destinationExtension?: string,
+    private readonly requestedRange?: { start: number; end: number; total: number },
   ) {
     this.signal = signal
     this.resolvers.promise
@@ -62,7 +71,7 @@ export class FileHandler implements Dispatcher.DispatchHandler {
       return false
     }
 
-    if (statusCode >= 400) {
+    if (statusCode !== 200 && statusCode !== 206) {
       const err = new Error(`HTTP Error: ${statusCode} ${statusText}`)
       ;(err as any).statusCode = statusCode
       decorateHttpError(err, this.requestUrl, this.context?.history, this.destinationExtension)
@@ -95,15 +104,20 @@ export class FileHandler implements Dispatcher.DispatchHandler {
         )
         return false
       }
-      const match = contentRange.match(/bytes\s+(\d+)-(\d+)\/(\d+|\*)/)
-      if (match) {
-        this.position = parseInt(match[1], 10)
-        this.contentLength = parseInt(match[2], 10) - this.position + 1
-
-        if (match[3] !== '*') {
-          total = parseInt(match[3], 10)
-        }
+      const match = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(contentRange)
+      const start = Number(match?.[1])
+      const end = Number(match?.[2])
+      total = match?.[3] === '*' ? 0 : Number(match?.[3])
+      if (
+        !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || !Number.isSafeInteger(total) ||
+        end < start || (match?.[3] !== '*' && end >= total) ||
+        (contentLength !== undefined && Number(contentLength) !== end - start + 1)
+      ) {
+        this.resolvers.reject(new Error('Invalid HTTP Content-Range'))
+        return false
       }
+      this.position = start
+      this.contentLength = end - start + 1
     } else if (statusCode === 200) {
       // Full content returned
       if (acceptRanges && acceptRanges.toLowerCase() === 'bytes') {
@@ -115,6 +129,15 @@ export class FileHandler implements Dispatcher.DispatchHandler {
       }
     }
 
+    const range = this.requestedRange
+    if (range && (
+      statusCode !== 206 || this.position !== range.start ||
+      this.contentLength !== range.end - range.start + 1 ||
+      (total > 0 && total !== range.total)
+    )) {
+      this.resolvers.reject(new Error('Unexpected response for download segment'))
+      return false
+    }
     this.start = this.position
 
     this.onHeaderParsed(acceptRangesFlag, total)
@@ -149,7 +172,13 @@ export class FileHandler implements Dispatcher.DispatchHandler {
   }
 
   onData(chunk: Buffer): boolean {
-    if (this.writeError) {
+    if (this.terminated || this.writeError) {
+      return false
+    }
+
+    if (this.statusCode === 206 && this.position + chunk.length > this.start + this.contentLength) {
+      this.terminated = true
+      this.resolvers.reject(new Error('Response exceeds requested segment'))
       return false
     }
 
@@ -157,11 +186,13 @@ export class FileHandler implements Dispatcher.DispatchHandler {
 
     write(this.fd, chunk, 0, chunk.length, this.position, (err, written) => {
       this.pending--
+      if (this.pending === 0) this.drained?.resolve()
 
-      if (err) {
+      if (err || written !== chunk.length) {
+        err ??= new Error('Incomplete file write')
         Error.captureStackTrace(err)
-        this.writeError = err
-        this.resolvers.reject(err)
+        this.writeError = new DownloadWriteError(err)
+        this.resolvers.reject(this.writeError)
         return
       }
 
@@ -180,6 +211,10 @@ export class FileHandler implements Dispatcher.DispatchHandler {
 
   onComplete(trailers: string[] | null): void {
     this.terminated = true
+    if (this.statusCode === 206 && this.position !== this.start + this.contentLength) {
+      this.resolvers.reject(new Error('Incomplete HTTP range response'))
+      return
+    }
     this.checkTermination()
   }
 
@@ -188,7 +223,19 @@ export class FileHandler implements Dispatcher.DispatchHandler {
     this.resolvers.reject(err)
   }
 
-  wait(): Promise<void> {
-    return this.resolvers.promise
+  private drained?: ReturnType<typeof Promise.withResolvers<void>>
+
+  async wait(): Promise<void> {
+    try {
+      await this.resolvers.promise
+    } catch (error) {
+      // Never close or rewind a file descriptor with writes in flight.
+      this.terminated = true
+      if (this.pending > 0) {
+        this.drained ??= Promise.withResolvers<void>()
+        await this.drained.promise
+      }
+      throw this.writeError ?? error
+    }
   }
 }

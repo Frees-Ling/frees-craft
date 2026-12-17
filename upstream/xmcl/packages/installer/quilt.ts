@@ -1,6 +1,6 @@
 import { MinecraftFolder, MinecraftLocation, Version } from '@xmcl/core'
 import { readFile } from 'fs/promises'
-import { type InstallManifest, type InstallWorkflow } from './installManifest'
+import { isLoaderProfile, type InstallManifest, type InstallWorkflow } from './installManifest'
 import { InstallOptions } from './utils'
 import { DEFAULT_META_URL_QUILT } from './quilt.browser'
 import { doFetch, FetchOptions } from './utils.browser'
@@ -49,7 +49,7 @@ export function createQuiltInstallWorkflow(
               files: [{
                 path: checkpoint,
                 urls: options.profileUrls ?? [url],
-                validator: 'json',
+                validator: 'loader-profile',
                 replace: true,
               }],
             }],
@@ -63,6 +63,7 @@ export function createQuiltInstallWorkflow(
         version = resolved.version
         resolved.plan.tasks.push({
           id: 'quilt-profile-cleanup',
+          dependsOn: ['quilt-version-json'],
           type: 'materialize',
           operations: [{ type: 'remove', path: checkpoint }],
           outputs: [],
@@ -83,6 +84,7 @@ export async function resolveQuiltInstallManifest(
       ? `${DEFAULT_META_URL_QUILT}/v3/versions/loader/${options.minecraftVersion}/${options.version}/profile/json`
       : `${DEFAULT_META_URL_QUILT}/v3/versions/loader/${options.minecraftVersion}/${options.version}/server/json`
   const response = await doFetch(options, url)
+  if (!response.ok) throw new Error('quilt profile request failed: HTTP ' + response.status)
   const content: Version = (await response.json()) as any
 
   return resolveQuiltProfileInstallManifest(content, options)
@@ -92,6 +94,7 @@ export function resolveQuiltProfileInstallManifest(
   content: Version,
   options: InstallQuiltVersionOptions,
 ): { version: string; plan: InstallManifest } {
+  if (!isLoaderProfile(content)) throw new Error('Invalid quilt loader profile')
   content = structuredClone(content)
   const side = options.side ?? 'client'
 

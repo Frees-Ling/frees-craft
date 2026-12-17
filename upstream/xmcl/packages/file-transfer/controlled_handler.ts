@@ -168,7 +168,6 @@ export class ControlledFileHandler extends FileHandler {
       return
     }
     if (
-      this.requireRange &&
       this.statusCode === 206 &&
       this.requestStart >= 0 &&
       this.start !== this.requestStart
@@ -179,6 +178,13 @@ export class ControlledFileHandler extends FileHandler {
       this.rangeRejected = true
       this.clearTimers()
       this.resolvers.reject(new RangeNotSupportedError())
+      return
+    }
+    const expected = this.segTotal ? this.progressInfo.total : this.totalSize
+    if (expected > 0 && total > 0 && total !== expected) {
+      this.rangeRejected = true
+      this.clearTimers()
+      this.resolvers.reject(new Error('Download length differs from expected total'))
       return
     }
     if (!this.segTotal && total) {

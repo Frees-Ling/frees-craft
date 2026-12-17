@@ -1,3 +1,6 @@
+import { mkdtemp, rm, symlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { AUTHORITY_MICROSOFT } from '@xmcl/runtime-api'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'events'
@@ -169,6 +172,41 @@ describe('Java lock during launch', () => {
       java: '/jre/old/bin/java', side: 'server', version: 'v', gameDirectory: process.cwd(),
       preExecuteCommand: command,
     } as never)).resolves.toBe(97)
+  })
+
+  it.skipIf(process.platform === 'win32')('times out without spawning, blocks aliases until the hook shell exits, and permits unrelated launches', async () => {
+    const { service, versionService } = setup()
+    versionService.resolveServerVersion.mockResolvedValue({ id: 'v', minecraftVersion: '1' })
+    h.launchServer.mockResolvedValueOnce(child(96)).mockResolvedValueOnce(child(95))
+    const path = await mkdtemp(join(tmpdir(), 'frees-hook-test-'))
+    const alias = join(path, 'alias')
+    await symlink(path, alias)
+    const options = { java: '/synthetic/java', side: 'server', version: 'v', gameDirectory: path } as const
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const timedOut = expect(service.launch({
+        ...options, preExecuteCommand: 'sleep 0.5; exit 0',
+      } as never)).rejects.toThrow('pre_launch_command_timeout')
+      // Realpath and Java resolution involve native asynchronous scheduling.
+      const spins = 100
+      for (let i = 0; !vi.getTimerCount() && i < spins; i++) {
+        await new Promise<void>(resolve => setImmediate(resolve))
+      }
+      expect(vi.getTimerCount()).toBeGreaterThan(0)
+      await vi.advanceTimersByTimeAsync(120_000)
+      await timedOut
+      expect(h.launchServer).not.toHaveBeenCalled()
+      await expect(service.launch({ ...options, gameDirectory: alias } as never)).rejects.toThrow('pre_launch_command_still_running')
+      await expect(service.launch({ ...options, gameDirectory: tmpdir() } as never)).resolves.toBe(96)
+      vi.useRealTimers()
+      await vi.waitFor(async () => {
+        await expect(service.launch({ ...options, gameDirectory: alias } as never)).resolves.toBe(95)
+      }, { timeout: 2000 })
+      expect(h.launchServer).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+      await rm(path, { recursive: true, force: true })
+    }
   })
 
   it('lets unrelated launches finish while version preparation is slow', async () => {

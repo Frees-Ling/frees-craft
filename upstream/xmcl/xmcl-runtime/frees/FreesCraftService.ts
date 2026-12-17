@@ -1,3 +1,4 @@
+import { commitPeerWorldSnapshot, stagePeerWorldObjects } from './worldPeerSync'
 import { downloadPeerPackFile } from './packPeerDownload'
 import { installPackTransaction, assertNoPendingPackTransaction, assertRoomPackReady, withPackLaunchGuard } from './packTransaction'
 import { resolveMarketPlan } from './marketPlan'
@@ -55,6 +56,7 @@ import {
   verifyHandoff,
   verifyLease,
   loadHostAuthority,
+  loadObservedHostAuthority,
   observeHostAuthority,
   persistObservedHostAuthority,
   verifyHostAuthorityProof,
@@ -104,14 +106,12 @@ import { createHash } from 'node:crypto'
 import {
   chmodSync,
   copyFileSync,
-  createWriteStream,
   existsSync,
   lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
   realpathSync,
-  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -1937,8 +1937,14 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     const session = this.roomSession(roomId)
     if (!session) throw new Error('session_not_started')
     const room = this.store.getRoom(roomId)
+    const selected = this.selectedConnectionId
+    const assertCurrent = () => {
+      if (this.selectedConnectionId !== selected || !this.sessions.isCurrent(session) || !session.authorized) throw new Error('world_session_changed')
+    }
     await withTimeout(session.manual.auth, 30_000, 'session_not_authenticated')
+    assertCurrent()
     const shared = await withTimeout(session.manual.fetchShare(), 30_000, 'pack_share_timeout') as any
+    assertCurrent()
     const world = shared?.freesWorld as {
       digest?: string
       snapshot?: SignedWorldSnapshot
@@ -1953,94 +1959,41 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     if (world?.digest && world.digest !== digest) throw new Error('world_digest_mismatch')
     if (snapshot.roomId !== roomId) throw new Error('world_room_mismatch')
     if (snapshot.packDigest !== room.manifest.packDigest) throw new Error('world_pack_mismatch')
-    const authorized = room.manifest.members.some((member) =>
-      member.publicKey === snapshot.hostPublicKey &&
-      member.canHost &&
-      !room.manifest.revokedDeviceIds.includes(member.deviceId))
-    if (!authorized) throw new Error('world_host_not_authorized')
     const store = this.worldStore(roomId)
-    const localLatest = listWorldSnapshots(store)[0]
-    const authority = loadHostAuthority(this.getAppDataPath(), roomId)
-    const history = (world?.history ?? []).filter(entry => !localLatest || entry.sequence > localLatest.sequence)
-    verifyAuthoritativeSnapshot({ room: room.manifest, lease: world?.lease ?? undefined, proof: world?.proof, snapshot, previous: localLatest, history, minimumTerm: authority?.highestObservedTerm })
-    // NOTE: observed authority is persisted only AFTER all world objects are
-    // downloaded and verified below. A snapshot whose objects are missing must
-    // not be recorded as complete/recoverable state.
-    const objects = join(store, 'objects')
-    mkdirSync(objects, { recursive: true, mode: 0o700 })
-    const tempDir = join(store, '.transfer')
-    mkdirSync(tempDir, { recursive: true, mode: 0o700 })
-    let tempFile = ''
-    try {
-      for (const file of snapshot.files) {
-        if (!/^[a-f0-9]{64}$/.test(file.sha256) || file.bytes < 0 || file.bytes > 2 * 1024 * 1024 * 1024) {
-          throw new Error('world_object_invalid')
-        }
-        const target = join(objects, file.sha256.slice(0, 2), file.sha256)
-        if (existsSync(target) && statSync(target).size === file.bytes && hashFile(target, 'sha256') === file.sha256) continue
-        mkdirSync(join(objects, file.sha256.slice(0, 2)), { recursive: true, mode: 0o700 })
-        tempFile = join(tempDir, `${file.sha256}.part`)
-        rmSync(tempFile, { force: true })
-        const stream = createWriteStream(tempFile, { mode: 0o600 })
-        const overflow = Promise.withResolvers<never>()
-        let received = 0
-        const sink = {
-          write: (data: ArrayBuffer) => {
-            received += data.byteLength
-            if (received > file.bytes) {
-              overflow.reject(new Error('world_object_too_large'))
-              return false
-            }
-            return stream.write(Buffer.from(data))
-          },
-          end: () => stream.end(),
-          destroy: (error: Error) => stream.destroy(error),
-          onDrain: (listener: () => void) => { stream.once('drain', listener) },
-        }
-        try {
-          await Promise.race([
-            session.manual.downloadShared(`world-objects/${file.sha256.slice(0, 2)}/${file.sha256}`, sink as any),
-            overflow.promise,
-          ])
-        } catch (error) {
-          stream.destroy()
-          session.manual.close()
-          throw error
-        }
-        await new Promise<void>((resolveDone, rejectDone) => {
-          stream.once('finish', resolveDone)
-          stream.once('error', rejectDone)
-        })
-        if (statSync(tempFile).size !== file.bytes || hashFile(tempFile, 'sha256') !== file.sha256) {
-          throw new Error(`world_object_verify_failed:${file.sha256}`)
-        }
-        renameSync(tempFile, target)
-        tempFile = ''
-      }
-      verifySnapshot(store, snapshot, true)
-      // All world objects are now present and verified. Only after this point
-      // may the observed remote authority be persisted: an interrupted
-      // download must leave no record implying the snapshot is recoverable.
-      if (world?.proof && world.lease) {
-        observeHostAuthority(this.getAppDataPath(), { room: room.manifest, lease: world.lease, proof: world.proof, snapshot, previous: localLatest, history, minimumTerm: authority?.highestObservedTerm })
-      }
-      const snapshotDir = join(store, 'snapshots')
-      mkdirSync(snapshotDir, { recursive: true, mode: 0o700 })
-      for (const manifest of [...history, snapshot]) {
-        const manifestDigest = snapshotDigest(manifest)
-        const file = join(snapshotDir, `${String(manifest.sequence).padStart(8, '0')}-${manifestDigest.slice(0, 16)}.json`)
-        if (!existsSync(file)) {
-          const staging = file + '.part'
-          writeFileSync(staging, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 })
-          renameSync(staging, file)
-        }
-      }
-      rmSync(tempDir, { recursive: true, force: true })
-      return this.mapSnapshot(snapshot, digest)
-    } catch (error) {
-      if (tempFile) rmSync(tempFile, { force: true })
-      throw error
+    const appData = this.getAppDataPath()
+    const check = () => {
+      assertCurrent()
+      const current = this.store.getRoom(roomId).manifest
+      if (current.ownerPublicKey !== room.manifest.ownerPublicKey || current.packDigest !== room.manifest.packDigest) throw new Error('world_room_changed')
+      const authorized = current.members.some(member => member.publicKey === snapshot.hostPublicKey
+        && member.canHost && !current.revokedDeviceIds.includes(member.deviceId))
+      if (!authorized || (session.remoteDeviceId && current.revokedDeviceIds.includes(session.remoteDeviceId))) throw new Error('world_host_not_authorized')
+      const previous = listWorldSnapshots(store)[0]
+      const authority = loadHostAuthority(appData, roomId)
+      const observed = loadObservedHostAuthority(appData, roomId)
+      const minimumTerm = Math.max(authority?.highestObservedTerm ?? 1, observed?.highestObservedTerm ?? 1)
+      const history = (world?.history ?? []).filter(entry => !previous || entry.sequence > previous.sequence)
+      const proof = world?.proof
+      const lease = world?.lease ?? undefined
+      const validation = { room: current, lease, proof, snapshot, previous, history, minimumTerm }
+      verifyAuthoritativeSnapshot(validation)
+      return validation
     }
+
+    check()
+    await stagePeerWorldObjects({ store, snapshot, peer: session.manual, assertCurrent })
+    verifySnapshot(store, snapshot, true)
+    commitPeerWorldSnapshot({
+      store,
+      recheck: check,
+      observe: validated => observeHostAuthority(appData, validated),
+      observationPublished: ({ snapshot }) => {
+        const committed = loadObservedHostAuthority(appData, roomId)?.lease
+        return !!committed && (committed.committedSequence > snapshot.sequence
+          || (committed.committedSequence === snapshot.sequence && committed.committedSnapshotDigest === digest))
+      },
+    })
+    return this.mapSnapshot(snapshot, digest)
   }
 
   async createServerSnapshot(

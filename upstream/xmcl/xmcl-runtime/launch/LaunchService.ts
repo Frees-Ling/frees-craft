@@ -9,9 +9,9 @@ import createDesktopShortcut, { type ShortcutOptions } from 'create-desktop-shor
 import vbTextContent from 'create-desktop-shortcuts/src/windows.vbs'
 import { randomUUID } from 'crypto'
 import { constants, existsSync } from 'fs'
-import { access, stat, writeFile } from 'fs-extra'
+import { access, realpath, stat, writeFile } from 'fs-extra'
 import { OutputTail } from './OutputTail'
-import { basename, dirname, join } from 'path'
+import { basename, dirname, join, resolve } from 'path'
 import { Readable } from 'stream'
 import { finished } from 'stream/promises'
 import { setTimeout } from 'timers/promises'
@@ -38,12 +38,15 @@ type TrackedGameProcess = GameProcess & {
   gameLogAmbiguous: boolean
 }
 
+const PRE_LAUNCH_COMMAND_TIMEOUT_MS = 120_000
 const MAX_LAUNCH_OUTPUT_LENGTH = 1024 * 1024
 
 @ExposeServiceKey(LaunchServiceKey)
 export class LaunchService extends AbstractService implements ILaunchService {
   private processes: Record<number, TrackedGameProcess> = {}
   private launchHistory: LaunchHistoryStore
+
+  private readonly activePreCommands = new Set<string>()
 
   private middlewares: LaunchMiddleware[] = []
 
@@ -76,44 +79,55 @@ export class LaunchService extends AbstractService implements ILaunchService {
    * @param cwd The working directory
    * @param operationId The operation id
    */
-  async #execPreCommand(command: string, cwd: string): Promise<void> {
-    if (!command.trim()) return;
+  #assertPreCommandIdle(key: string) {
+    if (this.activePreCommands.has(key)) throw new LaunchException({
+      type: 'launchPreExecuteCommandFailed', command: '[redacted]', error: 'pre_launch_command_still_running',
+    }, 'pre_launch_command_still_running')
+  }
 
+  async #execPreCommand(command: string, cwd: string, key: string): Promise<void> {
+    if (!command.trim()) return
+    this.#assertPreCommandIdle(key)
+    this.activePreCommands.add(key)
     this.log('Executing configured pre-launch command')
+    let child: ChildProcess
     try {
-      const process = spawn(command, {
-        shell: true,
-        cwd,
-        // No renderer is attached to stdin; unattended hooks must see EOF.
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-
-      return await new Promise<void>((resolve, reject) => {
-        // Commands, environment variables and command output can contain
-        // credentials. Drain both pipes without echoing or retaining them.
-        process.stdout?.resume()
-        process.stderr?.resume()
-
-        process.on('error', (err) => {
-          this.warn('Pre-launch command failed')
-          reject(new LaunchException({ type: 'launchPreExecuteCommandFailed', command: '[redacted]', error: err.name }, 'Failed to execute pre-command'));
-        });
-
-        process.on('exit', (code, signal) => {
-          if (code === 0) {
-            this.log('Pre-launch command executed successfully');
-            resolve();
-          } else {
-            const error = signal ? `Pre-launch command terminated by signal ${signal}` : `Pre-launch command exited with code ${code}`
-            reject(new LaunchException({ type: 'launchPreExecuteCommandFailed', command: '[redacted]', error }, 'Pre-launch command failed'));
-          }
-        });
-      });
-    } catch (e) {
-      if (e instanceof LaunchException) throw e
-      this.warn('Failed to spawn pre-launch command')
-      throw new LaunchException({ type: 'launchPreExecuteCommandFailed', command: '[redacted]', error: (e as Error).name }, 'Failed to execute pre-command');
+      // The unattended hook has no input or output consumer.
+      child = spawn(command, { shell: true, cwd, stdio: 'ignore' })
+    } catch (error) {
+      this.activePreCommands.delete(key)
+      throw new LaunchException({ type: 'launchPreExecuteCommandFailed', command: '[redacted]', error: (error as Error).name }, 'Failed to start pre-launch command')
     }
+
+    return new Promise<void>((resolve, reject) => {
+      const timeout = globalThis.setTimeout(() => {
+        // Retain the guard until this shell exits. Never signal it or its children.
+        child.unref()
+        reject(new LaunchException({
+          type: 'launchPreExecuteCommandFailed', command: '[redacted]', error: 'pre_launch_command_timeout',
+        }, 'pre_launch_command_timeout'))
+      }, PRE_LAUNCH_COMMAND_TIMEOUT_MS)
+      let released = false
+      const release = () => {
+        if (released) return
+        released = true
+        globalThis.clearTimeout(timeout)
+        this.activePreCommands.delete(key)
+      }
+      child.once('error', error => {
+        // A spawn error has no PID. An error on a live shell is not an exit.
+        if (child.pid === undefined) release()
+        reject(new LaunchException({ type: 'launchPreExecuteCommandFailed', command: '[redacted]', error: error.name }, 'Failed to execute pre-launch command'))
+      })
+      child.once('exit', (code, signal) => {
+        release()
+        if (code === 0) resolve()
+        else {
+          const error = signal ? `Pre-launch command terminated by signal ${signal}` : `Pre-launch command exited with code ${code}`
+          reject(new LaunchException({ type: 'launchPreExecuteCommandFailed', command: '[redacted]', error }, 'Pre-launch command failed'))
+        }
+      })
+    })
   }
 
   async generateServerOptions(options: LaunchOptions, version: ResolvedServerVersion) {
@@ -363,6 +377,10 @@ export class LaunchService extends AbstractService implements ILaunchService {
   async launch(options: LaunchOptions, preparation?: LaunchPreparation) {
     await recoverRestore(this.app)
     preparation?.check()
+    const directory = await realpath(options.gameDirectory).catch(() => resolve(options.gameDirectory))
+    const commandKey = this.app.platform.os === 'windows' ? directory.toLowerCase() : directory
+    this.#assertPreCommandIdle(commandKey)
+    preparation?.check()
     // E2E hook: when XMCL_E2E_NO_LAUNCH is set, never spawn a real Java
     // process. Emit synthetic minecraft-start / window-ready events so the
     // renderer reflects a "launched" state, then return a fake pid. The
@@ -436,7 +454,7 @@ export class LaunchService extends AbstractService implements ILaunchService {
       // Execute pre-launch command if specified
       if (options.preExecuteCommand) {
         await this.#track(
-          () => this.#execPreCommand(options.preExecuteCommand!, options.gameDirectory),
+          () => this.#execPreCommand(options.preExecuteCommand!, directory, commandKey),
           'pre_execute_command',
         )
       }
@@ -514,6 +532,7 @@ export class LaunchService extends AbstractService implements ILaunchService {
 
       const javaLockKey = javaRuntimeLockKey(this.app, launchOptions.javaPath, this.getPath('jre'))
       return await withJavaRuntimeLock(this.app, javaLockKey, async () => {
+        this.#assertPreCommandIdle(commandKey)
         preparation?.beginSpawn()
         const process = await spawnProcess()
         if (typeof process.pid !== 'number') {

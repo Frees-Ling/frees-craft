@@ -17,6 +17,8 @@ export function formatGameAccountLaunchError(error: unknown) {
     java_version_unavailable: '当前发行源没有符合要求的 Java 版本，请在 Java 管理中添加兼容版本。',
     java_runtime_unavailable: '没有适合当前系统和处理器的 Java 安装包，请在 Java 管理中导入兼容的本地 Java。',
     version_not_installed: '未找到实例对应的游戏版本，请先在实例详情中修复或安装游戏文件。',
+    pre_launch_command_timeout: '启动前脚本超过 120 秒，游戏未启动。脚本可能仍在运行。',
+    pre_launch_command_still_running: '该实例的启动前脚本仍在运行，请等它退出后再试。',
     game_launch_cancelled: '已取消启动，未创建游戏进程。',
     game_launch_failed: '游戏进程未能启动，请检查实例设置和启动日志后重试。',
     official_game_account_required: '请选择已保存的 Microsoft 正版账户，或切换为本机离线身份。',

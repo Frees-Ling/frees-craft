@@ -40,6 +40,7 @@ function setup() {
 }
 const directories: string[] = []
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
 })
@@ -226,6 +227,36 @@ describe('signed update asset task and disk transaction', () => {
     expect(readdirSync(output)).toEqual([])
     expect(poll()[0]).toMatchObject({ state: 3 })
   })
+  it('keeps a slow transfer with fresh bytes alive, times out when it stalls and lets the same asset retry', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const bytes = Buffer.from('abcdef')
+    const { service, fetchMock, output, poll, downloadAsset } = setupDownload(bytes)
+    mkdirSync(output, { recursive: true })
+    writeFileSync(join(output, downloadAsset.name), 'existing file')
+    let source!: ReadableStreamDefaultController<Uint8Array>
+    let cancelled = false
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) { source = controller; controller.enqueue(Buffer.from('ab')) },
+      cancel() { cancelled = true },
+    })
+    fetchMock.mockResolvedValueOnce(new Response(stream))
+    const stopped = expect(service.downloadUpdate(downloadAsset.name)).rejects.toThrow('update_asset_idle_timeout')
+    await vi.waitFor(() => expect(poll()[0]?.progress.progress).toBe(2))
+    await vi.advanceTimersByTimeAsync(50_000)
+    source.enqueue(Buffer.from('cd'))
+    await vi.waitFor(() => expect(poll()[0]?.progress.progress).toBe(4))
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(cancelled).toBe(false)
+    await vi.advanceTimersByTimeAsync(40_000)
+    await stopped
+    expect(cancelled).toBe(true)
+    expect(readdirSync(output)).toEqual([downloadAsset.name])
+    expect(readFileSync(join(output, downloadAsset.name), 'utf8')).toBe('existing file')
+    fetchMock.mockResolvedValueOnce(new Response(bytes))
+    const retry = await service.downloadUpdate(downloadAsset.name)
+    expect(readFileSync(retry.path)).toEqual(bytes)
+  })
+
   it('propagates task-center cancellation through fetch and pipeline without a completed file', async () => {
     const { service, fetchMock, output, poll, cancel, downloadAsset } = setupDownload(Buffer.from('abcdef'))
     let cancelled = false

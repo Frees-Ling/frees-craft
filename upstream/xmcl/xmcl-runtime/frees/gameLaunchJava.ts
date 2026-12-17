@@ -24,17 +24,36 @@ export async function resolveLaunchJava(
     const saved = (await service.getJavaState()).all.find(record => record.path === pin)
     return { ...saved, ...manual }
   }
-  if (!auto.java) {
-    await service.refreshLocalJava(true)
-    auto = await discover()
+  // Scan results can outlive a moved executable, or a JDK replaced in place.
+  // Re-probe before using any cached path, and try another compatible path
+  // before forcing a scan or downloading a replacement.
+  const probeCandidates = async (records: JavaRecord[]) => {
+    let remaining = records
+    while (remaining.length) {
+      const candidate = select(remaining)
+      if (!candidate.java) return undefined
+      const cached = candidate.java
+      const live = await service.resolveJava(cached.path)
+      if (live && (live as Partial<JavaRecord>).valid !== false && candidate.preference.match(live)) {
+        return { ...cached, ...live }
+      }
+      const next = remaining.filter(record => record.path !== cached.path)
+      if (next.length === remaining.length) return undefined
+      remaining = next
+    }
   }
-  if (!auto.java) {
-    await install(auto.preference)
-    await service.refreshLocalJava(true)
-    auto = await discover()
-  }
-  if (!auto.java) throw new Error(`java_incompatible:${auto.preference.requirement}`)
-  return auto.java
+  const probe = async () => probeCandidates((await service.getJavaState()).all)
+  const cached = await probe()
+  if (cached) return cached
+  await service.refreshLocalJava(true)
+  const refreshed = await probe()
+  if (refreshed) return refreshed
+  auto = await discover()
+  await install(auto.preference)
+  await service.refreshLocalJava(true)
+  const installed = await probe()
+  if (installed) return installed
+  throw new Error(`java_incompatible:${auto.preference.requirement}`)
 }
 
 type Catalog = Pick<VersionInstallService, 'getSupportedMajorJavaVersions' | 'getJavaVendors' | 'getMajorJavaVersionsFromVendor' | 'getJavaRuntimes'>

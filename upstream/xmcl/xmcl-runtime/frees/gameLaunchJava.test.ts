@@ -8,7 +8,7 @@ const java = (majorVersion: number): JavaRecord => ({
 const select = (records: JavaRecord[]) => getAutoSelectedJava(records, '1.20.1', '47.0.0')
 const lookup = (all: JavaRecord[] = []) => ({
   getJavaState: vi.fn(async () => ({ all })),
-  resolveJava: vi.fn(async (_path: string): Promise<JavaRecord | undefined> => undefined),
+  resolveJava: vi.fn(async (path: string): Promise<JavaRecord | undefined> => all.find(record => record.path === path)),
   refreshLocalJava: vi.fn(async (_force: boolean) => {}),
 })
 function catalog(supported: number[]) {
@@ -47,6 +47,40 @@ describe('Frees Craft launcher runtime selection', () => {
       service.resolveJava.mockResolvedValue(pin)
       await expect(resolveLaunchJava(service, select, '/pin', install)).rejects.toThrow('java_incompatible:=17')
     }
+    expect(install).not.toHaveBeenCalled()
+  })
+
+  it('skips a stale preferred path and reuses another compatible Java without downloading', async () => {
+    const stale = { ...java(17), path: '/removed/java' }
+    const stillValid = { ...java(17), vmOptions: ['-ea'] }
+    const service = lookup([stale, stillValid])
+    service.resolveJava.mockResolvedValueOnce(undefined)
+    const install = vi.fn()
+    await expect(resolveLaunchJava(service, records => getAutoSelectedJava(records, '1.20.1', '47.0.0', undefined, stale.path), undefined, install)).resolves.toEqual(stillValid)
+    expect(service.resolveJava.mock.calls.map(([path]) => path)).toEqual([stale.path, stillValid.path])
+    expect(service.refreshLocalJava).not.toHaveBeenCalled()
+    expect(install).not.toHaveBeenCalled()
+  })
+
+  it('rechecks the cached binary version and does not accept an unprobeable replacement', async () => {
+    const cached = java(17)
+    const service = lookup([cached])
+    service.resolveJava.mockResolvedValue({ ...java(21), path: cached.path })
+    const install = vi.fn(async () => {
+      service.resolveJava.mockResolvedValue(undefined)
+    })
+    await expect(resolveLaunchJava(service, select, undefined, install)).rejects.toThrow('java_incompatible:=17')
+    expect(install).toHaveBeenCalledOnce()
+    expect(service.resolveJava).toHaveBeenCalledTimes(3)
+    expect(service.refreshLocalJava).toHaveBeenCalledTimes(2)
+  })
+
+  it('probes live cached Java once, without refreshing a healthy installation', async () => {
+    const service = lookup([java(17)])
+    const install = vi.fn()
+    await expect(resolveLaunchJava(service, select, undefined, install)).resolves.toEqual(java(17))
+    expect(service.resolveJava).toHaveBeenCalledOnce()
+    expect(service.refreshLocalJava).not.toHaveBeenCalled()
     expect(install).not.toHaveBeenCalled()
   })
 

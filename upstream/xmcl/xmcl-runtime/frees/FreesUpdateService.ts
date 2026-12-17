@@ -31,6 +31,7 @@ const repository = 'Frees-Ling/frees-craft'
 const secretService = 'frees-update'
 const secretAccount = 'github-token'
 const maxManifestBytes = 512 * 1024
+const updateDownloadIdleMs = 60_000
 
 interface GithubAsset {
   id: number
@@ -169,7 +170,8 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
       operation: 'manual',
       version: payload.version,
     })
-    const signal = task.controller.signal
+    const idle = new AbortController()
+    const signal = AbortSignal.any([task.controller.signal, idle.signal])
     task.substate = { type: 'download-update.manual' }
     // The signed manifest is the authoritative size, so this total is known.
     // Downloads are cancellable but not resumable; report that truthfully.
@@ -187,7 +189,14 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
       if (meta.bytes > 4 * 1024 * 1024 * 1024) throw new Error('update_asset_too_large')
       const target = join(directory, meta.name)
       const temporary = `${target}.${randomBytes(6).toString('hex')}.part`
+      let deadline: ReturnType<typeof setTimeout> | undefined
+      const markProgress = () => {
+        clearTimeout(deadline)
+        deadline = setTimeout(() => idle.abort(new Error('update_asset_idle_timeout')), updateDownloadIdleMs)
+        deadline.unref()
+      }
       try {
+        markProgress()
         const response = await fetch(this.assetUrl(asset, effectiveToken), {
           signal,
           headers: {
@@ -196,6 +205,7 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
           },
         })
         if (!response.ok || !response.body) throw new Error(`update_asset_http_${response.status}`)
+        markProgress()
         const length = Number(response.headers.get('content-length') ?? '')
         if (Number.isFinite(length) && length > 0 && length !== meta.bytes) {
           await response.body.cancel()
@@ -211,6 +221,7 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
               callback(new Error('update_asset_size_mismatch'))
               return
             }
+            if (chunk.length) markProgress()
             hash.update(chunk)
             progress.progress = received
             progress.speed = received * 1000 / Math.max(1, performance.now() - startedAt)
@@ -236,8 +247,10 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
         return record
       } catch (error) {
         progress.speed = 0
-        rmSync(temporary, { force: true })
-        throw error
+        try { rmSync(temporary, { force: true }) } catch { /* Preserve the original error. */ }
+        throw signal.aborted ? signal.reason : error
+      } finally {
+        clearTimeout(deadline)
       }
     })())
   }

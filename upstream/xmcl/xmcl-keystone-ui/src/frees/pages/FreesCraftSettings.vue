@@ -244,6 +244,7 @@ function describeUpdateError(value: string) {
     update_manifest_missing: '该版本尚未提供签名更新清单，请等待发布流程完成。',
     update_manifest_release_mismatch: '签名清单与发布版本不一致，已拒绝更新。',
     update_signature_invalid: '更新清单签名无效，已拒绝更新。',
+    update_asset_idle_timeout: '更新下载连续 60 秒没有进展，已停止。请检查网络后重试。',
     update_asset_verify_failed: '下载文件校验失败，请重试。',
     update_asset_platform_mismatch: '该安装包不属于当前平台或架构，已拒绝安装。',
     update_channel_mismatch: '签名清单渠道与所选更新渠道不一致，已拒绝更新。',

@@ -159,6 +159,18 @@ describe('Java lock during launch', () => {
     expect(state.launchPreparations).toEqual([])
   })
 
+  it.skipIf(process.platform === 'win32')('makes stdin EOF available to an unattended pre-launch command', async () => {
+    const { service, versionService } = setup()
+    versionService.resolveServerVersion.mockResolvedValue({ id: 'v', minecraftVersion: '1' })
+    h.launchServer.mockResolvedValue(child(97))
+    // Exit on EOF. The watchdog makes the fixture bounded even with an open pipe.
+    const command = '(sleep 0.2; kill -TERM $$) & watchdog=$!; if read -r input; then exit 2; fi; kill "$watchdog" 2>/dev/null; exit 0'
+    await expect(service.launch({
+      java: '/jre/old/bin/java', side: 'server', version: 'v', gameDirectory: process.cwd(),
+      preExecuteCommand: command,
+    } as never)).resolves.toBe(97)
+  })
+
   it('lets unrelated launches finish while version preparation is slow', async () => {
     const { service, versionService } = setup()
     let release!: (version: { id: string; minecraftVersion: string }) => void

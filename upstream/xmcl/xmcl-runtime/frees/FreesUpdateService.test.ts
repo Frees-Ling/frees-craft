@@ -148,6 +148,22 @@ describe('signed update asset task and disk transaction', () => {
     expect(poll()[0]).toMatchObject({ type: 'downloaUpdate', state: 2, operation: 'manual', version: '0.2.0', progress: { progress: bytes.length, total: bytes.length, speed: 0, acceptRanges: false } })
     expect(fetchMock.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal)
   })
+  it('shares one in-flight update task and permits retry after failure', async () => {
+    const bytes = Buffer.from('fixture')
+    const { service, fetchMock, downloadAsset } = setupDownload(bytes)
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 503 }))
+    const launches = () => Promise.allSettled([
+      service.downloadUpdate(downloadAsset.name),
+      service.downloadUpdate(downloadAsset.name),
+    ])
+    expect((await launches()).map(r => r.status)).toEqual(['rejected', 'rejected'])
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    fetchMock.mockResolvedValueOnce(new Response(bytes))
+    const retry = await launches()
+    expect(retry[0]).toMatchObject({ status: 'fulfilled' })
+    expect(retry[1]).toEqual(retry[0])
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
   it('restores a verified update after restart but ignores stale bytes, unsigned records and downgrades', async () => {
     const bytes = Buffer.from('fixture')
     const { service, fetchMock, cache, downloadAsset } = setupDownload(bytes)

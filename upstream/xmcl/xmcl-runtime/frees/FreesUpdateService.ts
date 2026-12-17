@@ -58,6 +58,7 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
   private lastCheck:
     | { release: GithubRelease; payload: UpdatePayload; manifest: SignedUpdateManifest; token: string }
     | undefined
+  private downloading?: Map<string, Promise<FreesUpdateDownloadResult>>
   private downloaded?: Map<string, SignedUpdateManifest>
 
   constructor(@Inject(LauncherAppKey) app: LauncherApp) {
@@ -141,6 +142,26 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
     const asset = release.assets.find((candidate) => candidate.name === assetName)
     if (!asset) throw new Error('update_asset_missing')
     const effectiveToken = token?.trim() || checkedToken
+    const active = this.downloading ??= new Map()
+    const key = JSON.stringify([payload.version, meta.name])
+    const existing = active.get(key)
+    if (existing) return existing
+    const operation = this.downloadVerifiedAsset(payload, manifest, meta, asset, effectiveToken)
+    active.set(key, operation)
+    try {
+      return await operation
+    } finally {
+      active.delete(key)
+    }
+  }
+
+  private async downloadVerifiedAsset(
+    payload: UpdatePayload,
+    manifest: SignedUpdateManifest,
+    meta: UpdatePayload['assets'][number],
+    asset: GithubAsset,
+    effectiveToken: string,
+  ): Promise<FreesUpdateDownloadResult> {
     const tasks = await this.app.registry.get(kTasks)
     const task = tasks.create<DownloadUpdateTask>({
       type: 'downloaUpdate',

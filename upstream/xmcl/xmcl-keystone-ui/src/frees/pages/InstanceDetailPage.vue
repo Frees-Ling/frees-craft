@@ -16,7 +16,7 @@
         <div v-if="menuOpen" class="ui-menu" style="position: absolute; margin-top: 54px">
           <button @click="repair">校验修复</button>
           <button @click="openExportWizard">导出整合包</button>
-          <button class="danger" @click="deleteOpen = true">删除实例</button>
+          <button class="danger" @click="requestDelete">删除实例</button>
         </div>
         <p v-if="error" class="ui-error" style="margin-top: 10px">{{ error }}</p>
         <p v-if="message" class="ui-muted" style="margin-top: 10px; font-size: 12px">{{ message }}</p>
@@ -63,7 +63,7 @@
       </div>
       <p v-if="logError" class="ui-error">{{ logError }}</p>
       <GameLogDiagnostics :content="logContent" :file-name="logName" />
-      <pre class="log-view">{{ logContent || '日志为空。' }}</pre>
+      <pre class="log-view">{{ logLoading ? '正在读取日志…' : logContent || (logError ? '日志暂不可用。' : '日志为空。') }}</pre>
     </section>
 
     <section v-else-if="currentTab === 'saves'">
@@ -79,12 +79,10 @@
         <div class="settings-actions">
           <button class="ui-btn secondary" @click="openDirectory">打开实例目录</button>
           <button class="ui-btn secondary" @click="repair">校验修复</button>
-          <button class="ui-btn danger" style="border-color: var(--danger)" @click="deleteOpen = true">删除实例</button>
+          <button class="ui-btn danger" style="border-color: var(--danger)" @click="requestDelete">删除实例</button>
         </div>
       </div>
     </section>
-
-    <InstanceDeleteDialog v-if="deleteOpen" :instance="instance" @close="deleteOpen = false" @deleted="router.push('/instances')" />
 
     <div v-if="loaderOpen" class="ui-overlay" @click.self="loaderOpen = false">
       <div class="ui-dialog" role="dialog" aria-modal="true" aria-labelledby="loader-dialog-title">
@@ -202,6 +200,7 @@
     <p>它可能已被删除。</p>
     <button class="ui-btn primary" @click="router.push('/instances')">返回游戏库</button>
   </div>
+  <InstanceDeleteDialog v-if="deleteTarget" :instance="deleteTarget" @close="deleteTarget = null" @deleted="router.push('/instances')" />
 </template>
 
 <script lang="ts" setup>
@@ -256,7 +255,14 @@ const launching = ref(false)
 const menuOpen = ref(false)
 const error = ref('')
 const message = ref('')
-const deleteOpen = ref(false)
+const deleteTarget = ref<{ path: string; name?: string } | null>(null)
+function requestDelete() {
+  const selected = instance.value
+  if (selected) deleteTarget.value = { path: selected.path, name: selected.name }
+}
+// Service state can remove the instance before the delete RPC completes. Only
+// navigation (not that state mutation) should dismiss the pending confirmation.
+watch(() => route.fullPath, () => { deleteTarget.value = null })
 type LoaderName = 'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt' | 'optifine'
 const loaderOpen = ref(false)
 const loaderChoice = ref<LoaderName>('fabric')
@@ -364,6 +370,9 @@ async function applyLoaderChange(confirmMods = false) {
 const logNames = ref<string[]>([])
 const logName = ref('latest.log')
 const logContent = ref('')
+const logLoading = ref(false)
+let logRequest = 0
+let logListRequest = 0
 const logError = ref('')
 
 const covers = [mountain, forest]
@@ -499,14 +508,15 @@ async function loadLogs() {
   const target = instance.value?.path
   const generation = routeGeneration
   if (!target) return
+  const request = ++logListRequest
   try {
     const names = await logService.listLogs(target)
-    if (path.value !== target || routeGeneration !== generation) return
+    if (request !== logListRequest || path.value !== target || routeGeneration !== generation) return
     logNames.value = names.length ? names : ['latest.log']
     if (!logNames.value.includes(logName.value)) logName.value = logNames.value[0]
     await loadLog()
   } catch (e: any) {
-    if (path.value === target && routeGeneration === generation) logError.value = e?.message ?? String(e)
+    if (request === logListRequest && path.value === target && routeGeneration === generation) logError.value = e?.message ?? String(e)
   }
 }
 async function loadLog() {
@@ -514,12 +524,16 @@ async function loadLog() {
   const generation = routeGeneration
   const selectedLog = logName.value
   if (!target) return
-  logError.value = ''
+  const request = ++logRequest
+  const current = () => request === logRequest && instance.value?.path === target && routeGeneration === generation && logName.value === selectedLog
+  logError.value = ''; logContent.value = ''; logLoading.value = true
   try {
     const content = await logService.getLogContent(target, selectedLog)
-    if (path.value === target && routeGeneration === generation && logName.value === selectedLog) logContent.value = content.slice(-400_000)
+    if (current()) logContent.value = content.slice(-400_000)
   } catch (e: any) {
-    if (path.value === target && routeGeneration === generation && logName.value === selectedLog) logError.value = e?.message ?? String(e)
+    if (current()) logError.value = e?.message ?? String(e)
+  } finally {
+    if (current()) logLoading.value = false
   }
 }
 async function copyLog() {
@@ -532,8 +546,9 @@ async function copyLog() {
 }
 
 watch(() => instance.value?.path, async (target) => {
-  menuOpen.value = false; deleteOpen.value = false
+  menuOpen.value = false
   error.value = ''; message.value = ''; launching.value = false
+  ++logRequest; ++logListRequest; logLoading.value = false
   logNames.value = []; logName.value = 'latest.log'; logContent.value = ''; logError.value = ''
   if (!target) return
   await loadLogs()

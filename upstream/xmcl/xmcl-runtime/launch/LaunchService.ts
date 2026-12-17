@@ -84,7 +84,8 @@ export class LaunchService extends AbstractService implements ILaunchService {
       const process = spawn(command, {
         shell: true,
         cwd,
-        stdio: 'pipe',
+        // No renderer is attached to stdin; unattended hooks must see EOF.
+        stdio: ['ignore', 'pipe', 'pipe'],
       });
 
       return await new Promise<void>((resolve, reject) => {
@@ -98,12 +99,12 @@ export class LaunchService extends AbstractService implements ILaunchService {
           reject(new LaunchException({ type: 'launchPreExecuteCommandFailed', command: '[redacted]', error: err.name }, 'Failed to execute pre-command'));
         });
 
-        process.on('exit', (code) => {
+        process.on('exit', (code, signal) => {
           if (code === 0) {
             this.log('Pre-launch command executed successfully');
             resolve();
           } else {
-            const error = `Pre-launch command exited with code ${code}`
+            const error = signal ? `Pre-launch command terminated by signal ${signal}` : `Pre-launch command exited with code ${code}`
             reject(new LaunchException({ type: 'launchPreExecuteCommandFailed', command: '[redacted]', error }, 'Pre-launch command failed'));
           }
         });

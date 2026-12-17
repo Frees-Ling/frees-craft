@@ -93,7 +93,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { BaseServiceKey, InstanceServiceKey, InstanceState, JavaServiceKey, JavaState, LocalVersions, Settings, VersionInstallServiceKey, VersionServiceKey, findMatchedVersion, getAutoSelectedJava, type JavaRecord, type JavaUsage } from '@xmcl/runtime-api'
+import { BaseServiceKey, InstanceServiceKey, InstanceState, JavaServiceKey, JavaState, LocalVersions, Settings, VersionInstallServiceKey, VersionServiceKey, findMatchedVersion, getAutoSelectedJava, javaCatalogMajor, type JavaRecord, type JavaUsage } from '@xmcl/runtime-api'
 import { useService } from '@/composables/service'
 import { useState } from '@/composables/syncableState'
 import { useJavaInstallerCatalog, type JavaInstallerRuntime } from '@/composables/javaInstallerCatalog'
@@ -205,7 +205,9 @@ async function install(vendor: string, runtime: JavaInstallerRuntime) {
   if (installing.value.has(runtime.runtimeUrl)) return
   installing.value = new Set([...installing.value, runtime.runtimeUrl]); error.value = ''
   try {
-    const java = await installer.install({ type: 'java', vendor, version: runtime.version, metadataSha256: runtime.sha256, runtimeUrl: runtime.runtimeUrl })
+    const majorVersion = javaCatalogMajor(runtime.version)
+    if (majorVersion === undefined) throw new Error('无法识别目录中的 Java 主版本，请刷新下载列表。')
+    const java = await installer.install({ type: 'java', vendor, majorVersion, version: runtime.version, metadataSha256: runtime.sha256, runtimeUrl: runtime.runtimeUrl })
     message.value = `Java ${java.version} 安装完成。现有游戏配置保持不变，可在上方选择运行环境。`
     await loadUsages()
   } catch (e) { error.value = describeError(e) } finally {

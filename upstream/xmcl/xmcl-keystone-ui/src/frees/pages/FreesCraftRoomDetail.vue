@@ -862,11 +862,8 @@
               >
                 在线：{{ server.players.join('、') }}
               </div>
-              <p v-if="serverError || server?.error || server?.clientError" class="ui-error">
-                {{ serverError || server?.error || server?.clientError }}
-              </p>
-              <p v-if="server?.clientPid" class="ui-dim" style="font-size: 12px">
-                客户端 PID {{ server.clientPid }}
+              <p v-if="serverError || server?.error" class="ui-error">
+                {{ serverError || server?.error }}
               </p>
               <div style="display: flex; gap: 10px; flex-wrap: wrap">
                 <button
@@ -1147,8 +1144,6 @@ const server = computed(() => fcState.value ? {
   players: fcState.value.serverPlayers,
   error: fcState.value.serverError,
   logs: fcState.value.serverLogs,
-  clientPid: fcState.value.clientPid,
-  clientError: fcState.value.clientError,
 } : null)
 const instanceService = useService(InstanceServiceKey)
 const { state: instanceState } = useState(

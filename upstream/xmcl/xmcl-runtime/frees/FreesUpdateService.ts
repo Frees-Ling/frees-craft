@@ -53,6 +53,7 @@ interface GithubRelease {
 
 @ExposeServiceKey(FreesUpdateServiceKey)
 export class FreesUpdateService extends AbstractService implements IFreesUpdateService {
+  private installing = false
   private checkRevision = 0
   private lastCheck:
     | { release: GithubRelease; payload: UpdatePayload; manifest: SignedUpdateManifest; token: string }
@@ -296,6 +297,16 @@ export class FreesUpdateService extends AbstractService implements IFreesUpdateS
   }
 
   async installDownloadedUpdate(assetName: string): Promise<FreesUpdateInstallResult> {
+    if (this.installing) throw new Error('update_install_blocked:软件更新正在安装')
+    this.installing = true
+    try {
+      return await this.installVerifiedDownload(assetName)
+    } finally {
+      this.installing = false
+    }
+  }
+
+  private async installVerifiedDownload(assetName: string): Promise<FreesUpdateInstallResult> {
     const record = await this.getDownloadedUpdate(assetName)
     if (!record) throw new Error('update_not_downloaded')
     const target = await this.getUpdateTarget()

@@ -1,5 +1,5 @@
 <template>
-  <div class="ui-overlay" @click.self="!installing && emit('close')">
+  <div class="ui-overlay" @keydown.esc.prevent="!installing && emit('close')" @click.self="!installing && emit('close')">
     <div class="ui-dialog wide" role="dialog" aria-modal="true" aria-labelledby="wizard-title">
       <div class="ui-dialog-head">
         <div>
@@ -18,29 +18,38 @@
       <div class="ui-dialog-body">
         <template v-if="step === 1">
           <div style="display: flex; gap: 8px">
-            <select v-model="versionType" class="ui-select" style="width: 120px">
+            <select v-model="versionType" aria-label="游戏版本类型" class="ui-select" style="width: 120px">
               <option value="release">正式版</option>
               <option value="snapshot">快照</option>
               <option value="all">全部版本</option>
             </select>
             <div class="ui-search" style="flex: 1">
               <FcIcon name="search" :size="15" />
-              <input v-model="versionQuery" class="ui-input" placeholder="搜索 Minecraft 版本">
+              <input v-model="versionQuery" aria-label="搜索 Minecraft 版本" class="ui-input" placeholder="搜索 Minecraft 版本">
             </div>
           </div>
-          <div class="version-grid">
+          <p v-if="loadingVersions" role="status">正在读取游戏版本…</p>
+          <div v-else-if="versionError" role="alert">
+            <p class="ui-error">{{ versionError }}</p>
+            <button class="ui-btn secondary" @click="loadVersions(true)">重新加载版本</button>
+          </div>
+          <p v-else-if="!filteredVersions.length" role="status">没有匹配的版本，请调整筛选或搜索词。</p>
+          <div v-else class="version-grid">
             <button
-              v-for="version in filteredVersions.slice(0, 120)"
+              v-for="version in filteredVersions.slice(0, shown)"
               :key="version.id"
-              class="version-option"
+              class="version-option" :aria-pressed="version.id === minecraft"
               :class="{ selected: version.id === minecraft }"
               @click="selectVersion(version.id)"
             >
               <strong>{{ version.id }}</strong>
               <span>{{ version.type === 'release' ? '正式版' : version.type === 'snapshot' ? '快照' : '历史' }}</span>
             </button>
+            <button v-if="shown < filteredVersions.length" class="ui-btn secondary" @click="shown += 120">显示更多</button>
           </div>
-          <p v-if="versionError" class="ui-error">{{ versionError }}</p>
+          <span v-if="!loadingVersions && !versionError && filteredVersions.length" class="ui-muted" role="status">
+            共 {{ filteredVersions.length }} 个版本 · {{ minecraft ? '已选 ' + minecraft : '请选择一个版本' }}
+          </span>
         </template>
 
         <template v-else-if="step === 2">
@@ -48,7 +57,7 @@
             <button
               v-for="loader in loaders"
               :key="loader.id"
-              class="loader-option"
+              class="loader-option" :aria-pressed="loaderType === loader.id"
               :class="{ selected: loaderType === loader.id }"
               @click="selectLoader(loader.id)"
             >
@@ -58,11 +67,11 @@
           </div>
           <div v-if="loaderType !== 'vanilla'" class="ui-field">
             <label>加载器版本</label>
-            <select v-if="loaderVersions.length" v-model="loaderVersion" class="ui-select">
+            <select v-if="loaderVersions.length" v-model="loaderVersion" aria-label="加载器版本" class="ui-select">
               <option v-for="version in loaderVersions" :key="version" :value="version">{{ version }}</option>
             </select>
-            <p v-else class="ui-muted">{{ loaderLoading ? '正在读取兼容版本…' : '此 Minecraft 版本没有可用的兼容版本。' }}</p>
-            <small v-if="loaderError" class="ui-error">{{ loaderError }}</small>
+            <p v-else-if="!loaderError" role="status" class="ui-muted">{{ loaderLoading ? '正在读取兼容版本…' : '此 Minecraft 版本没有可用的兼容版本。' }}</p>
+            <small v-if="loaderError" role="alert" class="ui-error">{{ loaderError }}</small>
             <button v-if="!loaderLoading" class="ui-btn ghost" @click="loadLoaderVersions">重新加载</button>
             <small v-if="loaderType === 'optifine'" class="ui-muted">OptiFine 作为独立组件安装，不与其他加载器混装。目录受当前镜像源设置影响。</small>
           </div>
@@ -96,12 +105,13 @@
             </div>
             <p class="ui-dim" style="font-size: 12px">{{ createdPath }}</p>
           </template>
-          <p v-if="installError" class="ui-error">{{ installError }}</p>
+          <p v-if="installError" role="alert" class="ui-error">{{ installError }}</p>
         </template>
       </div>
 
       <div class="ui-dialog-actions">
         <button v-if="step > 1 && step < 4" class="ui-btn secondary" @click="step--">上一步</button>
+        <button v-if="step === 4 && installError && !installing" class="ui-btn secondary" @click="step = 3">修改设置</button>
         <span style="flex: 1" />
         <button v-if="step === 4 && createdPath" class="ui-btn primary" @click="emit('created', createdPath)">完成</button>
         <button v-else-if="step === 4 && installError" class="ui-btn primary" @click="install">重试安装</button>
@@ -127,6 +137,8 @@ const versionQuery = ref('')
 const versionType = ref<'release' | 'snapshot' | 'all'>('release')
 const minecraft = ref('')
 const versionError = ref('')
+const loadingVersions = ref(true)
+const shown = ref(120)
 const loaderType = ref<'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt' | 'optifine'>('vanilla')
 const loaderVersions = ref<string[]>([])
 const loaderVersion = ref('')
@@ -163,15 +175,15 @@ const stepLabel = computed(() => ({
   4: installing.value ? '正在安装，请稍候' : '安装结果',
 }[step.value as 1 | 2 | 3 | 4]))
 const canContinue = computed(() => {
-  if (step.value === 1) return Boolean(minecraft.value)
+  if (step.value === 1) return !loadingVersions.value && !versionError.value && filteredVersions.value.some(v => v.id === minecraft.value)
   if (step.value === 2) return loaderType.value === 'vanilla' || (!loaderLoading.value && loaderVersions.value.includes(loaderVersion.value))
   if (step.value === 3) return Boolean(name.value.trim())
   return true
 })
 
 function selectVersion(id: string) {
+  if (!name.value || name.value === `Frees ${minecraft.value}`) name.value = id ? `Frees ${id}` : ''
   minecraft.value = id
-  if (!name.value || name.value.startsWith('Frees ')) name.value = `Frees ${id}`
 }
 function selectLoader(id: typeof loaders[number]['id']) {
   loaderType.value = id
@@ -179,14 +191,24 @@ function selectLoader(id: typeof loaders[number]['id']) {
   void loadLoaderVersions()
 }
 
-async function loadVersions() {
+watch([versionQuery, versionType], () => {
+  shown.value = 120
+  if (!filteredVersions.value.slice(0, shown.value).some(v => v.id === minecraft.value)) selectVersion('')
+}, { flush: 'sync' })
+
+async function loadVersions(force = false) {
+  loadingVersions.value = true
+  versionError.value = ''
   try {
-    const data = await metadata.getMinecraftVersions()
+    const data = await metadata.getMinecraftVersions(force)
     mcVersions.value = (data.versions ?? []).map((version) => ({ id: version.id, type: version.type }))
-    const latest = data.latest?.release ?? mcVersions.value[0]?.id ?? ''
-    if (latest) selectVersion(latest)
-  } catch (e: any) {
-    versionError.value = e?.message ?? String(e)
+    if (!mcVersions.value.length) versionError.value = '没有获取到游戏版本。请检查网络后重试。'
+    const latest = data.latest?.release
+    if (latest && filteredVersions.value.slice(0, shown.value).some(v => v.id === latest)) selectVersion(latest)
+  } catch {
+    versionError.value = '读取游戏版本失败。请检查网络或下载源后重试。'
+  } finally {
+    loadingVersions.value = false
   }
 }
 
@@ -214,8 +236,9 @@ async function loadLoaderVersions() {
 }
 
 async function next() {
-  if (step.value === 2) {
-    if (loaderType.value !== 'vanilla' && !loaderVersion.value) await loadLoaderVersions()
+  if (!canContinue.value || step.value >= 4) return
+  if (step.value === 1 && loaderType.value !== 'vanilla' && !loaderVersion.value && !loaderLoading.value) {
+    void loadLoaderVersions()
   }
   if (step.value === 3) {
     step.value = 4
@@ -226,6 +249,7 @@ async function next() {
 }
 
 async function install() {
+  if (installing.value || createdPath.value) return
   installing.value = true
   installError.value = ''
   createdPath.value = ''
@@ -242,8 +266,12 @@ async function install() {
 }
 
 watch(minecraft, () => {
-  void loadLoaderVersions()
-})
+  loaderGeneration++
+  loaderLoading.value = false
+  loaderVersion.value = ''
+  loaderVersions.value = []
+  loaderError.value = ''
+}, { flush: 'sync' })
 onMounted(() => void loadVersions())
 </script>
 

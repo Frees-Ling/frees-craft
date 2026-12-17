@@ -84,15 +84,7 @@
       </div>
     </section>
 
-    <div v-if="deleteOpen" class="ui-overlay" @click.self="deleteOpen = false">
-      <div class="ui-dialog" role="dialog" aria-modal="true">
-        <div class="ui-dialog-head"><div><h2>删除实例</h2><p>将删除 {{ instance.name }} 及其游戏文件，此操作无法撤销。</p></div></div>
-        <div class="ui-dialog-actions">
-          <button class="ui-btn secondary" @click="deleteOpen = false">取消</button>
-          <button class="ui-btn danger" style="border-color: var(--danger)" @click="removeInstance">删除实例</button>
-        </div>
-      </div>
-    </div>
+    <InstanceDeleteDialog v-if="deleteOpen" :instance="instance" @close="deleteOpen = false" @deleted="router.push('/instances')" />
 
     <div v-if="loaderOpen" class="ui-overlay" @click.self="loaderOpen = false">
       <div class="ui-dialog" role="dialog" aria-modal="true" aria-labelledby="loader-dialog-title">
@@ -228,6 +220,7 @@ import { useState } from '@/composables/syncableState'
 import FcIcon from '@/components/frees-craft/FcIcon.vue'
 import mountain from '@/assets/frees-craft/illustrations/mountain-world.svg'
 import forest from '@/assets/frees-craft/illustrations/forest-world.svg'
+import InstanceDeleteDialog from '../components/InstanceDeleteDialog.vue'
 import InstanceLaunchSettings from './InstanceLaunchSettings.vue'
 import GameLogDiagnostics from '../components/GameLogDiagnostics.vue'
 import InstanceSavesPanel from '../components/InstanceSavesPanel.vue'
@@ -502,16 +495,6 @@ async function applyExport() {
     exportBusy.value = false
   }
 }
-async function removeInstance() {
-  if (!instance.value) return
-  try {
-    await instancesService.deleteInstance(instance.value.path, true)
-    router.push('/instances')
-  } catch (e: any) {
-    error.value = e?.message ?? String(e)
-  }
-}
-
 async function loadLogs() {
   const target = instance.value?.path
   const generation = routeGeneration

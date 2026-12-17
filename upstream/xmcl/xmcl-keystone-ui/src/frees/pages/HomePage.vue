@@ -7,25 +7,27 @@
       </div>
       <div class="ui-page-actions">
         <button class="ui-btn secondary" @click="showJoin = true"><FcIcon name="join" :size="15" />接受邀请</button>
-        <button class="ui-btn primary" @click="router.push('/instances')"><FcIcon name="plus" :size="15" />创建游戏</button>
+        <button class="ui-btn primary" @click="router.push('/instances?install=1')"><FcIcon name="plus" :size="15" />创建游戏</button>
       </div>
     </div>
 
-    <p v-if="launchError" class="ui-note danger" style="margin-bottom: 14px">{{ launchError }}</p>
+    <p v-if="launchError" role="alert" class="ui-note danger" style="margin-bottom: 14px">{{ launchError }}</p>
     <p v-if="invalidRooms.length" class="ui-note danger" style="margin-bottom: 14px">
       有 {{ invalidRooms.length }} 个本地房间未通过签名校验，已暂停显示。
     </p>
 
-    <section v-if="recent" class="continue-card">
+    <div v-if="libraryError" class="ui-note danger" role="alert">游戏库读取失败。<button class="ui-btn secondary" @click="reloadLibrary">重新加载</button></div>
+    <p v-else-if="!instanceState" class="ui-muted" role="status">正在读取游戏库…</p>
+    <section v-else-if="recent" class="continue-card">
       <div class="continue-art">
         <img :src="coverFor(recent)" alt="">
       </div>
       <div class="continue-body">
-        <span class="ui-chip brand">最近游玩</span>
+        <span class="ui-chip brand">{{ recent.lastPlayedDate ? '最近游玩' : '尚未游玩' }}</span>
         <h2>{{ recent.name || '未命名游戏' }}</h2>
-        <p>{{ recent.version || '未知版本' }} · {{ loaderName(recent) }}<template v-if="recent.lastPlayedDate"> · {{ relativeTime(recent.lastPlayedDate) }}</template></p>
+        <p>{{ recent.version || recent.runtime?.minecraft || '未知版本' }} · {{ loaderName(recent) }}<template v-if="recent.lastPlayedDate"> · {{ relativeTime(recent.lastPlayedDate) }}</template></p>
         <div class="continue-actions">
-          <button class="ui-btn primary lg" :disabled="launching === recent.path" @click="launch(recent.path)">
+          <button class="ui-btn primary lg" :disabled="!!launching" @click="launch(recent.path)">
             <FcIcon name="play" :size="17" />
             {{ launching === recent.path ? '正在启动…' : '启动游戏' }}
           </button>
@@ -39,7 +41,7 @@
       <img :src="emptyWorld" alt="">
       <h3>还没有游戏实例</h3>
       <p>安装 Minecraft 原版或带 Fabric、Forge、NeoForge 的实例，然后从这里开始游戏。</p>
-      <button class="ui-btn primary" style="margin-top: 8px" @click="router.push('/instances')">安装游戏</button>
+      <button class="ui-btn primary" style="margin-top: 8px" @click="router.push('/instances?install=1')">安装游戏</button>
     </div>
 
     <div class="ui-section">
@@ -52,7 +54,7 @@
       <article v-for="instance in instances.slice(0, 4)" :key="instance.path" class="game-tile" @click="launch(instance.path)">
         <div class="game-tile-art">
           <img :src="coverFor(instance)" alt="">
-          <button class="ui-btn primary game-play" :disabled="launching === instance.path" @click.stop="launch(instance.path)">
+          <button class="ui-btn primary game-play" :aria-label="`启动游戏：${instance.name || '未命名游戏'}`" :disabled="!!launching" @click.stop="launch(instance.path)">
             <FcIcon name="play" :size="16" />
           </button>
         </div>
@@ -70,7 +72,7 @@
     </div>
 
     <div v-if="rooms.length" class="world-row">
-      <article v-for="(room, index) in rooms.slice(0, 3)" :key="room.roomId" class="world-tile" @click="openRoom(room.roomId)">
+      <article v-for="(room, index) in rooms.slice(0, 3)" :key="room.roomId" class="world-tile" role="button" tabindex="0" @keydown.enter.prevent="openRoom(room.roomId)" @keydown.space.prevent="openRoom(room.roomId)" @click="openRoom(room.roomId)">
         <div class="world-tile-art">
           <img :src="illustration(index)" alt="">
         </div>
@@ -111,7 +113,12 @@ import forest from '@/assets/frees-craft/illustrations/forest-world.svg'
 const router = useRouter()
 const frees = useService(FreesCraftServiceKey)
 const instanceService = useService(InstanceServiceKey)
-const { state: instanceState } = useState(() => instanceService.getSharedInstancesState(), InstanceState)
+const libraryRevision = ref(0)
+const { state: instanceState, error: libraryError } = useState(() => {
+  void libraryRevision.value
+  return instanceService.getSharedInstancesState()
+}, InstanceState)
+function reloadLibrary() { libraryRevision.value++ }
 const { rooms, invalidRooms, revalidate } = useFreesCraft()
 const showJoin = ref(false)
 const baseService = useService(BaseServiceKey)
@@ -132,9 +139,9 @@ const launchError = ref('')
 
 const instances = computed(() => {
   const list = [...(instanceState.value?.instances ?? [])]
-  return list.sort((a: any, b: any) => (b.lastPlayedDate || 0) - (a.lastPlayedDate || 0))
+  return list.sort((a, b) => (b.lastPlayedDate || 0) - (a.lastPlayedDate || 0) || (b.creationDate || 0) - (a.creationDate || 0))
 })
-const recent = computed(() => instances.value.find((instance: any) => instance.lastPlayedDate) ?? null)
+const recent = computed(() => instances.value[0] ?? null)
 const illustrations = [mountain, forest]
 const illustration = (index: number) => illustrations[index % illustrations.length]
 const coverFor = (instance: any) => instance.icon || illustrations[Math.abs(hash(instance.path)) % illustrations.length]
@@ -151,6 +158,7 @@ function loaderName(instance: any) {
   if (runtime.neoForged) return `NeoForge ${runtime.neoForged}`
   if (runtime.fabricLoader) return `Fabric ${runtime.fabricLoader}`
   if (runtime.quiltLoader) return `Quilt ${runtime.quiltLoader}`
+  if (runtime.optifine) return `OptiFine ${runtime.optifine}`
   return '原版'
 }
 
@@ -201,7 +209,7 @@ function onJoined(result: FreesCraftJoinResult) {
 .home-game-heading .ui-icon-btn { flex: none; }
 .continue-art { position: relative; min-height: 200px; background: var(--bg-surface-2); }
 .continue-art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.continue-body { display: flex; flex-direction: column; gap: 8px; padding: 24px 26px; }
+.continue-body { min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 8px; padding: 24px 26px; }
 .continue-body > .ui-chip { align-self: flex-start; }
 .continue-body h2 { margin: 4px 0 0; font-size: 26px; letter-spacing: -0.03em; }
 .continue-body p { margin: 0; color: var(--text-2); font-size: 12.5px; }

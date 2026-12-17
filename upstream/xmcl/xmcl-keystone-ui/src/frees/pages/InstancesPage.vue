@@ -6,10 +6,10 @@
         <p>{{ instances.length }} 个游戏实例</p>
       </div>
       <div class="ui-page-actions">
-        <button class="ui-btn secondary" @click="launcherDialog = true"><FcIcon name="folder" :size="15" />导入</button>
+        <button class="ui-btn secondary" :disabled="importing" @click="launcherDialog = true"><FcIcon name="folder" :size="15" />导入</button>
         <label class="ui-btn secondary" style="cursor: pointer">
           <FcIcon name="upload" :size="15" />导入整合包
-          <input type="file" accept=".zip,.mrpack" hidden @change="importModpackFile">
+          <input type="file" :disabled="importing" accept=".zip,.mrpack" hidden @change="importModpackFile">
         </label>
         <button class="ui-btn primary" @click="showWizard = true"><FcIcon name="plus" :size="15" />安装游戏</button>
       </div>
@@ -18,13 +18,13 @@
     <div class="library-toolbar">
       <div class="ui-search">
         <FcIcon name="search" :size="15" />
-        <input v-model="query" class="ui-input" placeholder="搜索游戏">
+        <input v-model="query" class="ui-input" placeholder="名称、版本或加载器" aria-label="搜索游戏、版本或加载器">
       </div>
       <select v-model="groupFilter" class="ui-select" style="width: 130px" aria-label="按分组筛选">
         <option value="">全部分组</option>
         <option v-for="group in groups" :key="group" :value="group">{{ group }}</option>
       </select>
-      <select v-model="sort" class="ui-select" style="width: 130px">
+      <select aria-label="游戏库排序" v-model="sort" class="ui-select" style="width: 130px">
         <option value="recent">最近游玩</option>
         <option value="playtime">游戏时长</option>
         <option value="name">名称</option>
@@ -32,19 +32,21 @@
       </select>
       <button class="ui-icon-btn" :class="{ active: favoriteOnly }" title="仅显示收藏" :aria-pressed="favoriteOnly" @click="favoriteOnly = !favoriteOnly"><FcIcon name="star" :size="16" /></button>
       <span style="flex: 1" />
-      <button class="ui-icon-btn" :class="{ active: view === 'grid' }" title="网格视图" @click="view = 'grid'"><FcIcon name="box" :size="16" /></button>
-      <button class="ui-icon-btn" :class="{ active: view === 'list' }" title="列表视图" @click="view = 'list'"><FcIcon name="file" :size="16" /></button>
+      <button class="ui-icon-btn" :class="{ active: view === 'grid' }" title="网格视图" :aria-pressed="view === 'grid'" @click="view = 'grid'"><FcIcon name="box" :size="16" /></button>
+      <button class="ui-icon-btn" :class="{ active: view === 'list' }" title="列表视图" :aria-pressed="view === 'list'" @click="view = 'list'"><FcIcon name="file" :size="16" /></button>
     </div>
 
-    <p v-if="message" class="ui-note info" style="margin-bottom: 12px">{{ message }}</p>
-    <p v-if="error" class="ui-note danger" style="margin-bottom: 12px">{{ error }}</p>
+    <p v-if="message" role="status" class="ui-note info" style="margin-bottom: 12px">{{ message }}</p>
+    <p v-if="error" role="alert" class="ui-note danger" style="margin-bottom: 12px">{{ error }}</p>
 
-    <div v-if="filtered.length && view === 'grid'" class="game-grid">
-      <article v-for="instance in filtered" :key="instance.path" class="game-card" @click="openDetail(instance)">
+    <div v-if="loadError" role="alert" class="ui-note danger">游戏库读取失败。<button class="ui-btn secondary" @click="libraryRevision++">重新加载</button></div>
+    <p v-else-if="!state" class="ui-muted" role="status">正在读取游戏库…</p>
+    <div v-else-if="filtered.length && view === 'grid'" class="game-grid">
+      <article v-for="instance in filtered" :key="instance.path" class="game-card" tabindex="0" @keydown.enter.self.prevent="openDetail(instance)" @click="openDetail(instance)">
         <div class="game-cover">
           <img :src="coverFor(instance)" alt="">
           <span class="ui-chip" :class="loaderChipClass(instance)">{{ loaderName(instance) }}</span>
-          <button class="ui-btn primary play-fab" :disabled="busyPath === instance.path" :title="'启动游戏'" @click.stop="launch(instance)">
+          <button class="ui-btn primary play-fab" :disabled="!!busyPath" :aria-label="`启动游戏：${instance.name}`" :title="'启动游戏'" @click.stop="launch(instance)">
             <FcIcon name="play" :size="17" />
           </button>
         </div>
@@ -68,22 +70,22 @@
           <span v-if="instance.playtime" class="ui-dim">{{ formatPlaytime(instance.playtime) }}</span>
           <span class="ui-dim">{{ instance.maxMemory ? `${instance.maxMemory} MB` : '自动内存' }}</span>
         </div>
-        <button class="ui-btn secondary full" :disabled="busyPath === instance.path" @click.stop="launch(instance)">
-          <FcIcon name="play" :size="15" />{{ busyPath === instance.path ? '正在启动…' : '启动游戏' }}
+        <button class="ui-btn secondary full" :disabled="!!busyPath" @click.stop="launch(instance)">
+          <FcIcon name="play" :size="15" />{{ busyPath === instance.path ? (repairing ? '正在修复…' : '正在启动…') : '启动游戏' }}
         </button>
       </article>
     </div>
 
     <div v-else-if="filtered.length" class="ui-card library-list">
       <div class="ui-list">
-        <div v-for="instance in filtered" :key="instance.path" class="library-list-row" @click="openDetail(instance)">
+        <div v-for="instance in filtered" :key="instance.path" class="library-list-row" tabindex="0" @keydown.enter.self.prevent="openDetail(instance)" @click="openDetail(instance)">
           <img :src="coverFor(instance)" alt="" class="list-cover">
           <div class="list-game-name">
             <strong style="display: block; font-size: 13px">{{ instance.name || '未命名游戏' }}</strong>
             <span class="ui-dim" style="font-size: 11.5px">{{ instance.version || instance.runtime?.minecraft || '未知版本' }} · {{ loaderName(instance) }}<template v-if="instance.group"> · {{ instance.group }}</template></span>
           </div>
           <span class="ui-chip">{{ instance.lastPlayedDate ? relativeTime(instance.lastPlayedDate) : '尚未游玩' }}</span>
-          <button class="ui-btn primary" :disabled="busyPath === instance.path" @click.stop="launch(instance)">
+          <button class="ui-btn primary" :disabled="!!busyPath" @click.stop="launch(instance)">
             <FcIcon name="play" :size="15" />启动
           </button>
           <button class="ui-icon-btn" :class="{ active: instance.favorite }" :aria-pressed="!!instance.favorite" :title="instance.favorite ? '取消收藏' : '收藏并置顶'" @click.stop="toggleFavorite(instance)"><FcIcon name="star" :size="15" /></button>
@@ -98,22 +100,24 @@
       <h3>{{ instances.length ? '没有匹配的游戏' : '游戏库是空的' }}</h3>
       <p>{{ instances.length ? '换个关键词试试。' : '安装原版 Minecraft，或创建带 Fabric、Forge、NeoForge 的实例。' }}</p>
       <button v-if="!instances.length" class="ui-btn primary" style="margin-top: 8px" @click="showWizard = true">安装游戏</button>
+      <button v-else class="ui-btn secondary" @click="resetFilters">清除筛选</button>
     </div>
 
     <InstanceActionsMenu v-if="menuInstance && menuAnchor" :anchor="menuAnchor" :items="menuItems" @action="menuAction" @close="menuPath = ''" />
 
     <InstanceInstallWizard v-if="showWizard" @close="showWizard = false" @created="onInstalled" />
 
-    <div v-if="launcherDialog" class="ui-overlay" @click.self="launcherDialog = false">
+    <div v-if="launcherDialog" class="ui-overlay" @click.self="!importing && (launcherDialog = false)">
       <div class="ui-dialog" role="dialog" aria-modal="true">
         <div class="ui-dialog-head">
           <div><h2>导入已有启动器</h2><p>支持 PCL、HMCL、MultiMC、Prism 的游戏目录。</p></div>
-          <button class="ui-icon-btn" aria-label="关闭" @click="launcherDialog = false"><FcIcon name="close" /></button>
+          <button class="ui-icon-btn" aria-label="关闭" :disabled="importing" @click="launcherDialog = false"><FcIcon name="close" /></button>
         </div>
         <div class="ui-dialog-body">
           <div class="ui-field">
             <label for="launcher-path">启动器目录</label>
-            <input id="launcher-path" v-model="launcherPath" class="ui-input" placeholder="/path/to/.minecraft 或实例目录">
+            <input id="launcher-path" v-model="launcherPath" :disabled="importing" class="ui-input" placeholder="/path/to/.minecraft 或实例目录">
+            <small>先预览目录，确认实例列表后再导入。</small>
           </div>
           <p v-if="importError" class="ui-error">{{ importError }}</p>
           <div v-if="launcherPreview" class="launcher-preview">
@@ -136,11 +140,11 @@
           </div>
         </div>
         <div class="ui-dialog-actions">
-          <button class="ui-btn secondary" @click="launcherDialog = false">取消</button>
-          <button class="ui-btn secondary" :disabled="!launcherPath.trim() || previewing" @click="previewLauncher">
+          <button class="ui-btn secondary" :disabled="importing" @click="launcherDialog = false">取消</button>
+          <button class="ui-btn secondary" :disabled="!launcherPath.trim() || previewing || importing" @click="previewLauncher">
             {{ previewing ? '正在检查…' : '预览' }}
           </button>
-          <button class="ui-btn primary" :disabled="!launcherPath.trim() || importing" @click="importLauncherDirectory">
+          <button class="ui-btn primary" :disabled="!launcherPath.trim() || importing || previewing || !launcherPreview?.instances.length" @click="importLauncherDirectory">
             {{ importing ? '正在导入…' : '导入' }}
           </button>
         </div>
@@ -204,8 +208,8 @@
 
 <script lang="ts" setup>
 import { readGameAccountSelection, formatGameAccountLaunchError } from '../composables/accountSelection'
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import {
   BaseServiceKey,
   FreesCraftServiceKey,
@@ -226,8 +230,12 @@ const router = useRouter()
 const frees = useService(FreesCraftServiceKey)
 const instancesService = useService(InstanceServiceKey)
 const baseService = useService(BaseServiceKey)
-const { state } = useState(() => instancesService.getSharedInstancesState(), InstanceState)
-const instances = computed(() => state.value?.instances ?? [])
+const libraryRevision = ref(0)
+const { state, error: loadError, revalidate } = useState(() => {
+  void libraryRevision.value
+  return instancesService.getSharedInstancesState()
+}, InstanceState)
+const instances = computed(() => [...(state.value?.instances ?? [])])
 const query = ref('')
 const sort = ref<'recent' | 'name' | 'created' | 'playtime'>('recent')
 const view = ref<'grid' | 'list'>('grid')
@@ -259,6 +267,7 @@ function menuAction(action: string) {
   void actions[action]?.()
 }
 const busyPath = ref('')
+const repairing = ref(false)
 const message = ref('')
 const error = ref('')
 const launcherDialog = ref(false)
@@ -286,9 +295,9 @@ const filtered = computed(() => {
   const list = instances.value.filter((instance: any) => {
     if (favoriteOnly.value && !instance.favorite) return false
     if (groupFilter.value && (instance.group || '') !== groupFilter.value) return false
-    return !q || `${instance.name} ${instance.version} ${instance.path} ${instance.group || ''}`.toLowerCase().includes(q)
+    return !q || `${instance.name || ''} ${instance.version || ''} ${instance.runtime?.minecraft || ''} ${loaderName(instance)} ${instance.path} ${instance.group || ''}`.toLowerCase().includes(q)
   })
-  return [...list].sort((a: any, b: any) => {
+  return list.sort((a: any, b: any) => {
     // Favorites are pinned above the selected ordering.
     if (!!a.favorite !== !!b.favorite) return a.favorite ? -1 : 1
     if (sort.value === 'name') return String(a.name || '').localeCompare(String(b.name || ''))
@@ -304,10 +313,11 @@ function loaderName(instance: any) {
   if (runtime.neoForged) return `NeoForge ${runtime.neoForged}`
   if (runtime.fabricLoader) return `Fabric ${runtime.fabricLoader}`
   if (runtime.quiltLoader) return `Quilt ${runtime.quiltLoader}`
+  if (runtime.optifine) return `OptiFine ${runtime.optifine}`
   return '原版'
 }
 function loaderChipClass(instance: any) {
-  return instance.runtime?.forge || instance.runtime?.fabricLoader || instance.runtime?.neoForged ? 'brand' : 'plain'
+  return loaderName(instance) === '原版' ? 'plain' : 'brand'
 }
 function openDetail(instance: any) {
   menuPath.value = ''
@@ -331,7 +341,8 @@ function formatPlaytime(ms: number) {
 }
 
 async function refresh() {
-  await instancesService.getSharedInstancesState()
+  if (!state.value) { libraryRevision.value++; return }
+  try { await revalidate() } catch { error.value = '游戏库刷新失败，请重新打开游戏库。' }
 }
 
 async function launch(instance: any) {
@@ -352,9 +363,10 @@ async function launch(instance: any) {
 async function toggleFavorite(instance: any) {
   menuPath.value = ''
   try {
-    await instancesService.editInstance({ instancePath: instance.path, favorite: !instance.favorite })
+    const favorite = !instance.favorite
+    await instancesService.editInstance({ instancePath: instance.path, favorite })
     await refresh()
-    message.value = instance.favorite ? '已取消收藏。' : '已收藏并置顶。'
+    message.value = favorite ? '已收藏并置顶。' : '已取消收藏。'
   } catch (e: any) {
     error.value = e?.message ?? String(e)
   }
@@ -455,16 +467,19 @@ async function duplicate(instance: any) {
   }
 }
 async function repair(instance: any) {
+  if (busyPath.value) return
   menuPath.value = ''
   busyPath.value = instance.path
   error.value = ''
   try {
+    repairing.value = true
     await frees.repairInstance(instance.path)
     await refresh()
     message.value = '实例文件校验完成。'
   } catch (e: any) {
     error.value = e?.message ?? String(e)
   } finally {
+    repairing.value = false
     busyPath.value = ''
   }
 }
@@ -497,6 +512,7 @@ async function importModpackFile(event: Event) {
   try {
     const result = await frees.importModpack(filePath)
     await refresh()
+    resetFilters()
     message.value = `整合包已导入：${result.instancePath}`
   } catch (e: any) {
     error.value = e?.message ?? String(e)
@@ -505,20 +521,33 @@ async function importModpackFile(event: Event) {
   }
 }
 
+let previewGeneration = 0
+watch([launcherPath, launcherDialog], () => {
+  previewGeneration++
+  launcherPreview.value = undefined
+  importError.value = ''
+  previewing.value = false
+}, { flush: 'sync' })
 async function previewLauncher() {
+  if (previewing.value || importing.value || !launcherPath.value.trim()) return
+  const generation = ++previewGeneration
   previewing.value = true
   importError.value = ''
   launcherPreview.value = undefined
   try {
-    launcherPreview.value = await frees.previewLauncherDirectory(launcherPath.value.trim())
+    const preview = await frees.previewLauncherDirectory(launcherPath.value.trim())
+    if (generation !== previewGeneration) return
+    launcherPreview.value = preview
+    if (!preview.instances.length) importError.value = '没有可导入的实例，请检查目录。'
   } catch (e: any) {
-    importError.value = e?.message ?? String(e)
+    if (generation === previewGeneration) importError.value = e?.message ?? String(e)
   } finally {
-    previewing.value = false
+    if (generation === previewGeneration) previewing.value = false
   }
 }
 
 async function importLauncherDirectory() {
+  if (importing.value || previewing.value || !launcherPreview.value?.instances.length) return
   importing.value = true
   importError.value = ''
   try {
@@ -527,6 +556,7 @@ async function importLauncherDirectory() {
     launcherDialog.value = false
     launcherPath.value = ''
     launcherPreview.value = undefined
+    resetFilters()
     message.value = `已导入 ${result.instances} 个实例。`
   } catch (e: any) {
     importError.value = e?.message ?? String(e)
@@ -535,16 +565,28 @@ async function importLauncherDirectory() {
   }
 }
 
+function resetFilters() {
+  query.value = ''
+  groupFilter.value = ''
+  favoriteOnly.value = false
+}
 function onInstalled(path: string) {
+  resetFilters()
   showWizard.value = false
   void refresh()
   message.value = `游戏已安装：${path}`
 }
-onMounted(() => { void refresh() })
+const route = useRoute()
+watch(() => route.query.install, (val) => {
+  if (val !== '1') return
+  showWizard.value = true
+  const { install, ...other } = route.query
+  void router.replace({ path: route.path, query: other })
+}, { immediate: true })
 </script>
 
 <style scoped>
-.library-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; }
+.library-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 16px; }
 .library-toolbar .ui-icon-btn.active { background: var(--bg-control); color: var(--text); }
 .game-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
 .game-card { position: relative; display: flex; flex-direction: column; border: 1px solid var(--border-soft); border-radius: var(--radius-lg); background: var(--bg-surface); overflow: hidden; transition: border-color 0.14s ease; }

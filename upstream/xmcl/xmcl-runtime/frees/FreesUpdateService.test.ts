@@ -165,6 +165,16 @@ describe('signed update asset task and disk transaction', () => {
     Object.assign((service as any).app, { version: '0.2.1' })
     expect(await service.getDownloadedUpdate()).toBeNull()
   })
+  it('serializes installation across concurrent renderer requests and releases the lock after a miss', async () => {
+    const { service } = setupDownload(Buffer.from('fixture'))
+    const pending = service.installDownloadedUpdate('missing')
+    const second = service.installDownloadedUpdate('missing')
+    await Promise.all([
+      expect(pending).rejects.toThrow('update_not_downloaded'),
+      expect(second).rejects.toThrow('update_install_blocked'),
+    ])
+    await expect(service.installDownloadedUpdate('missing')).rejects.toThrow('update_not_downloaded')
+  })
   it('releases the install guard when Windows cannot start the installer', async () => {
     const bytes = Buffer.from('fixture')
     const { service, fetchMock, downloadAsset } = setupDownload(bytes, 'win32')

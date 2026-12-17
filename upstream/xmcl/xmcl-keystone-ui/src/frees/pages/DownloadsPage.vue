@@ -1,40 +1,41 @@
 <template>
   <div>
     <div class="ui-page-head">
-      <div><h1>下载中心</h1><p>任务在后台持续运行；历史记录保存在本机，应用重启后仍可查看。</p></div>
+      <div><h1>下载中心</h1><p>任务在后台持续运行；已结束的任务记录保存在本机，应用重启后仍可查看。</p></div>
       <span class="ui-chip" :class="running.length ? 'success' : 'plain'">{{ running.length }} 个进行中</span>
     </div>
     <div class="task-toolbar">
       <div class="ui-tabs">
-        <button v-for="option in filters" :key="option.value" :class="{ active: filter === option.value }" @click="filter = option.value">{{ option.label }}</button>
+        <button v-for="option in filters" :aria-pressed="filter === option.value" :key="option.value" :class="{ active: filter === option.value }" @click="filter = option.value">{{ option.label }}</button>
       </div>
       <button class="ui-btn secondary" @click="act(center.refresh)">刷新</button>
       <button class="ui-btn ghost" :disabled="!tasks.some(t => t.state !== TaskState.Running)" @click="act(center.clear)">清除已结束记录</button>
     </div>
     <p v-if="error || operationError" class="ui-error" role="alert">{{ error || operationError }}</p>
     <p v-if="loading" class="ui-dim" role="status">正在读取任务记录…</p>
-    <div v-else-if="!visible.length" class="ui-empty">
-      <FcIcon name="download" :size="28" /><h3>这里还没有任务</h3>
+    <div v-else-if="!error && !visible.length" class="ui-empty">
+      <FcIcon name="download" :size="28" /><h3>{{ tasks.length ? '没有符合筛选条件的任务' : '这里还没有任务' }}</h3>
+      <button v-if="tasks.length" class="ui-btn secondary" @click="filter = 'all'">显示全部任务</button>
       <p>安装游戏、Java、模组或整合包后，可以在这里查看下载与校验状态。</p>
     </div>
-    <div v-for="task in visible" :key="task.id" class="ui-card pad task-row">
+    <div v-for="{ task, info } in visible" :key="task.id" class="ui-card pad task-row">
       <div class="task-heading">
         <strong>{{ title(task) }}</strong>
         <span class="ui-chip" :class="task.state === TaskState.Failed ? 'danger' : task.state === TaskState.Running ? 'success' : 'plain'">{{ states[task.state] }}</span>
         <button v-if="task.state === TaskState.Running" class="ui-btn ghost" :disabled="cancelling.has(task.id)" @click="cancel(task.id)">{{ cancelling.has(task.id) ? '正在取消…' : '取消' }}</button>
       </div>
-      <div v-if="taskProgress(task.progress).percent !== undefined" class="ui-progress task-bar" role="progressbar" :aria-valuenow="taskProgress(task.progress).percent" aria-valuemin="0" aria-valuemax="100" :aria-label="title(task)">
-        <span :style="{ width: `${taskProgress(task.progress).percent}%` }" />
+      <div v-if="info.percent !== undefined" class="ui-progress task-bar" role="progressbar" :aria-valuenow="info.percent" aria-valuemin="0" aria-valuemax="100" :aria-label="title(task)">
+        <span :style="{ width: `${info.percent}%` }" />
       </div>
       <p class="task-detail">
-        <template v-if="task.progress && taskProgress(task.progress).percent !== undefined">
-          <span v-if="taskProgress(task.progress).bytes">{{ bytes(task.progress.progress) }} / {{ bytes(task.progress.total) }}</span>
+        <template v-if="task.progress && info.percent !== undefined">
+          <span v-if="info.bytes">{{ bytes(task.progress.progress) }} / {{ bytes(task.progress.total) }}</span>
           <span v-else>{{ task.progress.progress }} / {{ task.progress.total }}</span>
-          <span>{{ taskProgress(task.progress).percent?.toFixed(1) }}%</span>
+          <span>{{ info.percent?.toFixed(1) }}%</span>
         </template>
         <span v-else-if="task.state === TaskState.Running">正在处理，暂未报告总量</span>
-        <span v-if="taskProgress(task.progress).speed">{{ bytes(taskProgress(task.progress).speed!) }}/s</span>
-        <span v-if="taskProgress(task.progress).seconds !== undefined">预计剩余 {{ duration(taskProgress(task.progress).seconds!) }}</span>
+        <span v-if="task.state === TaskState.Running && info.speed && info.bytes">{{ bytes(info.speed!) }}/s</span>
+        <span v-if="task.state === TaskState.Running && info.seconds !== undefined">预计剩余 {{ duration(info.seconds!) }}</span>
       </p>
       <p v-if="task.progress && 'url' in task.progress" class="task-source ui-dim">{{ safeTaskSource(task.progress.url) }}</p>
       <p v-if="task.error" class="ui-error" role="alert">{{ safeTaskError(task.error) }}</p>
@@ -65,7 +66,7 @@
           <span class="ui-dim task-detail" style="margin: 0">{{ new Date(entry.startedAt).toLocaleString('zh-CN') }}</span>
         </div>
         <p class="task-detail">
-          <span v-if="entry.total">{{ bytes(entry.progress) }} / {{ bytes(entry.total) }}</span>
+          <span v-if="entry.total">{{ entry.source ? bytes(entry.progress) : entry.progress }} / {{ entry.source ? bytes(entry.total) : entry.total }}</span>
           <span v-if="entry.instance">{{ entry.instance }}</span>
         </p>
         <p v-if="entry.source" class="task-source ui-dim">{{ entry.source }}</p>
@@ -92,7 +93,7 @@ const historyFilter = ref<'all' | 'succeeded' | 'failed' | 'cancelled'>('all')
 const historyQuery = ref('')
 const filters = [{ value: 'all', label: '全部' }, { value: 'running', label: '进行中' }, { value: 'finished', label: '已结束' }, { value: 'failed', label: '失败' }]
 const states: Record<number, string> = { [TaskState.Running]: '进行中', [TaskState.Succeed]: '已完成', [TaskState.Failed]: '失败', [TaskState.Cancelled]: '已取消' }
-const visible = computed(() => tasks.value.filter(task => filter.value === 'all' || (filter.value === 'running' ? task.state === TaskState.Running : filter.value === 'failed' ? task.state === TaskState.Failed : task.state !== TaskState.Running)))
+const visible = computed(() => tasks.value.filter(task => filter.value === 'all' || (filter.value === 'running' ? task.state === TaskState.Running : filter.value === 'failed' ? task.state === TaskState.Failed : task.state !== TaskState.Running)).map(task => ({ task, info: taskProgress(task.progress) })))
 const filteredHistory = computed(() => filterDownloadHistory(history.value, historyFilter.value, historyQuery.value))
 function historyTitle(entry: DownloadHistoryEntry) {
   return `${names[entry.type] ?? '后台任务'}${entry.label ? ` · ${entry.label}` : ''}`
@@ -107,7 +108,7 @@ function title(task: Tasks) { return names[task.type] ?? '后台任务' }
 function bytes(value: number) {
   if (!Number.isFinite(value) || value <= 0) return '0 B'
   const units = ['B', 'KB', 'MB', 'GB']
-  const index = Math.min(3, Math.floor(Math.log(value) / Math.log(1024)))
+  const index = Math.max(0, Math.min(3, Math.floor(Math.log(value) / Math.log(1024))))
   return `${(value / 1024 ** index).toFixed(index ? 1 : 0)} ${units[index]}`
 }
 function duration(seconds: number) { return seconds >= 60 ? `${Math.ceil(seconds / 60)} 分钟` : `${Math.ceil(seconds)} 秒` }
@@ -116,6 +117,7 @@ async function act(action: () => Promise<unknown>) {
   try { await action() } catch { operationError.value = '操作失败，请重试。' }
 }
 async function cancel(id: string) {
+  if (cancelling.value.has(id)) return
   cancelling.value = new Set([...cancelling.value, id])
   await act(() => center.cancel(id))
   cancelling.value = new Set([...cancelling.value].filter(value => value !== id))

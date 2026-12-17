@@ -4,6 +4,16 @@ import type { JavaVersion, ResolvedVersion } from '@xmcl/core'
 import { getCompatibleJavaVersion } from '@xmcl/core'
 import { parseVersion } from './mavenVersion'
 
+/**
+ * A Prism Java catalog ID (java8, java17, …) is not a JVM display version.
+ * Keep manual installs, automatic installs and IPC validation consistent.
+ */
+export function javaCatalogMajor(id: string) {
+  const match = /^java([1-9]\d*)$/.exec(id)
+  const major = Number(match?.[1])
+  return Number.isSafeInteger(major) ? major : undefined
+}
+
 export enum JavaCompatibleState {
   Matched,
   MayIncompatible,

@@ -316,7 +316,19 @@ export interface FreesCraftSessionSummary {
   error: string
 }
 
+export interface FreesLaunchPreparation {
+  id: string
+  label: string
+  cancelling: boolean
+}
+
 export class FreesCraftState {
+  launchPreparations: FreesLaunchPreparation[] = []
+
+  launchPreparationsSet(items: FreesLaunchPreparation[]) {
+    this.launchPreparations = items
+  }
+
   identity: FreesCraftIdentity | null = null
   rooms: FreesCraftRoomSummary[] = []
   invalidRooms: Array<{ roomId: string; error: string }> = []
@@ -530,6 +542,8 @@ export interface FreesCraftService {
   /** Pull missing/outdated pack files from the authenticated host over the peer channel. */
   syncPackFromPeer(roomId: string, instancePath: string): Promise<FreesCraftPackDiff>
   startRoomServer(roomId: string, confirmed: boolean): Promise<void>
+  cancelLaunchPreparation(operationId: string): Promise<boolean>
+
   launchClient(roomId: string, instancePath: string, accountUserId?: string): Promise<number>
   /** Launch a normal single-player / manual multiplayer instance without a room gateway. */
   launchInstance(instancePath: string, accountUserId?: string): Promise<number>

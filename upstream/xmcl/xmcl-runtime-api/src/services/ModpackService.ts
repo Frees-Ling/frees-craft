@@ -3,6 +3,7 @@ import type { ResourceMetadata, ResourceState } from '@xmcl/resource'
 import { Exception } from '../entities/exception'
 import type { InstallMarketOptions } from '../entities/market'
 import type { SharedState } from '../util/SharedState'
+import type { VersionInstallService } from './InstallService'
 import type { CreateInstanceOption } from './InstanceService'
 import type { ServiceKey } from './Service'
 import type { Task, SubState } from '../task'
@@ -390,3 +391,21 @@ export type ModpackExceptions = {
 }
 
 export class ModpackException extends Exception<ModpackExceptions> { }
+
+/** A pack is only ready after both its files and the Minecraft runtime exist. */
+export async function installPackArchive(
+  packs: Pick<ModpackService, 'importModpack'>,
+  versions: Pick<VersionInstallService, 'installInstance'>,
+  archive: string,
+  icon?: string,
+  upstream?: InstanceData['upstream'],
+) {
+  const imported = await packs.importModpack(archive, icon, upstream)
+  await versions.installInstance({
+    type: 'instance',
+    instancePath: imported.instancePath,
+    runtime: imported.runtime,
+    selectedVersion: imported.version,
+  })
+  return imported.instancePath
+}

@@ -33,6 +33,9 @@ describe('game account launch separation', () => {
     for (const user of [
       { ...official(), invalidated: true },
       { ...official(), expiredAt: 0 },
+      { ...official(), expiredAt: Number.NaN },
+      { ...official(), expiredAt: Number.POSITIVE_INFINITY },
+      { ...official(), profiles: { [official().selectedProfile]: { ...official().profiles[official().selectedProfile], id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' } } },
       { ...official(), selectedProfile: 'missing' },
       { ...official(), id: 'other-user' },
     ]) await expect(resolveGameLaunchUser(identity, 'saved-user', undefined, access(user))).rejects.toThrow('invalid_relogin')

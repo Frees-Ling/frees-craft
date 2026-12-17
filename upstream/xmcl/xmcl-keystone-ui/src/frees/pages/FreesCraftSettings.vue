@@ -59,6 +59,7 @@
               <input id="fc-max-sockets" v-model.number="maxSockets" class="ui-input" type="number" min="1" max="64" step="1">
             </div>
             <button class="ui-btn primary" style="margin-top: 12px" @click="applyMaxSockets">应用</button>
+            <p v-if="networkMessage" role="status" class="ui-muted">{{ networkMessage }}</p>
           </div>
         </template>
 
@@ -68,7 +69,7 @@
             <p class="ui-dim" style="margin: 0 0 12px; font-size: 12px">公开发布通过 GitHub 匿名检查与下载，无需登录或访问令牌。更新清单签名与下载文件 SHA-256 均须验证通过。安装会拒绝在有游戏、私人世界、整合包同步或下载任务运行时继续；Windows 使用静默安装，macOS 在无商业签名条件下校验后打开访达手动安装。</p>
             <div class="ui-field" style="max-width: 260px">
               <label for="fc-update-channel">更新渠道</label>
-              <select id="fc-update-channel" v-model="updateChannel" class="ui-select">
+              <select id="fc-update-channel" :disabled="updateBusy" v-model="updateChannel" class="ui-select">
                 <option value="stable">稳定版（Stable）</option>
                 <option value="beta">测试版（Beta）</option>
                 <option value="alpha">开发版（Alpha）</option>
@@ -89,8 +90,8 @@
               </div>
               <button v-if="hasStoredToken" class="ui-btn ghost" :disabled="updateBusy" @click="clearUpdateToken">清除旧版保存的令牌</button>
             </details>
-            <p v-if="updateMessage" class="ui-muted" style="margin-top: 10px; font-size: 12px">{{ updateMessage }}</p>
-            <p v-if="updateError" class="ui-error">{{ updateError }}</p>
+            <p v-if="updateMessage" role="status" class="ui-muted" style="margin-top: 10px; font-size: 12px">{{ updateMessage }}</p>
+            <p v-if="updateError" role="alert" class="ui-error">{{ updateError }}</p>
             <dl v-if="updateInfo" class="ui-kv" style="margin-top: 12px">
               <dt>当前版本</dt><dd>{{ updateInfo.currentVersion }}</dd>
               <dt>最新版本</dt><dd>{{ updateInfo.latestVersion || '—' }}</dd>
@@ -100,8 +101,8 @@
               <summary>更新说明</summary>
               <pre class="update-notes">{{ updateInfo.notes }}</pre>
             </details>
-            <div v-if="updateInfo?.assets?.length" class="asset-list">
-              <div v-for="asset in updateInfo.assets" :key="asset.name" class="asset-row">
+            <div v-if="updateInfo?.available && targetAsset" class="asset-list">
+              <div v-for="asset in updateInfo.assets.filter(a => a.name === targetAsset)" :key="asset.name" class="asset-row">
                 <div class="ui-grow" style="min-width: 0">
                   <strong>{{ asset.name }}</strong>
                   <span>{{ formatBytes(asset.bytes) }} · SHA-256 {{ asset.sha256.slice(0, 12) }}…</span>
@@ -132,7 +133,9 @@
 </template>
 
 <script lang="ts" setup>
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { autoDownloadUpdate, beginUpdateCheck, downloaded, updateBusy, updateChannel, updateVersion } from '../composables/updateNotice'
 import { BaseServiceKey, FreesCraftServiceKey, FreesUpdateServiceKey, Settings } from '@xmcl/runtime-api'
 import { useService } from '@/composables/service'
 import { useState } from '@/composables/syncableState'
@@ -161,22 +164,23 @@ const themeOptions = [
   { id: 'system', label: '跟随系统', hint: '自动切换' },
 ] as const
 const updateToken = ref('')
-const updateBusy = ref(false)
+const route = useRoute()
+watch(() => route.query.tab, tab => { if (tab === 'updates') category.value = 'updates' }, { immediate: true })
 const updateMessage = ref('')
 const updateError = ref('')
 const updateInfo = ref<import('@xmcl/runtime-api').FreesUpdateCheckResult | null>(null)
 const hasStoredToken = ref(false)
-const downloadedAsset = ref('')
-const downloadedPath = ref('')
-const autoDownloadUpdate = ref(localStorage.getItem('frees-craft.auto-download-update') === '1')
-const updateChannel = ref<'stable' | 'beta' | 'alpha'>(
-  (['stable', 'beta', 'alpha'] as const).includes(localStorage.getItem('frees-craft.update-channel') as any)
-    ? localStorage.getItem('frees-craft.update-channel') as 'stable' | 'beta' | 'alpha'
-    : 'alpha',
-)
-watch(autoDownloadUpdate, (value) => localStorage.setItem('frees-craft.auto-download-update', value ? '1' : '0'))
-watch(updateChannel, (value) => localStorage.setItem('frees-craft.update-channel', value))
+const downloadedAsset = computed(() => downloaded.value?.name ?? '')
+const downloadedPath = computed(() => downloaded.value?.path ?? '')
+const targetAsset = ref('')
+watch(updateChannel, () => {
+  updateInfo.value = null
+  targetAsset.value = ''
+  updateError.value = ''
+  updateMessage.value = ''
+}, { flush: 'sync' })
 const maxSockets = ref(8)
+const networkMessage = ref('')
 const displayName = ref('')
 const saving = ref(false)
 const message = ref('')
@@ -186,36 +190,39 @@ watch(settingsState, (value) => { if (value && value.maxSockets > 0) maxSockets.
 watch(identity, (value) => { if (value) displayName.value = value.displayName }, { immediate: true })
 watch(stateError, (value) => { if (value) error.value = value.message }, { immediate: true })
 updateService.hasUpdateToken().then((value: boolean) => { hasStoredToken.value = value }).catch(() => {})
-updateService.getDownloadedUpdate().then((record) => {
-  if (!record || record.version === version) return
-  downloadedAsset.value = record.name
-  downloadedPath.value = record.path
-}).catch(() => {})
 const channelLabel = (value: string) => value === 'stable' ? '稳定' : value === 'beta' ? 'Beta' : 'Alpha'
 
 function applyMaxSockets() {
   const value = Math.max(1, Math.min(64, Math.floor(Number(maxSockets.value) || 8)))
   maxSockets.value = value
-  settingsState.value?.maxSocketsSet(value)
-  updateMessage.value = `下载并发已设置为 ${value}。`
+  if (!settingsState.value) { networkMessage.value = '下载设置尚未加载。'; return }
+  settingsState.value.maxSocketsSet(value)
+  networkMessage.value = `下载并发已设置为 ${value}。`
 }
 async function checkUpdate() {
+  if (updateBusy.value) return
+  const request = beginUpdateCheck(version)
+  targetAsset.value = ''
+  updateInfo.value = null
   updateBusy.value = true
   updateMessage.value = ''
   updateError.value = ''
   try {
-    const result = await updateService.checkUpdate(updateToken.value.trim() || undefined, updateChannel.value)
+    const result = await updateService.checkUpdate(updateToken.value.trim() || undefined, request.channel)
+    if (!request.current()) return
     updateInfo.value = result
     if (result.error) updateError.value = describeUpdateError(result.error)
     else if (result.available) {
       updateMessage.value = `发现新版本 ${result.latestVersion}（当前 ${result.currentVersion}）。`
       const target = await updateService.getUpdateTarget()
       const asset = selectUpdateAsset(result.assets, target.platform, target.arch)
+      if (!request.current()) return
+      targetAsset.value = asset?.name ?? ''
+      request.publish(result.latestVersion, targetAsset.value)
       if (asset) {
         const cached = await updateService.getDownloadedUpdate(asset.name)
-        if (cached && cached.version === result.latestVersion) {
-          downloadedAsset.value = asset.name
-          downloadedPath.value = cached.path
+        if (!request.current()) return
+        if (request.accept(cached, result.latestVersion, asset.name)) {
           updateMessage.value += ' 已存在完整下载，可直接安装。'
         } else if (autoDownloadUpdate.value) {
           await downloadAsset(asset.name)
@@ -223,7 +230,10 @@ async function checkUpdate() {
       } else {
         updateError.value = '签名清单中没有适配当前平台/架构的安装包。'
       }
-    } else updateMessage.value = `已是最新版本 ${result.currentVersion}（${channelLabel(updateChannel.value)}渠道）。`
+    } else {
+      request.publish('', '')
+      updateMessage.value = `已是最新版本 ${result.currentVersion}（${channelLabel(updateChannel.value)}渠道）。`
+    }
   } catch (e: any) { updateError.value = e?.message ?? String(e) } finally { updateBusy.value = false }
 }
 function describeUpdateError(value: string) {
@@ -241,14 +251,21 @@ function describeUpdateError(value: string) {
   return messages[value] ?? value
 }
 async function downloadAsset(name: string) {
+  const expected = updateInfo.value?.latestVersion
+  if (!expected || targetAsset.value !== name || expected !== updateVersion.value) {
+    updateError.value = '可用版本已变化，请重新检查更新。'
+    return
+  }
+  const request = beginUpdateCheck(version)
   updateBusy.value = true
   updateMessage.value = ''
   updateError.value = ''
   try {
     const result = await updateService.downloadUpdate(name, updateToken.value.trim() || undefined)
-    updateInfo.value = null
-    downloadedAsset.value = name
-    downloadedPath.value = result.path
+    if (!request.accept(result, expected, name)) {
+      updateError.value = '更新结果与当前选择不一致，请重新检查。'
+      return
+    }
     updateMessage.value = `已下载并通过 SHA-256 校验：${result.path}。可以安全安装。`
   } catch (e: any) { updateError.value = describeUpdateError(e?.message ?? String(e)) } finally { updateBusy.value = false }
 }
@@ -260,7 +277,7 @@ async function installAsset() {
   try {
     const result = await updateService.installDownloadedUpdate(downloadedAsset.value)
     updateMessage.value = result.message
-    if (result.status === 'installing') downloadedAsset.value = ''
+    if (result.status === 'installing') downloaded.value = null
   } catch (e: any) {
     const raw = e?.message ?? String(e)
     updateError.value = raw.includes('update_install_blocked:')

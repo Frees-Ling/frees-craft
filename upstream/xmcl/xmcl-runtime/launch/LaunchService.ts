@@ -1,7 +1,8 @@
+import type { LaunchPreparation } from '../frees/launchPreparation'
 import { recoverRestore } from '~/infra/recoverRestore'
 import { getRestoreGate } from '~/infra/restoreGate'
 import { MinecraftFolder, type LaunchOption as ResolvedLaunchOptions, type ResolvedVersion, type ServerOptions, type ResolvedServerVersion, createMinecraftProcessWatcher, generateArguments, generateArgumentsServer, launch, launchServer } from '@xmcl/core'
-import { AUTHORITY_DEV, createPromiseSignal, type CreateLaunchShortcutOptions, type GameProcess, type LaunchService as ILaunchService, LaunchException, type LaunchOptions, LaunchServiceKey } from '@xmcl/runtime-api'
+import { AUTHORITY_DEV, AUTHORITY_MICROSOFT, createPromiseSignal, type CreateLaunchShortcutOptions, type GameProcess, type LaunchService as ILaunchService, LaunchException, type LaunchOptions, LaunchServiceKey } from '@xmcl/runtime-api'
 import { offline } from '@xmcl/user'
 import { ChildProcess, spawn } from 'child_process'
 import createDesktopShortcut, { type ShortcutOptions } from 'create-desktop-shortcuts'
@@ -9,7 +10,7 @@ import vbTextContent from 'create-desktop-shortcuts/src/windows.vbs'
 import { randomUUID } from 'crypto'
 import { constants, existsSync } from 'fs'
 import { access, stat, writeFile } from 'fs-extra'
-import { EOL } from 'os'
+import { OutputTail } from './OutputTail'
 import { basename, dirname, join } from 'path'
 import { Readable } from 'stream'
 import { finished } from 'stream/promises'
@@ -78,7 +79,7 @@ export class LaunchService extends AbstractService implements ILaunchService {
   async #execPreCommand(command: string, cwd: string): Promise<void> {
     if (!command.trim()) return;
 
-    this.log(`Executing pre-launch command: ${command}`);
+    this.log('Executing configured pre-launch command')
     try {
       const process = spawn(command, {
         shell: true,
@@ -87,22 +88,14 @@ export class LaunchService extends AbstractService implements ILaunchService {
       });
 
       return await new Promise<void>((resolve, reject) => {
-        const stdoutChunks: Buffer[] = [];
-        const stderrChunks: Buffer[] = [];
-
-        process.stdout?.on('data', (data) => {
-          stdoutChunks.push(Buffer.from(data));
-          this.log(`[Pre-Launch CMD] ${data.toString('utf-8').trim()}`);
-        });
-
-        process.stderr?.on('data', (data) => {
-          stderrChunks.push(Buffer.from(data));
-          this.warn(`[Pre-Launch CMD Error] ${data.toString('utf-8').trim()}`);
-        });
+        // Commands, environment variables and command output can contain
+        // credentials. Drain both pipes without echoing or retaining them.
+        process.stdout?.resume()
+        process.stderr?.resume()
 
         process.on('error', (err) => {
-          this.warn(`Pre-launch command failed: ${err.message}`);
-          reject(new LaunchException({ type: 'launchPreExecuteCommandFailed', command, error: err.message }, 'Failed to execute pre-command'));
+          this.warn('Pre-launch command failed')
+          reject(new LaunchException({ type: 'launchPreExecuteCommandFailed', command: '[redacted]', error: err.name }, 'Failed to execute pre-command'));
         });
 
         process.on('exit', (code) => {
@@ -110,15 +103,15 @@ export class LaunchService extends AbstractService implements ILaunchService {
             this.log('Pre-launch command executed successfully');
             resolve();
           } else {
-            const stderr = Buffer.concat(stderrChunks).toString('utf-8');
-            const error = `Pre-launch command exited with code ${code}. Error: ${stderr}`;
-            reject(new LaunchException({ type: 'launchPreExecuteCommandFailed', command, error }, 'Pre-launch command failed'));
+            const error = `Pre-launch command exited with code ${code}`
+            reject(new LaunchException({ type: 'launchPreExecuteCommandFailed', command: '[redacted]', error }, 'Pre-launch command failed'));
           }
         });
       });
     } catch (e) {
-      this.warn(`Failed to spawn pre-launch command: ${e}`);
-      throw new LaunchException({ type: 'launchPreExecuteCommandFailed', command, error: (e as Error).message }, 'Failed to execute pre-command');
+      if (e instanceof LaunchException) throw e
+      this.warn('Failed to spawn pre-launch command')
+      throw new LaunchException({ type: 'launchPreExecuteCommandFailed', command: '[redacted]', error: (e as Error).name }, 'Failed to execute pre-command');
     }
   }
 
@@ -366,13 +359,15 @@ export class LaunchService extends AbstractService implements ILaunchService {
    * Launch the current selected instance. This will return a boolean promise indeicate whether launch is success.
    * @returns Does this launch request success?
    */
-  async launch(options: LaunchOptions) {
+  async launch(options: LaunchOptions, preparation?: LaunchPreparation) {
     await recoverRestore(this.app)
+    preparation?.check()
     // E2E hook: when XMCL_E2E_NO_LAUNCH is set, never spawn a real Java
     // process. Emit synthetic minecraft-start / window-ready events so the
     // renderer reflects a "launched" state, then return a fake pid. The
     // process is also recorded in #processes so kill() works during tests.
     if (process.env.XMCL_E2E_NO_LAUNCH) {
+      preparation?.beginSpawn()
       const fakePid = Math.floor(Math.random() * 100_000) + 100_000
       const operationId = options.operationId || randomUUID()
       const launchId = randomUUID()
@@ -436,15 +431,16 @@ export class LaunchService extends AbstractService implements ILaunchService {
         throw new LaunchException({ type: 'launchNoProperJava', javaPath: javaPath || '' }, 'Cannot launch without a valid java')
       }
 
+      preparation?.check()
       // Execute pre-launch command if specified
       if (options.preExecuteCommand) {
-        this.log(`Executing pre-execute command: ${options.preExecuteCommand}`)
         await this.#track(
           () => this.#execPreCommand(options.preExecuteCommand!, options.gameDirectory),
           'pre_execute_command',
         )
       }
 
+      preparation?.check()
       let spawnProcess: () => Promise<ChildProcess>
       const context: Record<string, any> = {}
       let launchOptions: (ResolvedLaunchOptions | ServerOptions)
@@ -455,6 +451,14 @@ export class LaunchService extends AbstractService implements ILaunchService {
               'get_user_token',
             )
           : undefined
+        // An official login can expire or disappear while preflight runs.
+        // Never silently launch with the offline fallback in this case.
+        if (user?.authority === AUTHORITY_MICROSOFT) {
+          if (user.invalidated || !Number.isFinite(user.expiredAt) || user.expiredAt <= Date.now()) {
+            throw new Error('game_account_invalid_relogin_required')
+          }
+          if (!accessToken?.trim()) throw new Error('game_account_token_missing')
+        }
         const op = await this.#generateOptions(options, version, accessToken)
         launchOptions = op
         for (const plugin of this.middlewares) {
@@ -475,8 +479,7 @@ export class LaunchService extends AbstractService implements ILaunchService {
           this.log('Launching a server')
         }
 
-        this.log('Launching client with these option...')
-        this.log(JSON.stringify(op, (k, v) => (k === 'accessToken' ? '***' : v), 2))
+        this.log('Launching client process')
         spawnProcess = async () => {
           try {
             return await this.#track(() => launch(op), 'spawn_process')
@@ -503,14 +506,14 @@ export class LaunchService extends AbstractService implements ILaunchService {
           }
         }
 
-        this.log('Launching server with these option...')
-        this.log(JSON.stringify(launchOptions, (k, v) => (k === 'accessToken' ? '***' : v), 2))
+        this.log('Launching server process')
         const serverOptions = launchOptions
         spawnProcess = () => this.#track(() => launchServer(serverOptions), 'spawn_process')
       }
 
       const javaLockKey = javaRuntimeLockKey(this.app, launchOptions.javaPath, this.getPath('jre'))
       return await withJavaRuntimeLock(this.app, javaLockKey, async () => {
+        preparation?.beginSpawn()
         const process = await spawnProcess()
         if (typeof process.pid !== 'number') {
           const err = await Promise.race([
@@ -555,16 +558,10 @@ export class LaunchService extends AbstractService implements ILaunchService {
         }
 
         const watcher = createMinecraftProcessWatcher(process)
-        const errorLogs = [] as string[]
-        const stdLogs = [] as string[]
+        const errorLogs = new OutputTail(MAX_LAUNCH_OUTPUT_LENGTH)
+        const stdLogs = new OutputTail(MAX_LAUNCH_OUTPUT_LENGTH)
         const startTime = Date.now()
-        let launchOutput = ''
-        const appendLaunchOutput = (stream: 'stdout' | 'stderr', content: string) => {
-          launchOutput += `[${stream}] ${content}`
-          if (launchOutput.length > MAX_LAUNCH_OUTPUT_LENGTH) {
-            launchOutput = `[earlier output truncated]\n${launchOutput.slice(-MAX_LAUNCH_OUTPUT_LENGTH)}`
-          }
-        }
+        const launchOutput = new OutputTail(MAX_LAUNCH_OUTPUT_LENGTH)
         void this.launchHistory.begin(options.gameDirectory, {
           launchId,
           operationId,
@@ -589,10 +586,9 @@ export class LaunchService extends AbstractService implements ILaunchService {
             encoding = await this.encoder.guessEncodingByBuffer(buf).catch(e => UTF8) || UTF8
           }
           const result = await this.encoder.decode(buf, encoding)
-          appendLaunchOutput('stderr', result)
+          launchOutput.append(`[stderr] ${result}`)
           this.emit('minecraft-stderr', { pid: process.pid, stderr: result })
-          const lines = result.split(EOL)
-          errorLogs.push(...lines)
+          errorLogs.append(result, '\n')
           this.warn(result)
         }
         const processLog = async (buf: Buffer) => {
@@ -600,10 +596,10 @@ export class LaunchService extends AbstractService implements ILaunchService {
             encoding = await this.encoder.guessEncodingByBuffer(buf).catch(e => UTF8) || UTF8
           }
           const result = await this.encoder.decode(buf, encoding)
-          appendLaunchOutput('stdout', result)
+          launchOutput.append(`[stdout] ${result}`)
           this.emit('minecraft-stdout', { pid: process.pid, stdout: result })
           if (!processData.ready) {
-            stdLogs.push(...result.split(EOL))
+            stdLogs.append(result, '\n')
           }
         }
 
@@ -612,6 +608,11 @@ export class LaunchService extends AbstractService implements ILaunchService {
         const logsDrained = createPromiseSignal()
         let pendingLogChunks = 0
         let exited = false
+        let pipesClosed = false
+        const finishOutput = () => {
+          pipesClosed = true
+          if (pendingLogChunks === 0) logsDrained.resolve()
+        }
         const trackLog = (processChunk: (buf: Buffer) => Promise<void>) => async (buf: Buffer) => {
           pendingLogChunks += 1
           try {
@@ -620,7 +621,7 @@ export class LaunchService extends AbstractService implements ILaunchService {
             this.error(e as Error)
           } finally {
             pendingLogChunks -= 1
-            if (exited && pendingLogChunks === 0) logsDrained.resolve()
+            if (pipesClosed && pendingLogChunks === 0) logsDrained.resolve()
           }
         }
         process.stderr?.on('data', trackLog(processError))
@@ -641,10 +642,25 @@ export class LaunchService extends AbstractService implements ILaunchService {
             crashReportLocation = crashReportLocation.substring(0, crashReportLocation.lastIndexOf('.txt') + 4)
           }
           exited = true
-          if (pendingLogChunks === 0) logsDrained.resolve()
+          // Node may deliver the final crash lines after exit but before
+          // close. Do not keep a dead process alive in the UI if a descendant
+          // inherits its pipes.
+          if (process.stdout?.readable || process.stderr?.readable) {
+            const fallback = globalThis.setTimeout(() => {
+              process.off('close', closed)
+              finishOutput()
+            }, 1500)
+            const closed = () => {
+              globalThis.clearTimeout(fallback)
+              finishOutput()
+            }
+            process.once('close', closed)
+          } else {
+            finishOutput()
+          }
           void logsDrained.promise.then(async () => {
-            const errorLog = errorLogs.join('\n');
-            const stdLog = stdLogs.join('\n')
+            const errorLog = errorLogs.toString()
+            const stdLog = stdLogs.toString()
             for (const plugin of this.middlewares) {
               try {
                 plugin.onAfterLaunch?.({ code, signal, crashReport, crashReportLocation, errorLog }, options, { version, options: launchOptions, side } as any, context)
@@ -673,7 +689,7 @@ export class LaunchService extends AbstractService implements ILaunchService {
               crashed: code !== 0 || !!crashReport || !!crashReportLocation,
               crashReportPath: crashReportLocation,
               crashReport,
-              launcherOutput: launchOutput,
+              launcherOutput: launchOutput.toString(),
               gameLogPath,
               debugLogPath,
               gameLogAmbiguous: processData.gameLogAmbiguous,
@@ -695,10 +711,11 @@ export class LaunchService extends AbstractService implements ILaunchService {
               elyByMinecraftVersion: context.elyByMinecraftVersion,
             })
           }).catch(e => this.error(e))
-          delete this.processes[processData.pid]
+          if (this.processes[processData.pid] === processData) delete this.processes[processData.pid]
         }).on('minecraft-window-ready', () => {
+          if (exited) return
           processData.ready = true
-          stdLogs.splice(0, stdLogs.length)
+          stdLogs.clear()
           void this.launchHistory.markReady(options.gameDirectory, launchId, Date.now()).catch(e => this.warn(e))
           this.emit('minecraft-window-ready', { pid: processData.pid, launchId, ...options })
         })

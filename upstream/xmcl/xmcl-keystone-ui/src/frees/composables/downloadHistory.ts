@@ -31,9 +31,9 @@ export function sanitizeTaskSource(value: unknown): string {
   if (typeof value !== 'string' || !value) return ''
   try {
     const url = new URL(value)
-    return `${url.origin}${url.pathname}`
+    return url.protocol === 'https:' || url.protocol === 'http:' ? `${url.origin}${url.pathname}` : ''
   } catch {
-    return value.split(/[?#]/, 1)[0]
+    return value.startsWith('/') && !value.startsWith('//') ? value.split(/[?#]/, 1)[0] : ''
   }
 }
 
@@ -70,10 +70,10 @@ export function mergeDownloadHistory(
     const entry: DownloadHistoryEntry = {
       id: task.id,
       type: task.type,
-      key: task.key,
-      label: taskLabel(task) || existing?.label || '',
+      key: '', // The runtime key can include raw request data; the ledger is indexed by id.
+      label: safeTaskError(taskLabel(task)) || existing?.label || '',
       source: sanitizeTaskSource((task as any).progress?.url) || existing?.source || '',
-      instance: taskInstance(task) || existing?.instance || '',
+      instance: safeTaskError(taskInstance(task)) || existing?.instance || '',
       state: task.state,
       progress,
       total: total || existing?.total || 0,
@@ -98,9 +98,19 @@ export function readDownloadHistory(storage: Pick<Storage, 'getItem'> | undefine
     if (!Array.isArray(parsed)) return []
     return parsed.filter((entry): entry is DownloadHistoryEntry =>
       entry && typeof entry.id === 'string' && typeof entry.type === 'string' &&
-      typeof entry.state === 'number' && typeof entry.startedAt === 'number')
+      [TaskState.Failed, TaskState.Cancelled, TaskState.Succeed].includes(entry.state) && Number.isFinite(entry.startedAt))
+      .slice(0, DOWNLOAD_HISTORY_LIMIT)
       // Entries written by older builds may still contain raw error text.
-      .map(entry => ({ ...entry, error: typeof entry.error === 'string' ? safeTaskError(entry.error) : '' }))
+      .map(entry => ({
+        id: entry.id, type: entry.type, key: '', state: entry.state, startedAt: entry.startedAt,
+        endedAt: Number.isFinite(entry.endedAt) ? entry.endedAt : 0,
+        progress: Number.isFinite(entry.progress) ? entry.progress : 0,
+        total: Number.isFinite(entry.total) ? entry.total : 0,
+        source: sanitizeTaskSource(entry.source),
+        label: typeof entry.label === 'string' ? safeTaskError(entry.label) : '',
+        instance: typeof entry.instance === 'string' ? safeTaskError(entry.instance) : '',
+        error: typeof entry.error === 'string' ? safeTaskError(entry.error) : '',
+      }))
   } catch {
     return []
   }

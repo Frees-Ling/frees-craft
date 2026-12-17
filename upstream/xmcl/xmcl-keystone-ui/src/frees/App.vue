@@ -11,20 +11,21 @@
 
     <SetupPage v-if="needsSetup && initialized" @done="onSetupDone" />
 
-    <div v-else-if="!initialized && !fatal" class="ui-loading-screen">
+    <div v-else-if="!initialized && !fatal" class="ui-loading-screen" role="status">
       <img :src="logo" alt="">
       <div class="ui-skeleton" style="width: 180px; height: 12px; margin-top: 8px" />
       <div class="ui-skeleton" style="width: 250px; height: 9px" />
       <p class="ui-muted" style="margin: 10px 0 0; font-size: 12px">正在准备本机游戏环境…</p>
     </div>
 
-    <div v-else-if="fatal" class="ui-loading-screen">
+    <div v-else-if="fatal" class="ui-loading-screen" role="alert">
       <div class="ui-fatal-mark"><FcIcon name="warning" :size="26" /></div>
       <h1 style="margin: 10px 0 4px; font-size: 19px">启动失败</h1>
-      <p class="ui-muted" style="max-width: 56ch; text-align: center; line-height: 1.65; font-size: 12.5px">{{ fatal }}</p>
+      <p class="ui-muted">无法加载启动器。请重试；如果仍然失败，请查看诊断信息。</p>
+      <p v-if="showDetails" class="ui-note danger" style="max-width: 56ch; overflow-wrap: anywhere">{{ safeTaskError(fatal) }}</p>
       <div style="display: flex; gap: 8px; margin-top: 10px">
         <button class="ui-btn primary" @click="retry">重试</button>
-        <button class="ui-btn secondary" @click="router.push('/diagnostics')">打开诊断</button>
+        <button class="ui-btn secondary" @click="showDetails = !showDetails" :aria-expanded="showDetails">诊断信息</button>
       </div>
     </div>
 
@@ -54,6 +55,8 @@
             class="ui-nav-item"
             :class="{ active: isActive(item.path) }"
             :title="item.label"
+            :aria-label="item.label"
+            :aria-current="isActive(item.path) ? 'page' : undefined"
             @click="router.push(item.path)"
           >
             <FcIcon :name="item.icon" :size="17" />
@@ -93,18 +96,19 @@
               <template v-if="activeTask">{{ activeTaskText }}</template>
               <template v-else>下载</template>
             </button>
-            <button v-if="updateVersion" class="ui-chip brand" style="border: 0; cursor: pointer" @click="router.push('/settings')">
-              {{ updateDownloaded ? '新版本已下载' : `新版本 ${updateVersion}` }}
+            <button v-if="updateVersion" class="ui-chip brand" style="border: 0; cursor: pointer" @click="router.push('/settings?tab=updates')">
+              {{ downloaded ? '新版本已下载' : `新版本 ${updateVersion}` }}
             </button>
             <button class="ui-icon-btn" :aria-label="theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'" @click="toggleTheme">
               <FcIcon :name="theme === 'dark' ? 'sun' : 'moon'" :size="15" />
             </button>
           </div>
         </header>
+        <LaunchPreparationBar v-for="item in state?.launchPreparations" :key="item.id" :item="item" />
 
         <div v-if="componentError" class="ui-compact-error" style="margin: 10px 22px 0">
           <FcIcon name="warning" :size="15" />
-          <span style="flex: 1">页面渲染出错：{{ componentError }}</span>
+          <span style="flex: 1">页面渲染出错：{{ safeTaskError(componentError) }}</span>
           <button class="ui-btn ghost" style="height: 26px" @click="recoverPage">重新加载页面</button>
           <button class="ui-btn ghost" style="height: 26px" @click="router.push('/diagnostics')">诊断</button>
         </div>
@@ -114,7 +118,7 @@
           <button class="ui-btn ghost" style="height: 26px" @click="retry">重试</button>
         </div>
 
-        <div class="ui-scroll">
+        <div ref="scrollArea" class="ui-scroll">
           <div class="ui-page">
             <router-view v-slot="{ Component }">
               <component :is="Component" />
@@ -134,9 +138,12 @@ import { useService } from '@/composables/service'
 import { useFreesCraft } from '@/composables/freesCraft'
 import { kDownloadCenter } from './composables/downloadCenter'
 import { applyStoredTheme, theme, toggleTheme } from './composables/theme'
+import { autoDownloadUpdate, beginUpdateCheck, downloaded, readUpdateCache, updateBusy, updateChannel, updateVersion } from './composables/updateNotice'
+import { safeTaskError } from './composables/taskPresentation'
 import { selectUpdateAsset } from './composables/updateAssets'
 import FcIcon from '@/components/frees-craft/FcIcon.vue'
 import SetupPage from './pages/SetupPage.vue'
+import LaunchPreparationBar from './components/LaunchPreparationBar.vue'
 import { fatalError, reportFatal } from './fatal'
 import logo from '@/assets/frees-craft/logo.svg'
 
@@ -148,18 +155,17 @@ const { identity, initialized, error: stateError, revalidate, state } = useFrees
 const updateService = useService(FreesUpdateServiceKey)
 const needsSetup = computed(() => initialized.value && (state.value?.needsSetup ?? false))
 const fatal = computed(() => fatalError.value)
-const retryCount = ref(0)
+const showDetails = ref(false)
 const componentError = ref('')
-const collapsed = ref(localStorage.getItem('frees-sidebar-collapsed') === '1')
+const collapsed = ref(false)
+try { collapsed.value = localStorage.getItem('frees-sidebar-collapsed') === '1' } catch { /* Optional preference. */ }
 const version = __FREES_VERSION__
 const downloads = inject(kDownloadCenter)!
 const activeTask = computed(() => downloads.running.value[0])
-const updateVersion = ref('')
-const updateDownloaded = ref(false)
+let disposed = false
 let updateTimer: ReturnType<typeof setTimeout> | undefined
 let updateFailures = 0
 const UPDATE_CHECK_BASE_MS = 30 * 60 * 1000
-const UPDATE_CHECK_CACHE_KEY = 'frees-craft.update-last-check'
 
 const navGroups = [
   {
@@ -203,18 +209,20 @@ const connectionStatus = computed(() => {
 const activeTaskText = computed(() => `下载中 · ${downloads.running.value.length} 个任务`)
 
 function isActive(path: string) {
-  return path === '/' ? route.path === '/' : route.path.startsWith(path)
+  if (path === '/instances' && route.path.startsWith('/instance/')) return true
+  if (path === '/worlds' && route.path.startsWith('/room/')) return true
+  return route.path === path || (path !== '/' && route.path.startsWith(path + '/'))
 }
 
 function toggleSidebar() {
   collapsed.value = !collapsed.value
-  localStorage.setItem('frees-sidebar-collapsed', collapsed.value ? '1' : '0')
+  try { localStorage.setItem('frees-sidebar-collapsed', collapsed.value ? '1' : '0') } catch { /* Optional preference. */ }
 }
 
 async function retry() {
   fatalError.value = ''
   componentError.value = ''
-  retryCount.value++
+  if (!state.value) { location.reload(); return }
   try {
     await revalidate()
   } catch (e: any) {
@@ -231,22 +239,8 @@ function onSetupDone() {
   void revalidate()
 }
 
-function updateChannel() {
-  const stored = localStorage.getItem('frees-craft.update-channel')
-  return stored === 'stable' || stored === 'beta' ? stored : 'alpha'
-}
-
-function readUpdateCache() {
-  try {
-    const cache = JSON.parse(localStorage.getItem(UPDATE_CHECK_CACHE_KEY) ?? 'null')
-    if (!cache || typeof cache.at !== 'number' || cache.channel !== updateChannel()) return undefined
-    return cache as { at: number, channel: string, latestVersion: string, available: boolean }
-  } catch {
-    return undefined
-  }
-}
-
 function scheduleUpdateCheck() {
+  if (disposed) return
   if (updateTimer) clearTimeout(updateTimer)
   const backoff = Math.min(2 * 60 * 60 * 1000, UPDATE_CHECK_BASE_MS * 2 ** Math.min(updateFailures, 2))
   // Deterministic-ish jitter keeps clients from stampeding GitHub at :00.
@@ -255,44 +249,42 @@ function scheduleUpdateCheck() {
 }
 
 async function checkUpdateQuietly() {
-  const cached = readUpdateCache()
-  if (cached) {
-    if (cached.available && cached.latestVersion) {
-      updateVersion.value = cached.latestVersion
-      const record = await updateService.getDownloadedUpdate().catch(() => null)
-      if (record?.version === cached.latestVersion) updateDownloaded.value = true
-    }
-    if (Date.now() - cached.at < UPDATE_CHECK_BASE_MS) { scheduleUpdateCheck(); return }
-  }
+  if (disposed || updateBusy.value) { scheduleUpdateCheck(); return }
+  const request = beginUpdateCheck(version)
   try {
-    const result = await updateService.checkUpdate(undefined, updateChannel())
-    if (result.error) {
-      updateFailures += 1
-    } else {
-      updateFailures = 0
-      updateVersion.value = result.available ? result.latestVersion : ''
-      try {
-        localStorage.setItem(UPDATE_CHECK_CACHE_KEY, JSON.stringify({
-          at: Date.now(), channel: updateChannel(), latestVersion: result.latestVersion, available: result.available,
-        }))
-      } catch { /* cache is optional */ }
-      if (result.available && localStorage.getItem('frees-craft.auto-download-update') === '1') {
-        const target = await updateService.getUpdateTarget()
-        const asset = selectUpdateAsset(result.assets, target.platform, target.arch)
-        if (asset) {
-          const cachedDownload = await updateService.getDownloadedUpdate(asset.name).catch(() => null)
-          if (!cachedDownload || cachedDownload.version !== result.latestVersion) {
-            await updateService.downloadUpdate(asset.name).catch(() => undefined)
-          }
-          updateDownloaded.value = true
-        }
+    const cached = readUpdateCache(version, UPDATE_CHECK_BASE_MS)
+    if (cached) {
+      request.publish(cached.version, cached.assetName, true)
+      if (cached.version && cached.assetName) {
+        request.accept(await updateService.getDownloadedUpdate(cached.assetName), cached.version, cached.assetName)
       }
+      return
+    }
+    const result = await updateService.checkUpdate(undefined, request.channel)
+    if (!request.current() || disposed) return
+    if (result.error) { updateFailures++; return }
+    updateFailures = 0
+    if (!result.available) { request.publish('', ''); return }
+    const target = await updateService.getUpdateTarget()
+    const asset = selectUpdateAsset(result.assets, target.platform, target.arch)
+    request.publish(result.latestVersion, asset?.name ?? '')
+    if (!asset || !request.current() || disposed) return
+    const record = await updateService.getDownloadedUpdate(asset.name)
+    if (!request.accept(record, result.latestVersion, asset.name)
+      && request.current() && !disposed && autoDownloadUpdate.value) {
+      const verified = await updateService.downloadUpdate(asset.name)
+      request.accept(verified, result.latestVersion, asset.name)
     }
   } catch {
-    updateFailures += 1
-  }
-  scheduleUpdateCheck()
+    if (request.current()) updateFailures++
+  } finally { scheduleUpdateCheck() }
 }
+
+watch(updateChannel, () => {
+  updateFailures = 0
+  if (updateTimer) clearTimeout(updateTimer)
+  updateTimer = setTimeout(() => { void checkUpdateQuietly() }, 1000)
+})
 
 onErrorCaptured((error) => {
   console.error(error)
@@ -300,7 +292,11 @@ onErrorCaptured((error) => {
   return false
 })
 
-watch(() => route.fullPath, () => { componentError.value = '' })
+const scrollArea = ref<HTMLElement>()
+watch(() => route.path, () => {
+  componentError.value = ''
+  if (scrollArea.value) scrollArea.value.scrollTop = 0
+})
 watch(stateError, (error) => {
   if (error && !initialized.value) reportFatal(error)
 }, { immediate: true })
@@ -309,6 +305,6 @@ onMounted(() => {
   applyStoredTheme()
   void checkUpdateQuietly()
 })
-onUnmounted(() => { if (updateTimer) clearTimeout(updateTimer) })
-void retryCount
+onUnmounted(() => { disposed = true; if (updateTimer) clearTimeout(updateTimer) })
+
 </script>

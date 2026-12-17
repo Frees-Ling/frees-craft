@@ -55,7 +55,7 @@ import { AnyError } from '@xmcl/utils'
 import filenamify from 'filenamify'
 import { ensureDir, readFile, readJson, stat, unlink } from 'fs-extra'
 import { open as openFile } from 'node:fs/promises'
-import { basename, dirname, extname, join, relative } from 'path'
+import { basename, dirname, extname, join, relative, resolve } from 'path'
 import { Entry, ZipFile as YauzlZipFile } from '@xmcl/yauzl'
 import { ZipFile } from 'yazl'
 import { Inject, LauncherApp, LauncherAppKey, kGameDataPath, type PathResolver } from '~/app'
@@ -318,16 +318,12 @@ export class ModpackService extends AbstractService implements IModpackService {
     let path: string
     if (existing) {
       path = existing.path
-      await this.instanceService
-        .editInstance({
-          instancePath: path,
-          runtime: options.runtime,
-          version: options.version,
-          ...(options.upstream ? { upstream: options.upstream } : {}),
-        })
-        .catch((e) => {
-          this.error(e)
-        })
+      await this.instanceService.editInstance({
+        instancePath: path,
+        runtime: options.runtime,
+        version: options.version,
+        ...(options.upstream ? { upstream: options.upstream } : {}),
+      })
     } else {
       path = await this.instanceService.createInstance(options)
     }
@@ -1483,8 +1479,12 @@ export class ModpackService extends AbstractService implements IModpackService {
       )
     }
 
-    const snapshot = await this.resourceManager.getSnapshotByIno(fStat.ino)
-    const sha1 = snapshot?.sha1 ?? (await this.worker.checksum(path, 'sha1'))
+    // Inodes repeat across volumes, and a re-downloaded archive can be
+    // replaced in place. A lookup by inode alone is not a content identity.
+    const snapshot = fStat.ino ? await this.resourceManager.getSnapshotByIno(fStat.ino) : undefined
+    const matches = snapshot && snapshot.mtime === fStat.mtimeMs
+      && resolve(this.resourceManager.getSnapshotPath(snapshot)) === resolve(path)
+    const sha1 = matches ? snapshot.sha1 : await this.worker.checksum(path, 'sha1')
     const metadata = await this.resourceManager.getMetadataByHash(sha1)
 
     if (metadata) {

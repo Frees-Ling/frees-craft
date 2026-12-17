@@ -35,7 +35,7 @@ import { type Tasks, kTasks } from '~/infra'
 import { validateDirectory } from '~/util/validate'
 import { writeZipFile } from '../util/zip'
 import { LauncherApp } from '../app/LauncherApp'
-import { HAS_DEV_SERVER } from '../constant'
+import { HAS_DEV_SERVER, LAUNCHER_NAME } from '../constant'
 import { ZipFile } from 'yazl'
 import { getTracker } from '~/util/taskHelper'
 import { addSteamShortcutToVdf } from './steamShortcut'
@@ -302,6 +302,8 @@ export class BaseService extends AbstractService implements IBaseService {
 
   /** Startup is best-effort; explicit user checks still reject for the error UI. */
   async checkUpdateInBackground(): Promise<void> {
+    // Frees Craft has its own signed release channel, checked by the renderer.
+    if (LAUNCHER_NAME === 'frees-craft') return
     try {
       await this.checkUpdate()
     } catch (error) {

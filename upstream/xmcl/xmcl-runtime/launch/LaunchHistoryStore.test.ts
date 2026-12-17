@@ -82,6 +82,23 @@ describe('LaunchHistoryStore', () => {
     expect(await store.readEvidence(instancePath, launchId, 'crash-report.txt')).toBe('crash evidence')
   })
 
+  test('marks exit and keeps other evidence if one log rotated before archival', async () => {
+    const launchId = '12345678-1234-4123-8123-123456789012'
+    await store.begin(instancePath, {
+      launchId, operationId: 'rotated', pid: 45, side: 'client', version: 'test', minecraft: 'test', startedAt: 100,
+    })
+    await store.complete(instancePath, launchId, {
+      endedAt: 200, exitCode: 1, crashed: true, gameLogAmbiguous: false,
+      gameLogPath: join(root, 'gone.log'), crashReportPath: join(root, 'gone.txt'),
+      crashReport: 'fallback crash', launcherOutput: 'last output',
+    })
+    expect(await store.get(instancePath, launchId)).toMatchObject({
+      state: 'exited', exitCode: 1, crashed: true,
+      evidence: { gameLog: 'absent', crashReport: 'available', launcherOutput: 'available' },
+    })
+    expect(await store.readEvidence(instancePath, launchId, 'crash-report.txt')).toBe('fallback crash')
+  })
+
   test('finds the launch that archived a crash report', async () => {
     const launchId = '33333333-3333-4333-8333-333333333333'
     await store.begin(instancePath, {

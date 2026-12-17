@@ -75,6 +75,19 @@ describe('InstallCoordinator installed-version Java selection', () => {
     },
   )
 
+  test('accepts legacy catalog installs without a redundant major and rejects inconsistent versions', async () => {
+    const coordinator = Object.create(InstallCoordinator.prototype)
+    coordinator.applyJavaInstall = vi.fn().mockResolvedValue({ path: '/java/bin/java' })
+    const request = { type: 'java', vendor: 'net.adoptium.java', version: 'java17' }
+    await coordinator.install(request)
+    expect(coordinator.applyJavaInstall).toHaveBeenCalledWith('net.adoptium.java', 'java17', 17, undefined, undefined, undefined, undefined)
+    await expect(coordinator.install({ ...request, majorVersion: 21 })).rejects.toThrow('does not match')
+    for (const version of ['java0', '1.8.0_321', 'java17.0.1', 'java', 'unknown17']) {
+      await expect(coordinator.install({ ...request, version })).rejects.toThrow('valid vendor/version')
+    }
+    expect(coordinator.applyJavaInstall).toHaveBeenCalledOnce()
+  })
+
   test('serializes vendor Java installs through the shared vendor/version lock', async () => {
     const coordinator = Object.create(InstallCoordinator.prototype)
     const runJavaInstall = vi.fn().mockResolvedValue({ path: '/java/bin/java' })

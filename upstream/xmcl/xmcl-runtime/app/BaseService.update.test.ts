@@ -1,7 +1,8 @@
 import { Settings, SettingSchema, type ReleaseInfo } from '@xmcl/runtime-api'
 import { describe, expect, it, vi } from 'vitest'
 
-vi.mock('../constant', () => ({ HAS_DEV_SERVER: false }))
+const host = vi.hoisted(() => ({ HAS_DEV_SERVER: false, LAUNCHER_NAME: 'xmcl' }))
+vi.mock('../constant', () => host)
 
 import { BaseService } from './BaseService'
 
@@ -38,6 +39,17 @@ describe('launcher update state', () => {
     Object.assign(service, { app: { updater, registry: { get: async () => settings } } })
     await BaseService.prototype.getSettings.call(service)
     expect(settings.updateCapability).toBeUndefined()
+  })
+
+  it('leaves startup checks to the signed Frees Craft channel', async () => {
+    const { service, updater } = setup()
+    host.LAUNCHER_NAME = 'frees-craft'
+    try {
+      await service.checkUpdateInBackground()
+      expect(updater.checkUpdateTask).not.toHaveBeenCalled()
+    } finally {
+      host.LAUNCHER_NAME = 'xmcl'
+    }
   })
 
   it('contains background check failures and logs them without fabricating update state', async () => {

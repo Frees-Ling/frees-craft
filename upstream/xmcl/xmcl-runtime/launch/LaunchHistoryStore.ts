@@ -1,7 +1,7 @@
 import type { LaunchHistoryRecord } from '@xmcl/runtime-api'
 import { writeFile as writeAtomically } from 'atomically'
 import { createHash } from 'crypto'
-import { copyFile, ensureDir, pathExists, readFile, readdir, rm, stat, writeFile } from 'fs-extra'
+import { copyFile, ensureDir, readFile, readdir, rm, stat, writeFile } from 'fs-extra'
 import { join, resolve } from 'path'
 
 const MAX_LAUNCHES_PER_INSTANCE = 3
@@ -121,27 +121,36 @@ export class LaunchHistoryStore {
       const record = await this.get(instancePath, launchId)
       if (!record) return
       const root = this.launchRoot(instancePath, launchId)
+      // A log may rotate or disappear between stat and copy. A failed
+      // optional snapshot must not leave the launch permanently running.
+      const copyEvidence = async (source: string, name: EvidenceName) => {
+        try {
+          await copyFile(source, join(root, name))
+          return true
+        } catch {
+          return false
+        }
+      }
       if (result.launcherOutput) {
         await writeFile(join(root, 'launcher-output.log'), result.launcherOutput, 'utf8')
-        record.evidence.launcherOutput = 'available'
+          .then(() => { record.evidence.launcherOutput = 'available' }, () => {})
       }
-      if (result.crashReportPath && await pathExists(result.crashReportPath)) {
-        await copyFile(result.crashReportPath, join(root, 'crash-report.txt'))
+      if (result.crashReportPath && await copyEvidence(result.crashReportPath, 'crash-report.txt')) {
         record.evidence.crashReport = 'available'
       } else if (result.crashReport) {
         await writeFile(join(root, 'crash-report.txt'), result.crashReport, 'utf8')
-        record.evidence.crashReport = 'available'
+          .then(() => { record.evidence.crashReport = 'available' }, () => {})
       }
       if (result.gameLogAmbiguous) {
         record.evidence.gameLog = 'ambiguous'
         record.evidence.debugLog = 'ambiguous'
-      } else if (result.gameLogPath && await pathExists(result.gameLogPath)) {
-        await copyFile(result.gameLogPath, join(root, 'game.log'))
-        record.evidence.gameLog = 'available'
-      }
-      if (!result.gameLogAmbiguous && result.debugLogPath && await pathExists(result.debugLogPath)) {
-        await copyFile(result.debugLogPath, join(root, 'debug.log'))
-        record.evidence.debugLog = 'available'
+      } else {
+        if (result.gameLogPath && await copyEvidence(result.gameLogPath, 'game.log')) {
+          record.evidence.gameLog = 'available'
+        }
+        if (result.debugLogPath && await copyEvidence(result.debugLogPath, 'debug.log')) {
+          record.evidence.debugLog = 'available'
+        }
       }
       record.state = 'exited'
       record.endedAt = result.endedAt

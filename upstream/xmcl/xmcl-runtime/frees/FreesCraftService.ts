@@ -1,3 +1,4 @@
+import { downloadPeerPackFile } from './packPeerDownload'
 import { installPackTransaction, assertNoPendingPackTransaction, assertRoomPackReady, withPackLaunchGuard } from './packTransaction'
 import { resolveMarketPlan } from './marketPlan'
 import {
@@ -32,6 +33,7 @@ import {
   type FreesCraftRules,
   type SharedState,
   findMatchedVersion,
+  installPackArchive,
   getAutoSelectedJava,
   generateLaunchOptionsWithGlobal,
 } from '@xmcl/runtime-api'
@@ -134,6 +136,8 @@ import { buildLoaderRuntime, isSameLoaderRuntime, loaderFamilyChanges } from './
 import { computeOrphanVersions, directoryUsage } from './storageUsage'
 import { DEFAULT_STUN_URLS, normalizeIceUrls, sanitizeTurnUsername, validateTurnCredential } from './iceConfig'
 import { resolveGameLaunchUser } from './gameLaunchUser'
+import { LaunchPreparations, type LaunchPreparation } from './launchPreparation'
+import { findLaunchRuntime, resolveLaunchJava } from './gameLaunchJava'
 import { UserService, kUserTokenStorage } from '~/user'
 import { ExposeServiceKey, ServiceStateManager, StatefulService } from '~/service'
 
@@ -457,7 +461,17 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     await this.assertInstance(instancePath)
     const session = this.roomSession(roomId)
     if (!session) throw new Error('session_not_started')
+    if (['preparing', 'transferring', 'verifying'].includes(this.state.packTransferStatus)) throw new Error('pack_transfer_in_progress')
     const room = this.store.getRoom(roomId)
+    const owner = room.manifest.ownerPublicKey
+    const digest = room.manifest.packDigest
+    const selectedConnection = this.selectedConnectionId
+    const assertCurrent = () => {
+      if (this.selectedConnectionId !== selectedConnection || !this.sessions.isCurrent(session) || !session.authorized) throw new Error('pack_session_changed')
+      const current = this.store.getRoom(roomId).manifest
+      if (current.ownerPublicKey !== owner || current.packDigest !== digest) throw new Error('pack_revision_changed')
+      if (session.remoteDeviceId && current.revokedDeviceIds.includes(session.remoteDeviceId)) throw new Error('pack_session_changed')
+    }
     this.state.packTransferSet({
       packTransferStatus: 'preparing',
       packTransferRoomId: roomId,
@@ -469,12 +483,14 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     })
     try {
       await withTimeout(session.manual.auth, 30_000, 'session_not_authenticated')
+      assertCurrent()
       const shared = await withTimeout(session.manual.fetchShare(), 30_000, 'pack_share_timeout')
+      assertCurrent()
       const signed = (shared as unknown as { freesPack?: SignedPackManifest } | undefined)?.freesPack
       if (!signed) throw new Error('pack_share_missing')
       verifyPack(signed)
-      if (signed.ownerPublicKey !== room.manifest.ownerPublicKey) throw new Error('pack_owner_mismatch')
-      if (packDigest(signed) !== room.manifest.packDigest) throw new Error('pack_digest_mismatch')
+      if (signed.ownerPublicKey !== owner) throw new Error('pack_owner_mismatch')
+      if (packDigest(signed) !== digest) throw new Error('pack_digest_mismatch')
       if (signed.roomId !== roomId) throw new Error('pack_room_mismatch')
 
       let doneBytes = 0
@@ -485,35 +501,15 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
           const launch = await this.app.registry.getOrCreate(LaunchService)
           if ((await launch.getGameProcesses()).some(process => resolve(process.options.gameDirectory) === resolve(instancePath))) throw new Error('pack_instance_running')
           if (this.serverRuntime?.roomId === roomId) throw new Error('pack_server_running')
+          assertCurrent()
         },
         onProgress: (bytes, files, totalBytes) => {
           doneBytes = bytes
           this.state.packTransferSet({ packTransferBytes: bytes, packTransferFiles: files, packTransferTotalBytes: totalBytes })
         },
-        download: async (path, stagingFile, bytes, sha256) => {
-          if (bytes < 0 || bytes > 2 * 1024 ** 3) throw new Error('pack_file_invalid')
-          const stream = createWriteStream(stagingFile, { mode: 0o600 })
-          const overflow = Promise.withResolvers<never>()
-          // Register completion before sending: very small transfers may finish immediately.
-          const finished = new Promise<void>((done, fail) => { stream.once('finish', done); stream.once('error', fail) })
-          void finished.catch(() => {})
-          let received = 0
-          const sink = {
-            write: (data: ArrayBuffer) => {
-              received += data.byteLength
-              if (received > bytes || doneBytes + received > 16 * 1024 ** 3) { overflow.reject(new Error('pack_received_too_large')); return false }
-              return stream.write(Buffer.from(data))
-            },
-            end: () => stream.end(),
-            destroy: (error: Error) => stream.destroy(error),
-            onDrain: (listener: () => void) => { stream.once('drain', listener) },
-          }
+        download: async (path, stagingFile, bytes) => {
           this.state.packTransferSet({ packTransferStatus: 'transferring', packTransferFile: path })
-          try {
-            await Promise.race([session.manual.downloadShared(path, sink as any), overflow.promise])
-            await finished
-          } catch (error) { stream.destroy(); session.manual.close(); throw error }
-          if (received !== bytes || hashFile(stagingFile, 'sha256') !== sha256) throw new Error(`pack_file_verify_failed:${path}`)
+          await downloadPeerPackFile({ peer: session.manual, path, stagingFile, bytes, assertCurrent })
         },
       })
       this.state.packTransferSet({
@@ -873,19 +869,18 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       throw new Error('modpack_format_unsupported')
     }
     const modpackService = await this.app.registry.getOrCreate(ModpackService)
-    await modpackService.openModpack(resolved)
-    const result = await modpackService.importModpack(resolved)
-    const instanceService = await this.app.registry.getOrCreate(InstanceService)
-    const state = await instanceService.getSharedInstancesState()
-    const imported = state.instances.find((instance) => resolve(instance.path) === resolve(result.instancePath))
-    if (imported && !imported.version && imported.runtime.minecraft) {
-      await instanceService.editInstance({
-        instancePath: imported.path,
-        version: imported.runtime.minecraft,
-      }).catch(() => {})
+    const versions = await this.app.registry.getOrCreate(VersionInstallService)
+    // Use the same completion contract as the pack centre. A bare Minecraft
+    // version must not replace a loader-specific profile on first import.
+    try {
+      const instancePath = await installPackArchive(modpackService, versions, resolved)
+      await this.reload()
+      return { instancePath }
+    } catch (error) {
+      // A failed dependency download may have created a repairable instance.
+      await this.reload().catch(e => this.warn(e))
+      throw error
     }
-    await this.reload()
-    return { instancePath: result.instancePath }
   }
 
   async previewLauncherDirectory(directoryPath: string): Promise<FreesCraftLauncherPreview> {
@@ -1280,77 +1275,65 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     return loaders
   }
 
+  private readonly launchPreparations = new LaunchPreparations(items => this.state.launchPreparationsSet(items))
+
+  async cancelLaunchPreparation(operationId: string) {
+    return this.launchPreparations.cancel(operationId)
+  }
+
   async launchClient(roomId: string, instancePath: string, accountUserId?: string): Promise<number> {
-    await this.initialize()
-    await this.assertRoomInstanceReady(roomId, instancePath)
-    const instance = await this.findInstance(instancePath)
-    return withPackLaunchGuard(instance.path, async () => {
-      const runtime = this.serverRuntime
-      let server = runtime?.roomId === roomId
-        ? { host: '127.0.0.1' as const, port: runtime.gateway.port }
-        : undefined
-      const remoteHost = this.sessions.list(roomId).find(session => session.role === 'guest' && session.authorized && session.joinPort)
-      if (!server && remoteHost?.joinPort) server = { host: '127.0.0.1', port: remoteHost.joinPort }
-      if (!server) throw new Error('room_not_reachable')
-      const room = this.store.getRoom(roomId)
-      const identity = this.store.getIdentity()
-      const member = room.manifest.members.find(member => member.deviceId === identity.deviceId)
-      if (room.manifest.revokedDeviceIds.includes(identity.deviceId)) throw new Error('room_member_not_authorized')
-      if (!member && room.manifest.authMode === 'official-online') throw new Error('room_official_account_binding_required')
-      return this.launchResolved(instancePath, server, accountUserId, { authMode: room.manifest.authMode, boundGameName: member?.gameName ?? identity.gameName })
+    return this.launchPreparations.run(basename(instancePath), async preparation => {
+      await this.initialize()
+      await this.assertRoomInstanceReady(roomId, instancePath)
+      preparation.check()
+      const instance = await this.findInstance(instancePath)
+      return withPackLaunchGuard(instance.path, async () => {
+        const runtime = this.serverRuntime
+        let server = runtime?.roomId === roomId
+          ? { host: '127.0.0.1' as const, port: runtime.gateway.port }
+          : undefined
+        const remoteHost = this.sessions.list(roomId).find(session => session.role === 'guest' && session.authorized && session.joinPort)
+        if (!server && remoteHost?.joinPort) server = { host: '127.0.0.1', port: remoteHost.joinPort }
+        if (!server) throw new Error('room_not_reachable')
+        const room = this.store.getRoom(roomId)
+        const identity = this.store.getIdentity()
+        const member = room.manifest.members.find(member => member.deviceId === identity.deviceId)
+        if (room.manifest.revokedDeviceIds.includes(identity.deviceId)) throw new Error('room_member_not_authorized')
+        if (!member && room.manifest.authMode === 'official-online') throw new Error('room_official_account_binding_required')
+        return this.launchResolved(preparation, instancePath, server, accountUserId, { authMode: room.manifest.authMode, boundGameName: member?.gameName ?? identity.gameName })
+      })
     })
   }
 
   async launchInstance(instancePath: string, accountUserId?: string): Promise<number> {
-    await this.initialize()
-    const instance = await this.findInstance(instancePath)
-    return withPackLaunchGuard(instance.path, () => this.launchResolved(instancePath, undefined, accountUserId))
+    return this.launchPreparations.run(basename(instancePath), async preparation => {
+      await this.initialize()
+      preparation.check()
+      const instance = await this.findInstance(instancePath)
+      return withPackLaunchGuard(instance.path, () => this.launchResolved(preparation, instancePath, undefined, accountUserId))
+    })
   }
 
   /**
    * Install a runtime satisfying the launcher metadata requirement using the
    * existing vendor catalog and VersionInstallService. Never hardcodes Java 17.
    */
-  private async installJavaForRequirement(requirement: string) {
+  private async installJavaForRequirement(preparation: LaunchPreparation, preference: ReturnType<typeof getAutoSelectedJava>['preference']) {
     const installer = await this.app.registry.getOrCreate(VersionInstallService)
-    const supported = (await installer.getSupportedMajorJavaVersions())
-      .filter(major => Number.isFinite(major) && major > 0)
-      .sort((a, b) => a - b)
-    const requiredMajor = Number(/\d+/.exec(requirement)?.[0] ?? 0)
-    // Prefer the exact requirement; otherwise the smallest version that meets
-    // it, so a newer JDK does not silently replace an exact-Java game.
-    const major = requiredMajor && supported.includes(requiredMajor)
-      ? requiredMajor
-      : supported.find(candidate => !requiredMajor || candidate >= requiredMajor)
-    if (!major) throw new Error(`java_incompatible:${requirement}`)
-    const vendors = await installer.getJavaVendors()
-    const vendor = vendors.find(entry => entry.uid && /temurin|adoptium|zulu|corretto|liberica/i.test(entry.uid))
-      ?? vendors.find(entry => entry.uid)
-    if (!vendor?.uid) throw new Error('java_vendor_unavailable')
-    const versions = await installer.getMajorJavaVersionsFromVendor(vendor.uid)
-    const entry = versions
-      .filter(candidate => Number(/\d+/.exec(candidate.version)?.[0] ?? 0) === major)
-      .sort((a, b) => (b.recommended ? 1 : 0) - (a.recommended ? 1 : 0) ||
-        String(b.version).localeCompare(String(a.version), undefined, { numeric: true }))[0]
-    if (!entry) throw new Error('java_version_unavailable')
-    const runtimes = await installer.getJavaRuntimes(vendor.uid, entry.version, entry.sha256)
-    const runtime = runtimes.find(candidate => candidate.runtimeUrl)
-    if (!runtime) throw new Error('java_runtime_unavailable')
-    await installer.install({
-      type: 'java',
-      vendor: vendor.uid,
-      version: entry.version,
-      metadataSha256: entry.sha256,
-      runtimeUrl: runtime.runtimeUrl,
-    })
+    preparation.check()
+    const target = await findLaunchRuntime(installer, preference)
+    preparation.check()
+    await installer.install({ type: 'java', ...target })
   }
 
   private async launchResolved(
+    preparation: LaunchPreparation,
     instancePath: string,
     server?: { host: '127.0.0.1'; port: number },
     accountUserId?: string,
     room?: { authMode: 'offline-private' | 'official-online'; boundGameName: string },
   ): Promise<number> {
+    preparation.check()
     await this.assertInstance(instancePath)
     if (this.updateInstalling) throw new Error('update_install_in_progress')
     const instanceService = await this.app.registry.getOrCreate(InstanceService)
@@ -1361,48 +1344,16 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
     const versionId = await this.resolveInstanceVersion(instance)
     const resolvedVersion = await versionService.resolveLocalVersion(versionId).catch(() => undefined)
     if (!resolvedVersion) throw new Error('version_not_installed')
+    preparation.check()
     const javaService = await this.app.registry.getOrCreate(JavaService)
     const settings = await this.app.registry.get(kSettings)
-    const preferredJavaPath = instance.java || settings.globalJava || undefined
-    let javaState = await javaService.getJavaState()
-    let auto = getAutoSelectedJava(
-      javaState.all,
-      instance.runtime.minecraft,
-      instance.runtime.forge || undefined,
-      resolvedVersion,
-      preferredJavaPath,
+    const java = await resolveLaunchJava(
+      javaService,
+      records => getAutoSelectedJava(records, instance.runtime.minecraft, instance.runtime.forge || undefined, resolvedVersion, settings.globalJava),
+      instance.java,
+      preference => this.installJavaForRequirement(preparation, preference),
     )
-    if (!auto.java) {
-      await javaService.refreshLocalJava(true)
-      javaState = await javaService.getJavaState()
-      auto = getAutoSelectedJava(
-        javaState.all,
-        instance.runtime.minecraft,
-        instance.runtime.forge || undefined,
-        resolvedVersion,
-        preferredJavaPath,
-      )
-    }
-    // Auto-prepare a compatible runtime only when the user did not pin one.
-    // A manually selected incompatible Java must stay an explicit error.
-    if (!auto.java && !instance.java) {
-      await this.installJavaForRequirement(auto.preference.requirement)
-      await javaService.refreshLocalJava(true)
-      javaState = await javaService.getJavaState()
-      auto = getAutoSelectedJava(
-        javaState.all,
-        instance.runtime.minecraft,
-        instance.runtime.forge || undefined,
-        resolvedVersion,
-        preferredJavaPath,
-      )
-    }
-    if (!auto.java) throw new Error(`java_incompatible:${auto.preference.requirement}`)
-    if (instance.java) {
-      const manual = await javaService.resolveJava(instance.java)
-      if (!manual || !auto.preference.match(manual)) throw new Error(`java_incompatible:${auto.preference.requirement}`)
-      auto.java = { ...manual, valid: true }
-    }
+    preparation.check()
     const identity = this.store.getIdentity()
     const user = await resolveGameLaunchUser(identity, accountUserId, room, {
       getUser: async id => {
@@ -1412,6 +1363,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
       refresh: async id => (await this.app.registry.getOrCreate(UserService)).refreshUser(id, { silent: true, validate: true }),
       hasToken: async user => Boolean(await (await this.app.registry.get(kUserTokenStorage)).get(user)),
     })
+    preparation.check()
     const launchService = await this.app.registry.getOrCreate(LaunchService)
     this.state.clientSet(0, '')
     try {
@@ -1422,15 +1374,15 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
         : instance
       const options = await generateLaunchOptionsWithGlobal(configuredInstance, user, versionId, {
         token: '',
-        operationId: `frees-launch-${Date.now()}`,
+        operationId: preparation.id,
         side: 'client',
-        javaPath: auto.java.path,
+        javaPath: java.path,
         globalEnv: settings.globalEnv,
         globalPrependCommand: settings.globalPrependCommand,
         globalPreExecuteCommand: settings.globalPreExecuteCommand,
         globalVmOptions: settings.globalVmOptions,
-        globalJavaPrependCommand: auto.java.prependCommand,
-        globalJavaVmOptions: auto.java.vmOptions,
+        globalJavaPrependCommand: java.prependCommand,
+        globalJavaVmOptions: java.vmOptions,
         globalMcOptions: settings.globalMcOptions,
         globalAssignMemory: settings.globalAssignMemory,
         globalMinMemory: settings.globalMinMemory,
@@ -1449,11 +1401,12 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
         server,
         launcherName: 'Frees Craft',
         launcherBrand: 'Frees Craft',
-      })
+      }, preparation)
       if (!pid) throw new Error('game_launch_failed')
       this.state.clientSet(pid)
       return pid
     } catch (error) {
+      preparation.check()
       this.state.clientSet(0, errorMessage(error))
       throw error
     }
@@ -2513,7 +2466,7 @@ export class FreesCraftService extends StatefulService<FreesCraftState> implemen
   }
 
   private resolveWorldDir(instancePath: string, worldName: string) {
-    if (!worldName || worldName.length > 128 || /[\u0000\/\\]/.test(worldName) || worldName === '.' || worldName === '..') {
+    if (!worldName || worldName.length > 128 || worldName.includes('\0') || /[/\\]/.test(worldName) || worldName === '.' || worldName === '..') {
       throw new Error('world_name_invalid')
     }
     const saves = resolve(instancePath, 'saves')

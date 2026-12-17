@@ -1,7 +1,10 @@
+import { AUTHORITY_MICROSOFT } from '@xmcl/runtime-api'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'events'
 import MutexManager from '../app/MutexManager'
 import { withJavaRuntimeLock } from '../java/javaRuntimeLock'
+import { LaunchPreparations } from '../frees/launchPreparation'
+import { FreesCraftState } from '@xmcl/runtime-api'
 import { LaunchService } from './LaunchService'
 
 const h = vi.hoisted(() => ({ launchServer: vi.fn(), historyBegin: vi.fn() }))
@@ -85,14 +88,76 @@ describe('Java lock during launch', () => {
   function setup() {
     const app = { mutex: undefined as unknown, platform: { os: 'linux' } }
     app.mutex = new MutexManager(app as never)
-    const versionService = { resolveServerVersion: vi.fn() }
-    const service = new LaunchService(app as never, (() => '/data') as never, {} as never, {} as never, versionService as never)
+    const versionService = { resolveServerVersion: vi.fn(), resolveLocalVersion: vi.fn() }
+    const tokens = { get: vi.fn() }
+    const service = new LaunchService(app as never, (() => '/data') as never, tokens as never, {} as never, versionService as never)
     vi.spyOn(service, 'generateServerOptions').mockResolvedValue({ javaPath: '/jre/actual/bin/java' } as never)
-    return { app, service, versionService }
+    return { app, service, versionService, tokens }
   }
   function child(pid: number) {
     return Object.assign(new EventEmitter(), { pid, unref: vi.fn() })
   }
+
+  it.each([
+    [undefined, 60_000, 'game_account_token_missing'],
+    ['   ', 60_000, 'game_account_token_missing'],
+    ['synthetic', -1, 'game_account_invalid_relogin_required'],
+  ] as const)('does not spawn when an official account goes stale during preparation (%s)', async (token, ttl, code) => {
+    const { service, versionService, tokens } = setup()
+    versionService.resolveLocalVersion.mockResolvedValue({ id: 'test', inheritances: [] })
+    tokens.get.mockResolvedValue(token)
+    await expect(service.launch({
+      java: '/jre/bin/java', side: 'client', version: 'test', gameDirectory: '/game',
+      user: { authority: AUTHORITY_MICROSOFT, expiredAt: Date.now() + ttl },
+    } as never)).rejects.toThrow(code)
+    expect(service.getProcesses()).toEqual([])
+    expect(h.historyBegin).not.toHaveBeenCalled()
+  })
+
+  it('cancels only the selected launch while awaiting the shared Java lock and allows retry', async () => {
+    const { app, service, versionService } = setup()
+    const state = new FreesCraftState()
+    const queue = new LaunchPreparations(items => state.launchPreparationsSet(items))
+    versionService.resolveServerVersion.mockResolvedValue({ id: 'v', minecraftVersion: '1' })
+    h.launchServer.mockResolvedValueOnce(child(98)).mockResolvedValueOnce(child(99))
+    const start = () => queue.run('test', control => service.launch({
+      operationId: control.id, java: '/jre/old/bin/java', side: 'server', version: 'v', gameDirectory: '/game',
+    } as never, control))
+    let release!: () => void
+    const holding = withJavaRuntimeLock(app as never, '/jre/actual/bin/java', async () => {
+      await new Promise<void>(resolve => { release = resolve })
+    })
+    await vi.waitFor(() => expect(release).toBeDefined())
+    const first = expect(start()).rejects.toThrow('game_launch_cancelled')
+    const second = start()
+    try {
+      await vi.waitFor(() => expect(service.generateServerOptions).toHaveBeenCalledTimes(2))
+      const [a, b] = state.launchPreparations
+      expect(a.id).not.toBe(b.id)
+      expect(queue.cancel(a.id)).toBe(true)
+      expect(state.launchPreparations.map(item => item.cancelling)).toEqual([true, false])
+      expect(h.launchServer).not.toHaveBeenCalled()
+    } finally {
+      release()
+    }
+    await Promise.all([holding, first])
+    await expect(second).resolves.toBe(98)
+    expect(state.launchPreparations).toEqual([])
+    await expect(start()).resolves.toBe(99)
+    expect(h.launchServer).toHaveBeenCalledTimes(2)
+  })
+
+  it('refuses cancellation after handoff and clears stale controls after failures', async () => {
+    const state = new FreesCraftState()
+    const queue = new LaunchPreparations(items => state.launchPreparationsSet(items))
+    await expect(queue.run('test', async control => {
+      control.beginSpawn()
+      expect(queue.cancel(control.id)).toBe(false)
+      return 1
+    })).resolves.toBe(1)
+    await expect(queue.run('test', async () => { throw new Error('missing') })).rejects.toThrow('missing')
+    expect(state.launchPreparations).toEqual([])
+  })
 
   it('lets unrelated launches finish while version preparation is slow', async () => {
     const { service, versionService } = setup()

@@ -155,7 +155,8 @@ const optionsService = useService(InstanceOptionsServiceKey)
 const launchService = useService(LaunchServiceKey)
 const frees = useService(FreesCraftServiceKey)
 const { state: instanceState } = useState(() => instanceService.getSharedInstancesState(), InstanceState)
-const instances = computed(() => instanceState.value?.instances ?? [])
+// Shared state mutates its list in place; publish a fresh identity on triggerRef.
+const instances = computed(() => [...(instanceState.value?.instances ?? [])])
 const { instancePath, kind, busy } = useResourceScope(
   () => instances.value.map(item => item.path),
   () => route.query.instance,

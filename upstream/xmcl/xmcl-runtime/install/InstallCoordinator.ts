@@ -61,6 +61,7 @@ import {
   DiagnoseOptions,
   findMatchedVersion,
   getAutoSelectedJava,
+  javaCatalogMajor,
   getResolvedVersionHeader,
   InstallAssetsTask,
   InstallFabricTask,
@@ -481,7 +482,7 @@ export class InstallCoordinator {
         tracker: typeof tracker === 'function' ? tracker(plan, stage) : tracker,
       })
       this.installContext.getStore()?.timings.push(...result.timings)
-    })
+    }, { signal: options.signal })
   }
 
   private async getOptifineDownloadUrl(version: OptifineVersion) {
@@ -696,10 +697,14 @@ export class InstallCoordinator {
           .of(`java/${target.component}`)
           .runExclusive(() => this.installPreferredJava(target))
       }
-      if (!vendor || !version || majorVersion === undefined) {
-        throw new Error('Java installation requires either a target or a vendor/version')
+      const catalogMajor = version ? javaCatalogMajor(version) : undefined
+      if (!vendor || !version || catalogMajor === undefined) {
+        throw new Error('Java installation requires either a target or a valid vendor/version')
       }
-      return this.applyJavaInstall(vendor, version, majorVersion, metadataSha256, runtimeUrl, replaceJava, replaceRuntime)
+      if (majorVersion !== undefined && catalogMajor !== majorVersion) {
+        throw new Error('Java installation major version does not match catalog version')
+      }
+      return this.applyJavaInstall(vendor, version, catalogMajor, metadataSha256, runtimeUrl, replaceJava, replaceRuntime)
     }
     this.invalidateDiagnosis()
     try {

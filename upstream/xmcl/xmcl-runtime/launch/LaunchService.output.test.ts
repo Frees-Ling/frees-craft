@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import MutexManager from '../app/MutexManager'
 import { LaunchService } from './LaunchService'
 
-const h = vi.hoisted(() => ({ launchServer: vi.fn(), complete: vi.fn(), error: vi.fn() }))
+const h = vi.hoisted(() => ({ launchServer: vi.fn(), complete: vi.fn(), error: vi.fn(), log: vi.fn() }))
 vi.mock('@xmcl/core', async (importOriginal) => ({
   ...await importOriginal<typeof import('@xmcl/core')>(),
   launchServer: h.launchServer,
@@ -15,7 +15,7 @@ vi.mock('~/service', () => ({
   AbstractService: class extends EventEmitter {
     constructor(public app: unknown) { super() }
     getAppDataPath(path: string) { return path }
-    log() {}
+    log = h.log
     warn() {}
     error = h.error
   },
@@ -42,7 +42,7 @@ async function setup() {
     decode: vi.fn(async (buf: Buffer) => buf.toString()),
   }
   const service = new LaunchService(app as never, () => '/data', {} as never, encoder as never, versionService as never)
-  vi.spyOn(service, 'generateServerOptions').mockResolvedValue({ javaPath: '/jre/bin/java' } as never)
+  vi.spyOn(service, 'generateServerOptions').mockResolvedValue({ javaPath: '/jre/bin/java', extraExecOption: { env: { PRIVATE_SETTING: 'synthetic-value' } } } as never)
   const stdout = new EventEmitter()
   const stderr = new EventEmitter()
   const child = Object.assign(new EventEmitter(), { pid: 42, unref: vi.fn(), stdout, stderr })
@@ -55,6 +55,48 @@ describe('Minecraft exit output processing', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     h.complete.mockResolvedValue(undefined)
+  })
+
+  it('does not dump inherited environment variables when launching', async () => {
+    const { child, service } = await setup()
+    expect(JSON.stringify(h.log.mock.calls)).not.toContain('synthetic-value')
+    const exited = once(service, 'minecraft-exit')
+    child.emit('exit', 0, null)
+    await exited
+  })
+
+  it('bounds diagnostic output for long runs without dropping the final failure', async () => {
+    const { service, child, stdout, stderr } = await setup()
+    const size = 1024 * 1024
+    const chunk = Buffer.alloc(65536, 65)
+    for (let i = 0; i < 20; i++) {
+      stdout.emit('data', chunk)
+      stderr.emit('data', chunk)
+    }
+    stderr.emit('data', Buffer.from('terminal failure'))
+    const exited = once(service, 'minecraft-exit')
+    child.emit('exit', 1, null)
+    const [event] = await exited
+    for (const tail of [event.stdLog, event.errorLog, h.complete.mock.calls[0][2].launcherOutput]) {
+      expect(tail.startsWith('[earlier output truncated]')).toBe(true)
+      expect(tail.length).toBeLessThan(size + 40)
+    }
+    expect(event.errorLog.endsWith('terminal failure')).toBe(true)
+  })
+
+  it('keeps final stderr arriving after exit but before the process pipes close', async () => {
+    const { service, child, stderr } = await setup()
+    Object.assign(stderr, { readable: true })
+    const exited = once(service, 'minecraft-exit')
+    child.emit('exit', 1, null)
+    expect(service.getProcesses()).toEqual([])
+    await new Promise(resolve => setImmediate(resolve))
+    expect(h.complete).not.toHaveBeenCalled()
+    stderr.emit('data', Buffer.from('final crash line'))
+    child.emit('close', 1, null)
+    const [event] = await exited
+    expect(event.errorLog).toBe('final crash line')
+    expect(h.complete).toHaveBeenCalledOnce()
   })
 
   it('does not pass accumulated output work to Promise.all at process exit', async () => {
